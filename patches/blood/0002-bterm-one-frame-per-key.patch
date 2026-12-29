@@ -1,0 +1,99 @@
+From c5aefbd8e98674a1bd89812cb1807a0e19df5fd9 Mon Sep 17 00:00:00 2001
+From: Marrow <marrow@localhost>
+Date: Wed, 30 Dec 2026 12:25:13 +1300
+Subject: [PATCH] bterm: let a key press share its frame with the echo
+
+---
+ apps/bterm/main.blood | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/apps/bterm/main.blood b/apps/bterm/main.blood
+index 3483c36..c8f34f3 100644
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -12,6 +12,8 @@ priv const dm_LOCAL_RX_CAP: u64 = 65_536u64
+ priv const dm_POLL_BUDGET_NS: u64 = 4_000_000u64
+ priv const dm_MAX_POLL_BYTES: u64 = 4_194_304u64
+ priv const dm_MIN_FRAME_NS: u64 = 8_000_000u64
++/// How long a key press alone may hold back its frame, so that the echo can share it.
++priv const dm_ECHO_WAIT_NS: u64 = 4_000_000u64
+ priv const dm_MAX_FRAME_NS: u64 = 16_000_000u64
+ priv const dm_SLOW_PRESENT_NS: u64 = 5_000_000u64
+ priv const dm_PTY_BURST_NS: u64 = 50_000_000u64
+@@ -2045,6 +2047,8 @@ priv struct BtWin {
+     pending_show: bool = false,
+     first_frame: bool = true,
+     input_dirty: bool = false,
++    /// Nonzero while the only reason to draw is a key press: when it arrived.
++    key_only_ns: u64 = 0u64,
+     has_presented: bool = false,
+     last_present_ns: u64 = 0u64,
+     priv tb_synced: bool = false,
+@@ -6014,11 +6018,15 @@ priv fn bt_step_present_window(
+     if !offscreen && !chrome_dirty && !submit_pending && win.has_presented && dm_elapsed_ns(win.last_present_ns, now_ns) < dm_MIN_FRAME_NS {
+         return
+     }
++    if !offscreen && !force_draw && !submit_pending && !win.first_frame && !win.pending_show && bt_awaiting_echo(win, now_ns) {
++        return
++    }
+     let kind: ui.engine.FrameKind = ui.engine.FrameKind.Idle
+     let announce: Option<str> = .None
+     if need_draw {
+         win.model.dirty = false
+         win.input_dirty = false
++        win.key_only_ns = 0u64
+         win.first_frame = false
+         let j: u64 = 0u64
+         while j < win.model.panes.len() {
+@@ -6276,7 +6284,24 @@ priv fn bt_tick_windows(
+     }
+ }
+ 
++/// True while `w` should wait for a key's echo. Drawing at once would show nothing new, and the
++/// frame limit would then delay the frame that has the echo in it.
++priv fn bt_awaiting_echo(w: BtWin, now_ns: u64) -> bool {
++    if w.key_only_ns == 0u64 || w.model.dirty || dm_elapsed_ns(w.key_only_ns, now_ns) >= dm_ECHO_WAIT_NS {
++        return false
++    }
++    for p in w.model.panes {
++        if bt_pane_in_active_tab(w.model.ws, p.id) && (p.state.dirty || p.state.has_pending_snapshot() || p.state.has_pending_media_sync()) {
++            return false
++        }
++    }
++    true
++}
++
+ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
++    if w.input_dirty && !w.first_frame && !w.pending_show && !w.sh.has_pending_submit() && bt_awaiting_echo(w, now_ns) {
++        return dm_clamp_deadline_ms(cur_wait, now_ns, .Some(w.key_only_ns.saturating_add(dm_ECHO_WAIT_NS)))
++    }
+     if w.model.dirty || w.input_dirty || w.first_frame || w.pending_show || w.sh.has_pending_submit() {
+         return 0u64
+     }
+@@ -6509,6 +6534,7 @@ priv fn bt_run_app_inner(
+         for pair in move polled {
+             let (wid, evs) = move pair
+             let win_had_input: bool = false
++            let only_keys: bool = true
+             for item in move evs {
+                 if app.quitting {
+                     break
+@@ -6516,12 +6542,18 @@ priv fn bt_run_app_inner(
+                 let (ev, ime_text) = move item
+                 if bt_handle_host_event(mut app, wid, ev, ime_text, mux, ev_now_ns) {
+                     win_had_input = true
++                    if ev.kind != ui.engine.EV_KEY && ev.kind != ui.engine.EV_TEXT && ev.kind != ui.engine.EV_COMMIT && ev.kind != ui.engine.EV_KEY_UP { only_keys = false }
+                 }
+             }
+             if !app.quitting {
+                 bt_drain_win_msgs(mut app, wid, mux, ev_now_ns)
+                 if bt_find_win_idx(app.wins.view_of(), wid) is .Some(wi) {
+                     if win_had_input {
++                        if !only_keys {
++                            app.wins[wi].key_only_ns = 0u64
++                        } else if !app.wins[wi].input_dirty {
++                            app.wins[wi].key_only_ns = ev_now_ns
++                        }
+                         app.wins[wi].input_dirty = true
+                     }
+                     bt_sync_cursor_and_ime(mut app.wins[wi], false)

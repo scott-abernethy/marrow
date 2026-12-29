@@ -1,0 +1,148 @@
+/// Measures Blood's terminal packages without a window. Build it inside a copy of Blood's
+/// source, as `apps/layers`, so that it picks up any patches there.
+///
+///   layers vt FILE CHUNK      feed FILE to an emulator from memory, CHUNK bytes at a time
+///   layers one CMD...         run CMD in a PTY and an emulator, reading and parsing on one thread
+///   layers two CMD...         the same, with a second thread that only reads
+///   layers idle N MS          hold N idle guests for 10 s, checking each one's echo mode every MS
+///                             milliseconds as `bterm` does (0 = never, just sleep)
+namespace layers
+
+const ROWS: u64 = 30
+const COLS: u64 = 100
+
+priv fn say(s: str) needs { std.os.Libc } { try { std.os.eprint("${s}\n")? } catch { std.os.Errno { .. } => {} } }
+
+priv fn bench_vt(path: str, chunk: u64) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let t = vt.Terminal.new(ROWS, COLS)
+    let best: u64 = std.u64.MAX
+    for _ in 0..5u64 {
+        let start = std.perf.now_ns()
+        let i: u64 = 0
+        while i < data.len() {
+            let end = if i + chunk < data.len() { i + chunk } else { data.len() }
+            t.feed(data[i..end])
+            i = end
+        }
+        let took = std.perf.now_ns() - start
+        if took < best { best = took }
+    }
+    say("${data.len() * 1000 / best} MB/s")
+}
+
+priv fn spawn(cmd: str, args: [str]) -> pty.Pty needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let opts = pty.SpawnOptions {
+        env: .Overlay { set: [("TERM", "xterm-256color")], unset: [] },
+        size: pty.WinSize.new(30, 100),
+    }
+    pty.Pty.spawn(cmd, args, opts)?
+}
+
+priv fn one(cmd: str, args: [str]) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let p = spawn(cmd, args)?
+    errdefer { let _ = pty.Pty.kill_and_close(move p) }
+    let t = vt.Terminal.new(ROWS, COLS)
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    let events: Vec<vt.Event> = []
+    loop {
+        buf.clear()
+        let wait = std.time.millis(60000)
+        if p.read_within(mut buf, wait)? == 0 { break }
+        t.feed(buf.view_of())
+        t.drain_events(mut events)
+        for e in events {
+            if e is .Reply(r) { p.write_all(r.view_of())? }
+        }
+    }
+    let _ = pty.Pty.close(move p)
+}
+
+/// Reads until the child pauses or 16 KiB is in hand, so the emulator gets few, large pieces.
+/// macOS gives at most 1 KiB per read; after a full one, look again a few times before sleeping.
+/// The descriptor must be non-blocking: `read_within` alone costs an extra `poll` on every read.
+priv fn gather(mut p: pty.Pty, mut buf: std.bytes.Bytes) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let empty: u64 = 0
+    while buf.len() < 16384 {
+        let got: Option<u64> = try { .Some(p.read_some(mut buf)?) } catch {
+            std.sys.IoError { kind, path } => if kind is .WouldBlock { .None } else { fail std.sys.IoError { kind, path } },
+        }
+        match got {
+            .Some(n) => {
+                if n < 1024 { return }
+                empty = 0
+            }
+            .None => {
+                if buf.len() == 0 {
+                    let _ = p.read_within(mut buf, std.time.millis(60000))?
+                    if buf.len() < 1024 { return }
+                } else {
+                    empty += 1
+                    if empty > 8 { return }
+                }
+            }
+        }
+    }
+}
+
+priv fn two(cmd: str, args: [str]) needs { pty.PtySys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let p = spawn(cmd, args)?
+    errdefer { let _ = pty.Pty.kill_and_close(move p) }
+    let fd = match p.wait_handle() { .PosixFd(n) => n, .WindowsPipe(_) => -1 }
+    try { std.os.fcntl_nonblocking(fd, true)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, cmd) }
+    let ch: std.sync.Channel<std.bytes.Bytes> = std.sync.Channel.new(16)
+    scope {
+        let parser = fork {
+            let t = vt.Terminal.new(ROWS, COLS)
+            let events: Vec<vt.Event> = []
+            loop {
+                let next: Option<std.bytes.Bytes> = try { .Some(ch.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+                let .Some(b) = move next else { break }
+                t.feed(b.view_of())
+                t.drain_events(mut events)
+                for e in events {
+                    if e is .Reply(r) { let _ = try { std.os.Libc.write(fd, r.view_of())? } catch { std.os.Errno { .. } => 0 } }
+                }
+            }
+        }
+        loop {
+            let buf = std.bytes.Bytes.with_capacity(20480)
+            try { gather(mut p, mut buf)? } catch { std.sys.IoError { .. } => {} }
+            if buf.len() == 0 { break }
+            let _ = ch.send(move buf)
+        }
+        std.sync.Channel.close(ch)
+        std.tasks.Task.join_ok(move parser)
+    }
+    std.sync.Channel.release(move ch)
+    let _ = pty.Pty.close(move p)
+}
+
+priv fn idle(n: u64, every_ms: u64) needs { pty.PtySys, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    let ps: Vec<pty.Pty> = []
+    errdefer { for p in move ps { let _ = pty.Pty.kill_and_close(move p) } }
+    let ts: Vec<vt.Terminal> = []
+    for _ in 0..n {
+        ps.push(spawn("/bin/sleep", ["60"])?)
+        ts.push(vt.Terminal.new(ROWS, COLS))
+    }
+    let rounds = if every_ms == 0 { 1 } else { 10000 / every_ms }
+    let nap = if every_ms == 0 { 10000 } else { every_ms }
+    let hidden: u64 = 0
+    for _ in 0..rounds {
+        std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
+        if every_ms > 0 { for p in ps { if p.line_mode().is_password_prompt() { hidden += 1 } } }
+    }
+    say("${hidden} hidden")
+    for p in move ps { let _ = pty.Pty.kill_and_close(move p) }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let a = std.os.args()
+        if a[0] == "vt" { bench_vt(a[1], a[2].parse_u64()?)? }
+        if a[0] == "one" { one(a[1], a[2..a.len()])? }
+        if a[0] == "two" { two(a[1], a[2..a.len()])? }
+        if a[0] == "idle" { idle(a[1].parse_u64()?, a[2].parse_u64()?)? }
+    }
+}

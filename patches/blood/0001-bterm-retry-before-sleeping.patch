@@ -1,0 +1,53 @@
+From 654cadd600d0bfbd809da888db6bc8dd95a185d9 Mon Sep 17 00:00:00 2001
+From: Marrow <marrow@localhost>
+Date: Wed, 30 Dec 2026 12:10:41 +1300
+Subject: [PATCH] bterm: retry before sleeping in the multiplexed PTY worker
+
+---
+ apps/bterm/worker.blood | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/apps/bterm/worker.blood b/apps/bterm/worker.blood
+index c7dd4e3..ed77401 100644
+--- a/apps/bterm/worker.blood
++++ b/apps/bterm/worker.blood
+@@ -1131,6 +1131,7 @@ priv const bt_MUX_PANE_TOKEN_BASE: u64 = 100u64
+ priv const bt_MUX_MAX_RX_PER_PANE: u64 = 2_097_152u64
+ priv const bt_MUX_MAX_TX_PER_PANE: u64 = 16_777_216u64
+ priv const bt_MUX_READ_CAP: u64 = 65_536u64
++priv const bt_MUX_MAX_READS: u64 = 64u64
+ priv const bt_MUX_COALESCE_MAX_BYTES: u64 = 262_144u64
+ priv const bt_MUX_SHORT_POLL_NS: u64 = 10_000_000u64
+ priv const bt_MUX_WIN_ACTIVE_POLL_NS: u64 = 2_000_000u64
+@@ -1647,7 +1648,11 @@ priv fn bt_mux_worker_main(
+                     rx_buf.clear()
+                     let reads: u64 = 0u64
+                     let saw_more: bool = false
+-                    while reads < dm_POSIX_RETRY_READS && rx_buf.len() < bt_MUX_READ_CAP && cur_queued < bt_MUX_MAX_RX_PER_PANE {
++                    // macOS hands over at most 1 KiB per read. After a full read the child is usually
++                    // about to write more, so retry briefly instead of sleeping in the poller.
++                    let prev_full_read: bool = false
++                    let retries: u64 = 0u64
++                    while reads < bt_MUX_MAX_READS && rx_buf.len() < bt_MUX_READ_CAP && cur_queued < bt_MUX_MAX_RX_PER_PANE {
+                         let status: ui.terminal.PollRead = try {
+                             slots[i].local.poll_read(mut rx_buf)?
+                         } catch {
+@@ -1660,11 +1665,17 @@ priv fn bt_mux_worker_main(
+                             .Ready(n) => {
+                                 reads += 1u64
+                                 cur_queued += n
+-                                if reads >= dm_POSIX_RETRY_READS || rx_buf.len() >= bt_MUX_READ_CAP {
++                                prev_full_read = n >= dm_POSIX_FULL_READ_HINT
++                                retries = 0u64
++                                if reads >= bt_MUX_MAX_READS || rx_buf.len() >= bt_MUX_READ_CAP {
+                                     saw_more = true
+                                 }
+                             }
+                             .Pending => {
++                                if prev_full_read && retries < dm_POSIX_RETRY_READS {
++                                    retries += 1u64
++                                    continue
++                                }
+                                 break
+                             }
+                             .Eof => {

@@ -1,0 +1,12 @@
+# Patches to Blood
+
+For Blood `v0.0.26`. Both touch only the `bterm` app, so **Marrow doesn't need them**. They prove the causes described in [blood-speed](../../docs/blood-speed.md).
+
+| Patch | Effect |
+|---|---|
+| `0001-bterm-retry-before-sleeping.patch` | Prints 33–55% faster |
+| `0002-bterm-one-frame-per-key.patch` | Shows a typed letter about 16 ms sooner |
+
+Apply them to a copy of Blood's source with `git apply`. All 158 `bterm` tests pass with both. Neither patch adds a test of its own.
+
+`issues/` holds drafts for Blood's issue tracker. **None has been posted.**
