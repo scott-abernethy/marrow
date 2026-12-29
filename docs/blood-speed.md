@@ -2,7 +2,7 @@
 
 **Blood's packages aren't slow. The `bterm` app reads output in an inefficient way, and a 13-line change makes it as fast as Ghostty or faster.** Marrow doesn't use `bterm`, so it needs no patch, only a well-built reading loop.
 
-We also found that `bterm` shows each typed letter about 16 ms late. That is fixable too, and Marrow must avoid the same mistake.
+We also found that `bterm` shows each typed letter about 15 ms late. That is fixable too, and Marrow must avoid the same mistake.
 
 **Recommendation:** use Blood's `vt` and `pty` as they are. Don't carry patches, don't wait for upstream, and don't switch to `libghostty-vt` for speed.
 
@@ -12,10 +12,10 @@ Tested on 30 December 2026 with Blood 0.0.26, Ghostty 1.4.0, macOS 27.0 and an M
 
 | MB/s | `bterm` before | `bterm` patched | Ghostty |
 |---|---|---|---|
-| Plain text | 150 | 223 | 204 |
-| Coloured text | 156 | 216 | 143 |
-| Unicode text | 152 | 202 | 195 |
-| Cursor movement | 151 | 234 | 187 |
+| Plain text | 157 | 211 | 197 |
+| Coloured text | 158 | 226 | 141 |
+| Unicode text | 157 | 197 | 185 |
+| Cursor movement | 160 | 233 | 182 |
 
 Each figure is the median of nine runs over three launches, in alternating order, with both patches applied. Treat plain text and unicode as a tie with Ghostty.
 
@@ -25,24 +25,24 @@ The cause is the same for plain text, unicode and cursor movement. macOS hands o
 
 | Layer, MB/s | Plain | Colour | Unicode | Cursor |
 |---|---|---|---|---|
-| `vt` alone, from memory | 1,651 | 289 | 613 | 338 |
-| Reading only, sleeping after each piece (C) | 184 | 186 | 186 | 186 |
-| Reading only, checking 8 more times first (C) | 296 | 291 | 292 | 300 |
-| `pty` and `vt`, one thread | 170 | 109 | 184 | 112 |
-| `pty` and `vt`, two threads | 202 | 208 | 187 | 210 |
+| `vt` alone, from memory | 1,613 | 279 | 598 | 328 |
+| Reading only, sleeping after each piece (C) | 182 | 194 | 193 | 191 |
+| Reading only, checking 8 more times first (C) | 319 | 344 | 317 | 332 |
+| `pty` and `vt`, one thread | 184 | 112 | 208 | 115 |
+| `pty` and `vt`, two threads | 222 | 223 | 197 | 219 |
 
 - **`vt` isn't the limit.** It is faster than either terminal on every kind of output.
-- **One thread isn't enough** for colour and cursor movement, because the program has to wait while we parse.
-- **Two threads match Ghostty** with Blood's packages unmodified.
+- **One thread isn't enough** for colour and cursor movement, because the program has to wait while we parse. It is fine for unicode, and close for plain text.
+- **Two threads match or beat Ghostty** with Blood's packages unmodified.
 
 ## Typing
 
 | Key press to screen, inside `bterm` | Before | Patched |
 |---|---|---|
-| Typical (median) | 43 ms | 27 ms |
+| Typical (median) | 43 ms | 28 ms |
 | Slow (95th percentile) | 48 ms | 32 ms |
 
-`bterm` drew a frame for the key press before the letter came back from the program. Its limit of one frame per 8 ms then delayed the frame with the letter in it. The patch waits up to 4 ms for the letter, so both share one frame. Of the remaining 27 ms, about 24 ms is macOS and the display.
+`bterm` drew a frame for the key press before the letter came back from the program. Its limit of one frame per 8 ms then delayed the frame with the letter in it. The patch waits up to 4 ms for the letter, so both share one frame. Of the remaining 28 ms, about 25 ms is macOS and the display.
 
 **We still can't compare this with Ghostty**, because the method needs a change inside the app. What we can compare is how long each takes to answer a question from a program, which leaves out drawing: about 0.5 ms for `bterm` and 0.7 ms for Ghostty.
 
@@ -58,9 +58,9 @@ To compare with Ghostty, film the keyboard and screen with a phone in slow motio
 
 | CPU use | `bterm` | Ghostty |
 |---|---|---|
-| New window, doing nothing | 0.2–0.5% | 0.4–0.8% |
-| 1.5 s after the speed test, as in step 0 | 1.5% | 0.7% |
-| 12 s after the speed test (one run) | 1.0% | 0.6% |
+| New window, doing nothing | 0.2–0.6% | 0.4–0.8% |
+| 1.5 s after the speed test, as in step 0 | 1.5% | 0.5% |
+| 12 s after the speed test (two runs) | 0.7–0.8% | 0.4% |
 
 Compression explains only part of the last two rows, and we haven't found the rest. The suspected timers aren't significant in a new window: turning off cursor blink made no measurable difference.
 
@@ -82,8 +82,9 @@ One idea failed: collecting more output before parsing, on a single thread, made
 
 ## How far to trust this
 
-- **The printing and typing gains are solid.** They are far larger than the variation between runs, and the printing gain appeared in two separate comparisons.
-- **The Mac was in normal use.** Treat differences under 10% as a tie. The layer table is rougher: some of its results varied by 40% between runs.
+- **The printing and typing gains are solid.** They are far larger than the variation between runs, and both appeared in every comparison we made.
+- **The Mac was in normal use.** Treat differences under 10% as a tie. The layer table is rougher: an earlier set of the same runs came out up to 20% lower.
+- **Everything in the tables was repeated.** Another session had loaded the Mac heavily during some of our first runs. The speed, typing, layer and idle figures here are from a second set, taken once it was quiet, and the conclusions didn't change.
 - **Typing times leave out the keyboard** and macOS's delivery of the key press. They come from two runs of about 160 keys each, before and after.
 - **Only macOS was tested.** Linux returns larger pieces, so the printing gap may not exist there.
 

@@ -28,7 +28,7 @@ Two runs of each, about 160 keys per run, medians:
 | | Before | After |
 |---|---|---|
 | Frames per key | 2.0 | 1.0 |
-| Echo written to frame committed | 10 ms | 1.2 ms |
-| Key event to frame on screen | 43 ms | 27 ms |
+| Echo written to frame committed | 10 ms | 1.3 ms |
+| Key event to frame on screen | 43 ms | 28 ms |
 
 These times start when the event is posted inside the app, so they leave out the keyboard and the system's own event delivery.
