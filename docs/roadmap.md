@@ -1,0 +1,74 @@
+# Roadmap
+
+The order is set by risk: answer the questions that could end the project first, and build the polished parts last. There are no dates yet. Step 0 will show how fast work in Blood really goes.
+
+## Step 0: Check the ground
+
+**Question:** is Blood ready enough to build on?
+
+- Install Blood, pin the version, and build `bterm` on macOS.
+- Run `vim`, `htop`, `tmux` and `ssh` in it, and note what breaks.
+- Measure `bterm` against Ghostty on the same Mac: latency, throughput, startup and memory.
+- Build a small separate project that uses `pkg/vt`, `pkg/pty` and `pkg/ui`.
+
+**Continue if** `bterm` is close to Ghostty, or the gap has a cause we can fix. **Otherwise** find out why, and consider `libghostty-vt` for guests. Pre-alpha rough edges are expected and don't stop us.
+
+## Step 1: Test the shell
+
+**Question:** can each command have its own PTY while the user's shell keeps its state?
+
+A throwaway prototype, with no interface work. Using zsh, check:
+
+- `cd`, `export`, aliases and functions carry over to the next command.
+- Ctrl-C and Ctrl-Z reach the right program, and `fg` and `bg` work.
+- `vim`, `less`, `sudo`, `ssh` and `fzf` work. Several of these open `/dev/tty` directly.
+- Pipelines such as `git log | less` work.
+- A background job writes only to its own output.
+
+**If it works,** one guest per command becomes the design. **If not,** choose between owning the interactive shell and one guest per session. Before choosing, sketch what an owned shell would make possible, because a much better experience is reason enough to do it.
+
+## Step 2: Test the experience
+
+**Question:** does treating commands as objects feel better?
+
+A rough app on macOS, good enough to use for real work:
+
+- A list of commands with state, exit code and duration.
+- Full-screen programs that work normally.
+- Piping an earlier result into a new command.
+- Finding yesterday's command and opening its result.
+- An agent's commands shown as items, using Claude Code hooks.
+- One adapter, probably `git status`.
+
+**Continue if** we choose it over our usual terminal for two weeks. **Otherwise** try other ideas from [experience](experience.md) before going further.
+
+## Step 3: Test the protocol
+
+**Question:** is a native program clearly better than its VT version?
+
+- Write two or three real programs, such as a file picker, a process viewer and a log viewer.
+- Write the protocol down only after they work.
+- Check that each still prints sensible text in another terminal.
+
+**Continue if** they are better to use and no harder to write.
+
+## Step 4: Daily use on macOS
+
+Settings, tabs and splits, accessibility, crash recovery, more adapters, SSH with remote hooks, and a signed release. Meet every speed target in [architecture](architecture.md#speed).
+
+## Step 5: Linux, then Windows
+
+Linux comes first because its PTYs work the same way as on macOS. Windows waits until Blood's support is no longer experimental.
+
+## Decisions
+
+| Decision | Status |
+|---|---|
+| Written in Blood, from [`anomalyco/blood`](https://github.com/anomalyco/blood), accepting pre-alpha pain | Decided |
+| macOS first, then Linux and Windows | Decided |
+| VT is a contained guest, not the foundation | Proposed |
+| Reuse Blood's `vt`, `pty` and `ui` packages | Proposed, depends on step 0 |
+| Keep the user's shell if possible, replace it if needed or clearly better | Decided. Step 1 shows which |
+| Save command output to disk by default, on this machine only | Decided |
+| Native protocol uses a separate channel | Proposed |
+| Licence | Open. It affects what we can reuse from other projects |

@@ -1,0 +1,57 @@
+# marrow
+
+> Marrow: a terminal, from the bone up.
+
+Marrow is a new terminal built around commands and their results, instead of a stream of characters on an emulated 1970s screen. Programs written for the old model still run, each inside its own contained VT emulator.
+
+**Status:** pre-code. These documents define the goals and the experiments that will test them.
+
+## The idea
+
+A traditional terminal has one grid of characters, and everything writes to it. The terminal doesn't know where a command starts, what its output means, or whether it worked.
+
+In Marrow, the basic unit is a **command**. It has an input, a state, a result and a view, and it stays usable after it finishes. Old programs see an ordinary terminal. New programs can skip VT and talk to Marrow directly.
+
+> **VT is a guest, never the host.**
+> Remove the VT emulator and Marrow should still start, take input, run native programs and show their results.
+
+## Can it be done?
+
+Yes, with one limit: Marrow can replace VT as its own foundation, but it can't remove VT from the world. `vim`, `htop`, `ssh` and thousands of other programs will keep expecting it.
+
+- **We can break** the single grid, the scrollback, line editing, and the protocol between Marrow and new programs.
+- **We must keep** a very good VT emulator for everything else, from the first day.
+
+The biggest unknown is the shell, not `vim`. Aliases, `cd`, variables and job control all live in the shell process, and that makes it hard to contain each command separately. We test this first, and we will replace the shell if that is what it takes. See [feasibility](docs/feasibility.md).
+
+## Goals
+
+1. **Fast enough that nobody thinks about it.** Match or beat Ghostty on the same machine for input latency, throughput and startup. This is the price of entry, not the selling point.
+2. **An experience worth switching for.** Marrow must do useful things that a character grid can't, with the tools people already have.
+3. **A clean native protocol.** Structured, versioned and documented, with no VT escape codes in its data model.
+4. **Old programs just work.** `vim`, `htop`, `tmux`, `ssh` and existing shell scripts need no changes and no setup. We'd like the same for your interactive shell, but see below.
+5. **Written in [Blood](https://blood-lang.org).** Use its libraries where they fit, and write our own where Marrow is different.
+6. **macOS, then Linux, then Windows.** Only macOS is built at first, but no design may rule out the others.
+
+When goals conflict, the order is: old programs work, then speed, then new experience, then protocol purity.
+
+## Not goals
+
+- Asking existing programs to change before Marrow is useful.
+- Extending VT with another set of private escape codes as the main design.
+- Being a web browser, or using one to draw the interface.
+- Requiring an account or a network connection.
+
+## The shell: keep it if we can
+
+Ideally, Marrow works with the bash, zsh or fish you already use. That is a preference, not a rule. We will replace the shell if the design can't work without it, or if doing so makes Marrow much better. Existing scripts would still run in the shell they were written for.
+
+## Documents
+
+| Document | Question it answers |
+|---|---|
+| [Feasibility](docs/feasibility.md) | Can the rethink work, and what could stop it? |
+| [Experience](docs/experience.md) | What will make people switch? |
+| [Architecture](docs/architecture.md) | How do native programs and VT guests fit together? |
+| [Prior art](docs/prior-art.md) | What did Arcan, TermKit, Warp and others teach us? |
+| [Roadmap](docs/roadmap.md) | What do we build first, and when do we change course? |
