@@ -4,7 +4,7 @@
 
 Marrow is a new terminal built around commands and their results, instead of a stream of characters on an emulated 1970s screen. Programs written for the old model still run, each inside its own contained VT emulator.
 
-**Status:** pre-code. These documents define the goals and the experiments that will test them.
+**Status:** experiments only. These documents define the goals and the experiments that test them.
 
 ## The idea
 
@@ -22,7 +22,7 @@ Yes, with one limit: Marrow can replace VT as its own foundation, but it can't r
 - **We can break** the single grid, the scrollback, line editing, and the protocol between Marrow and new programs.
 - **We must keep** a very good VT emulator for everything else, from the first day.
 
-The biggest unknown is the shell, not `vim`. Aliases, `cd`, variables and job control all live in the shell process, and that makes it hard to contain each command separately. We test this first, and we will replace the shell if that is what it takes. See [feasibility](docs/feasibility.md).
+The biggest unknown was the shell, not `vim`. Aliases, `cd`, variables and job control all live in the shell process, and that makes it hard to contain each command separately. [Our prototype](docs/step-1.md) does it with an unmodified zsh on macOS. Whether people will want the result is now the bigger question. See [feasibility](docs/feasibility.md).
 
 ## Goals
 
@@ -56,3 +56,4 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 | [Prior art](docs/prior-art.md) | What did Arcan, TermKit, Warp and others teach us? |
 | [Roadmap](docs/roadmap.md) | What do we build first, and when do we change course? |
 | [Step 0 results](docs/step-0.md) | Is Blood ready to build on? |
+| [Step 1 results](docs/step-1.md) | Can each command have its own terminal? |

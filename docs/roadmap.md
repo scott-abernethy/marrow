@@ -19,6 +19,8 @@ The order is set by risk: answer the questions that could end the project first,
 
 **Question:** can each command have its own PTY while the user's shell keeps its state?
 
+**Result (30 December 2026):** yes, for zsh on macOS. Linux, bash and fish are untested. See [step 1](step-1.md).
+
 A throwaway prototype, with no interface work. Using zsh, check:
 
 - `cd`, `export`, aliases and functions carry over to the next command.
@@ -70,7 +72,8 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | macOS first, then Linux and Windows | Decided |
 | VT is a contained guest, not the foundation | Proposed |
 | Reuse Blood's `vt`, `pty` and `ui` packages | Supported by step 0 |
-| Keep the user's shell if possible, replace it if needed or clearly better | Decided. Step 1 shows which |
+| Keep the user's shell if possible, replace it if needed or clearly better | Decided. Step 1 shows we can keep zsh |
+| Fork the shell onto a new PTY for each command | Proposed, from step 1 |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |
 | Licence | Open. It affects what we can reuse from other projects |

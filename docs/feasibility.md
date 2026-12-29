@@ -42,14 +42,14 @@ Putting each command in its own container, Docker-style, needs Marrow to start e
 | Option | Gain | Cost |
 |---|---|---|
 | **A. Mark boundaries.** Run the user's shell in one PTY and cut its output into commands using shell hooks. This is Warp's approach. | Works with existing shells. | Commands still share one PTY, so a background job can write into the wrong block. |
-| **B. Give each command its own PTY.** Keep the user's shell for state, but attach each command to a new PTY. | Real containment with existing shells. | Unproven. Ctrl-C, job control, `/dev/tty` and commands like `cd` may all misbehave. |
+| **B. Give each command its own PTY.** Keep the user's shell, and fork it onto a new PTY for each command. | Real containment with existing shells. | [Works with zsh on macOS](step-1.md). Marrow has to handle `jobs` and `fg` itself, and it needs a small module for each shell. |
 | **C. Own the shell.** Marrow parses and starts commands itself. This is the approach of Arcan's Cat9. | The cleanest model, and room for a much better experience. | People must leave their interactive shell, which raises the cost of switching. |
 
-**Plan:** test B first, with A as the starting point. If B works, Marrow gets real isolation without asking anyone to change shell.
+**Plan:** use B. [Step 1](step-1.md) showed that it works with an unmodified zsh and a real user's setup, so Marrow gets real isolation without asking anyone to change shell. A is the fallback where B isn't available.
 
 **C is a real option, not a last resort.** We choose it if either is true:
 
-- **We have to:** B fails, and containing whole sessions (A) gives up too much of the idea.
+- **We have to:** B turns out not to work on a platform we need, and containing whole sessions (A) gives up too much of the idea.
 - **It's worth it:** owning the shell allows something people would gladly switch for.
 
 C replaces the *interactive* shell. Scripts keep running in bash or zsh as they do now. The cost is people's aliases, prompts, plugins and habits, so C needs a way to bring the important ones across.
@@ -105,13 +105,26 @@ As of 30 December 2026, [Blood](https://github.com/anomalyco/blood) is at v0.0.2
 
 **`bterm` changes the question.** A fast, conventional terminal in Blood already exists. Building another adds nothing, so Marrow should reuse those packages for VT guests and spend its effort on the model, the protocol and the experience.
 
+**Does using them cost us any goals?** No, as long as we use the packages and not the `bterm` app.
+
+| Goal | Effect |
+|---|---|
+| Speed | **At risk.** The packages print most output 21–26% slower than Ghostty, and typing latency is unmeasured. If we can't fix that, `libghostty-vt` can replace `pkg/vt`, because guests sit behind a boundary. |
+| New experience | None from the packages. Building on the `bterm` app would cost us, because its design is tabs and splits of whole terminals, and ours is a list of commands. |
+| Native protocol | None, while the core can't import `pkg/vt`. |
+| Old programs | Helps. Everything we tried works. |
+| Written in Blood | Helps. |
+| Platforms | Follows Blood. Its Windows support is experimental. |
+
+There is one gap: `pkg/pty` can only open a terminal by starting a program in it. Step 1's design needs an empty terminal to hand to the shell, so we need a small piece of our own code or a change in Blood.
+
 We have since built and measured them. They are good enough to build on: see [step 0](step-0.md).
 
 ## What would change the verdict
 
 | Finding | What we'd do |
 |---|---|
-| Per-command PTYs break normal shell use | Choose between owning the shell and containing whole sessions |
+| Per-command PTYs break normal shell use on another shell or platform | Choose between owning the shell and containing whole sessions |
 | People who try it like it but go back to their old terminal | Rework the experience before building more protocol |
 | Blood can't meet the latency goal | Find the cause and fix or work around it, including with native code. Ordinary pre-alpha breakage doesn't count |
 | Nobody but us writes a native program | Keep the protocol internal, for adapters and Marrow's own views |

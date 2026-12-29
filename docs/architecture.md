@@ -91,7 +91,7 @@ Platform code stays below the core. A Linux build of the core and its tests, wit
 
 ## Open questions
 
-1. Can each command have its own PTY while the user's shell keeps its state, or should Marrow own the shell? See [feasibility](feasibility.md#1-the-shell-highest-risk).
+1. Does [step 1's design](step-1.md), one PTY per command with the user's own shell, also work on Linux and with bash and fish? What replaces it on Windows?
 2. Who owns line editing? If Marrow does, how do existing shell completions still work?
 3. How do interactive prompts, such as `sudo` or `[y/N]`, fit in a list of commands?
 4. What happens when `tmux` runs inside Marrow, with its own windows and history?
