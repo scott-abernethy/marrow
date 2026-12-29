@@ -105,7 +105,7 @@ As of 30 December 2026, [Blood](https://github.com/anomalyco/blood) is at v0.0.2
 
 **`bterm` changes the question.** A fast, conventional terminal in Blood already exists. Building another adds nothing, so Marrow should reuse those packages for VT guests and spend its effort on the model, the protocol and the experience.
 
-We have read these packages' documentation but not built or measured them. That is the first roadmap step.
+We have since built and measured them. They are good enough to build on: see [step 0](step-0.md).
 
 ## What would change the verdict
 

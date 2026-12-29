@@ -55,3 +55,4 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 | [Architecture](docs/architecture.md) | How do native programs and VT guests fit together? |
 | [Prior art](docs/prior-art.md) | What did Arcan, TermKit, Warp and others teach us? |
 | [Roadmap](docs/roadmap.md) | What do we build first, and when do we change course? |
+| [Step 0 results](docs/step-0.md) | Is Blood ready to build on? |

@@ -6,6 +6,8 @@ The order is set by risk: answer the questions that could end the project first,
 
 **Question:** is Blood ready enough to build on?
 
+**Result (30 December 2026):** yes, continue. Typing latency is still unmeasured. See [step 0](step-0.md).
+
 - Install Blood, pin the version, and build `bterm` on macOS.
 - Run `vim`, `htop`, `tmux` and `ssh` in it, and note what breaks.
 - Measure `bterm` against Ghostty on the same Mac: latency, throughput, startup and memory.
@@ -67,7 +69,7 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | Written in Blood, from [`anomalyco/blood`](https://github.com/anomalyco/blood), accepting pre-alpha pain | Decided |
 | macOS first, then Linux and Windows | Decided |
 | VT is a contained guest, not the foundation | Proposed |
-| Reuse Blood's `vt`, `pty` and `ui` packages | Proposed, depends on step 0 |
+| Reuse Blood's `vt`, `pty` and `ui` packages | Supported by step 0 |
 | Keep the user's shell if possible, replace it if needed or clearly better | Decided. Step 1 shows which |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |

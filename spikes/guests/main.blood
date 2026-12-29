@@ -1,0 +1,129 @@
+/// Step 0 spike: can a separate project run programs as contained VT guests, using Blood's
+/// `pty` and `vt` packages, and show them in a native `ui` window?
+///
+/// Each guest has its own PTY and its own emulator. One guest behaves; the other sends
+/// random bytes and awkward terminal modes. Throwaway code, not the start of Marrow.
+namespace guests
+
+const ROWS: u16 = 10
+const COLS: u16 = 60
+
+/// What is left of a guest after it exits.
+struct Finished {
+    lines: Vec<str>
+    alt_screen: bool
+    exit_ok: bool
+}
+
+const POLITE: str = "for i in 1 2 3 4 5; do echo \"step $$i\"; sleep 0.05; done; echo done"
+const WRECKER: str = "printf '\\033[?1049h\\033(0\\033[3;5r\\033[?25l\\033[7m'; head -c 200000 /dev/urandom"
+
+priv fn spawn(script: str) -> pty.Pty needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    // `pty` doesn't set TERM. Without it, vim draws as if on a "dumb" terminal.
+    let opts = pty.SpawnOptions {
+        env: .Overlay { set: [("TERM", "xterm-256color")], unset: [] },
+        size: pty.WinSize.new(ROWS, COLS),
+    }
+    pty.Pty.spawn("/bin/sh", ["-c", script.clone()], opts)?
+}
+
+/// Moves whatever is ready from a guest's PTY into its emulator. False once the guest is done.
+priv fn pump(mut p: pty.Pty, mut t: vt.Terminal) -> bool needs { pty.PtySys, std.os.Libc } {
+    let buf = std.bytes.Bytes.new()
+    try {
+        let n = p.read_within(mut buf, std.time.millis(5))?
+        if n > 0 { t.feed(buf.view_of()) }
+        n > 0
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .TimedOut,
+    }
+}
+
+priv fn finish(move p: pty.Pty, t: vt.Terminal) -> Finished needs { pty.PtySys, std.os.Libc } {
+    let lines: Vec<str> = []
+    for r in 0..ROWS.to_u64() { lines.push(t.row_text(r)) }
+    let status = pty.Pty.close(move p)
+    Finished { lines, alt_screen: t.is_alt_screen(), exit_ok: status.is_success() }
+}
+
+/// Runs two guests at the same time and returns both final screens.
+pub fn run_pair(a: str, b: str) -> (Finished, Finished) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let pa = spawn(a)?
+    errdefer { let _ = pty.Pty.kill_and_close(move pa) }
+    let pb = spawn(b)?
+    let ta = vt.Terminal.new(ROWS.to_u64(), COLS.to_u64())
+    let tb = vt.Terminal.new(ROWS.to_u64(), COLS.to_u64())
+    let live_a = true
+    let live_b = true
+    while live_a || live_b {
+        if live_a { live_a = pump(mut pa, mut ta) }
+        if live_b { live_b = pump(mut pb, mut tb) }
+    }
+    (finish(move pa, ta), finish(move pb, tb))
+}
+
+@derive(Copy, Eq) enum Msg { Close }
+
+struct State { polite: str, wrecker: str }
+
+priv fn screen_text(f: Finished) -> str {
+    let out = ""
+    for line in f.lines { out = "${out}${line}\n" }
+    out
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.text("h1", "Polite guest", ui.StyleId.none())
+        v.text("polite", s.polite, ui.StyleId.none())
+        v.text("h2", "Wrecker guest", ui.StyleId.none())
+        v.text("wrecker", s.wrecker, ui.StyleId.none())
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { move cmds }
+
+pub fn main() -> u8 {
+    provide { pty.PtySys, std.os.Libc, ui.WindowHost } {
+        try {
+            let (polite, wrecker) = run_pair(POLITE, WRECKER)?
+            let state = State { polite: screen_text(polite), wrecker: screen_text(wrecker) }
+            ui.run("Marrow spike: guests", 640.0, 620.0, move state, draw, on)
+        } catch {
+            std.sys.IoError { .. } => 1,
+        }
+    }
+}
+
+test "a guest that wrecks its own screen leaves its neighbour alone" {
+    provide { pty.PtySys, std.os.Libc } {
+        let (polite, wrecker) = run_pair(POLITE, WRECKER)?
+        assert polite.exit_ok && wrecker.exit_ok
+        assert !polite.alt_screen
+        for i in 0..5u64 { assert polite.lines[i].trim() == "step ${i + 1}" }
+        assert polite.lines[5].trim() == "done"
+        for i in 6..10u64 { assert polite.lines[i].trim() == "" }
+    }
+}
+
+test "a guest gets a real terminal of its own" {
+    provide { pty.PtySys, std.os.Libc } {
+        let (a, b) = run_pair("tty; tty > /dev/tty; stty size", "tty; stty size")?
+        assert a.lines[0].trim().starts_with("/dev/ttys")
+        assert a.lines[1].trim() == a.lines[0].trim()
+        assert a.lines[2].trim() == "10 60"
+        assert b.lines[0].trim().starts_with("/dev/ttys")
+        assert a.lines[0].trim() != b.lines[0].trim()
+    }
+}
+
+test "vim runs as a guest and leaves the alternate screen when it quits" {
+    provide { pty.PtySys, std.os.Libc } {
+        let (a, _) = run_pair("echo before; vim -u NONE -c 'sleep 100m' -c q /etc/zshrc; echo after", "true")?
+        assert !a.alt_screen
+        assert a.lines[0].trim() == "before"
+        assert a.lines.any({ l => l.trim() == "after" })
+    }
+}
