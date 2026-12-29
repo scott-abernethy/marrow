@@ -1,0 +1,448 @@
+/// The app's state, and what happens when terminals produce output.
+///
+/// Each command has a terminal of its own. While it runs, that terminal has a live emulator.
+/// When it ends, the emulator goes and the saved bytes are replayed if the card is looked at.
+namespace marrow
+
+/// One command in the list.
+pub struct Cmd {
+    rec: core.Record
+    /// A replay of the finished output, made when first shown.
+    view: Vec<ui.terminal.PaneState> = []
+    /// When the replay was last on screen, so the oldest can be dropped.
+    seen: u64 = 0
+    open: bool = false
+    /// Show the ordinary output even if an adapter understands it.
+    plain: bool = false
+    git: Option<core.GitStatus> = .None
+    file: i32 = -1
+    /// When it ran, in words. Worked out when first shown.
+    when: str = ""
+    /// Not saved, so `view` is the only copy.
+    private: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// Open, waiting for the shell to move in.
+    Empty
+    Prompt
+    Running
+    /// The shell has moved on. A job may still be printing here.
+    Left
+}
+
+pub struct Term {
+    fd: i32
+    held: i32
+    phase: Phase = .Empty
+    cmd: str = ""
+    pane: Vec<ui.terminal.PaneState> = []
+    marks: core.Splitter
+    /// Bytes the terminal wasn't ready to accept.
+    tx: Vec<u8> = []
+    ended: bool = false
+}
+
+pub struct Look {
+    metrics: ui.terminal.CellMetrics
+    bold: u8 = ui.FACE_MONO
+}
+
+pub struct App {
+    store: Store
+    cmds: Vec<Cmd> = []
+    terms: Vec<Term> = []
+    /// The terminal that gets the keys.
+    cur: i32 = -1
+    dir: str
+    key: str
+    look: Look
+    win_w: f32
+    win_h: f32
+    rows: u64 = 24
+    cols: u64 = 80
+    cwd: str = ""
+    /// How far the list is scrolled up from its end, in points.
+    up: f32 = 0.0
+    layout: Layout = Layout {}
+    selected: str = ""
+    query: Option<str> = .None
+    /// Keys pressed while the shell is moving, and the terminal it is moving from.
+    waiting: Option<Vec<u8>> = .None
+    moving_from: i32 = -1
+    /// The prompt is complete, not half printed.
+    prompt_ready: bool = false
+    prompt_rows: u64 = 1
+    saving: bool = true
+    welcome: bool = false
+    copy: Option<str> = .None
+    want_paste: bool = false
+    resize_at: u64 = 0
+    index_pos: u64 = 0
+    index_inode: u64 = 0
+    dirty: bool = true
+    more: bool = false
+    quit: bool = false
+    frame: u64 = 0
+}
+
+const FONT_PT: f32 = 13.0
+const BUDGET: u64 = 1_048_576
+
+fn App.new_pane(app: App, rows: u64, cols: u64) -> ui.terminal.PaneState {
+    let p = ui.terminal.PaneState.with_scrollback(rows, cols, .Dark, 10_000, ui.terminal.HostPlatform.current())
+    p.set_metrics(app.look.metrics, FONT_PT)
+    p.bold_face = app.look.bold
+    // A blinking cursor would keep an idle window drawing.
+    p.cursor_blink_enabled = false
+    p.bg_alpha = 0.0 // the card shows through
+    p
+}
+
+fn App.find(app: App, id: str) -> Option<u64> {
+    let i = app.cmds.len()
+    while i > 0 {
+        i -= 1
+        if app.cmds[i].rec.id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn App.term_at(app: App, fd: i32) -> Option<u64> {
+    for i in 0..app.terms.len() { if app.terms[i].fd == fd { return .Some(i) } }
+    .None
+}
+
+/// Opens the terminal that the next command will move to, and tells the shell where it is.
+fn App.prepare_next(mut app: App) needs { Native, std.sys.Fs } {
+    let .Some(t) = open_terminal(app.rows, app.cols) else { return }
+    let _ = Native.watch(t.fd)
+    app.terms.push(Term { fd: t.fd, held: t.held, marks: core.Splitter.new(app.key) })
+    let tmp = "${app.dir}/next.new"
+    std.sys.write_text(tmp, t.path) ?? ()
+    std.sys.Fs.rename(tmp, "${app.dir}/next") ?? ()
+}
+
+/// Reads what the terminals have printed, up to a limit so that typing never waits for long.
+fn App.pump(mut app: App, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    app.more = false
+    let left = BUDGET
+    let buf = Vec.filled<u8>(65536, 0)
+    let i: u64 = 0
+    while i < app.terms.len() {
+        loop {
+            if left == 0 {
+                app.more = true
+                break
+            }
+            let n = Native.read(app.terms[i].fd, mut buf)
+            if n == 0 { break }
+            if n < 0 {
+                app.terms[i].ended = true
+                break
+            }
+            left -= std.num.min(left, n.to_u64())
+            let pieces: Vec<core.Piece> = []
+            app.terms[i].marks.feed(buf[0..n.to_u64()], mut pieces)
+            for p in move pieces { app.piece(i, move p, now) }
+        }
+        app.flush(i)
+        i += 1
+    }
+    app.sweep()
+}
+
+/// Lets go of terminals that have ended. If it was the user's shell, the window closes.
+priv fn App.sweep(mut app: App) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let i: u64 = 0
+    while i < app.terms.len() {
+        if app.terms[i].ended {
+            if app.terms[i].fd == app.moving_from && app.waiting is .Some(_) { app.release([]) }
+            if app.terms[i].fd == app.cur {
+                app.finish(i, 0)
+                app.quit = true
+            }
+            if app.find(app.terms[i].cmd) is .Some(c) { app.close_file(c) }
+            Native.close(app.terms[i].fd)
+            Native.close(app.terms[i].held)
+            try { let _ = app.terms.remove(i)? } catch { std.NotFound { .. } => return }
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn App.close_file(mut app: App, c: u64) needs { Native } {
+    Native.close(app.cmds[c].file)
+    app.cmds[c].file = -1
+}
+
+priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    match move p {
+        .Output(b) => app.output(i, b, now)
+        .Mark(.Edit) => {
+            app.prompt_ready = true
+            app.dirty = true
+        }
+        .Mark(.Done { status, cwd }) => {
+            app.cwd = cwd
+            if app.terms[i].phase == .Running { app.finish(i, status) }
+            app.terms[i].phase = .Prompt
+            app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
+            app.cur = app.terms[i].fd
+            app.prompt_ready = false
+            app.dirty = true
+        }
+        .Mark(.Start { id, private, cwd, input }) => app.start(i, id, private, cwd, input)
+        .Mark(.Typed(b)) => { if app.terms[i].fd == app.moving_from { app.release(b) } }
+    }
+}
+
+priv fn App.output(mut app: App, i: u64, b: [u8], now: u64) needs { Native, std.sys.Clock } {
+    let phase = app.terms[i].phase
+    if phase == .Running || phase == .Left {
+        if app.find(app.terms[i].cmd) is .Some(c) {
+            app.keep(c, b)
+            if phase == .Left && !app.cmds[c].private { app.cmds[c].view = [] }
+        }
+    }
+    let actions: Vec<ui.terminal.PaneAction> = []
+    if app.terms[i].pane.len() > 0 { app.terms[i].pane[0].feed_deferred(b, now, mut actions) }
+    app.act(i, move actions)
+    app.dirty = true
+}
+
+/// Saves output as it arrives, so a crash loses nothing that was on screen.
+priv fn App.keep(mut app: App, c: u64, b: [u8]) needs { Native } {
+    let room = core.Limits {}.per_command - std.num.min(app.cmds[c].rec.bytes, core.Limits {}.per_command)
+    let n = std.num.min(room, b.len())
+    if n < b.len() { app.cmds[c].rec.cut = true }
+    if app.cmds[c].file < 0 || n == 0 { return }
+    let _ = Native.write(app.cmds[c].file, b[0..n])
+    app.cmds[c].rec.bytes += n
+}
+
+priv fn App.start(mut app: App, i: u64, id: str, private: bool, cwd: str, input: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let fresh = app.terms[i].phase == .Empty
+    if app.term_at(app.cur) is .Some(old) && old != i {
+        app.terms[old].phase = .Left
+        app.terms[old].pane = []
+        // Tells the old shell that no more keys are coming: see shell/fork.c.
+        app.send(old, std.bytes.of_str("\u{1b}]7133;end\u{7}"))
+        app.moving_from = app.terms[old].fd
+        if app.waiting is .None { app.waiting = .Some([]) }
+    }
+    let quiet = private || !app.saving
+    let c = Cmd {
+        rec: core.Record { id: id.clone(), input: input.clone(), cwd: cwd.clone(), source: .You, started_ms: now_ms(), rows: app.rows, cols: app.cols },
+        private: quiet,
+    }
+    if !quiet {
+        c.file = Native.append(cstr(app.store.out(id)))
+        app.store.save(c.rec)
+    }
+    app.cmds.push(c)
+    app.welcome = false
+    app.terms[i].phase = .Running
+    app.terms[i].cmd = id.clone()
+    app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
+    app.cur = app.terms[i].fd
+    app.up = 0.0
+    app.selected = ""
+    app.dirty = true
+    if fresh {
+        // The shell holds the terminal open now. Letting go means we hear when it ends.
+        Native.close(app.terms[i].held)
+        app.terms[i].held = -1
+        app.prepare_next()
+    }
+}
+
+priv fn App.finish(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let .Some(c) = app.find(app.terms[i].cmd) else { return }
+    if app.cmds[c].rec.state != .Running { return }
+    app.cmds[c].rec.state = .Finished
+    app.cmds[c].rec.exit = status
+    app.cmds[c].rec.ended_ms = now_ms()
+    let pane = std.mem.replace(mut app.terms[i].pane, [])
+    if pane.len() > 0 {
+        app.cmds[c].rec.lines = total_rows(pane[0])
+        if app.cmds[c].private {
+            hide_cursor(mut pane[0])
+            app.cmds[c].view = move pane
+        }
+    }
+    if !app.cmds[c].private { app.store.save(app.cmds[c].rec) }
+}
+
+fn hide_cursor(mut p: ui.terminal.PaneState) {
+    let ignored: Vec<ui.terminal.PaneAction> = []
+    p.feed(std.bytes.of_str("\u{1b}[?25l"), 0, mut ignored)
+}
+
+/// Rows that have something on them, not counting scrollback.
+fn used_rows(p: ui.terminal.PaneState, with_cursor: bool) -> u64 {
+    let t = p.term
+    if t.is_alt_screen() { return t.rows() }
+    let least = if with_cursor { t.cursor().row + 1 } else { 0 }
+    let r = t.rows()
+    while r > least && t.row_text(r - 1).trim().is_empty() { r -= 1 }
+    r
+}
+
+fn total_rows(p: ui.terminal.PaneState) -> u64 { p.term.scrollback_len() + used_rows(p, false) }
+
+/// Carries out what an emulator asked for. Only live terminals may ask.
+fn App.act(mut app: App, i: u64, move actions: Vec<ui.terminal.PaneAction>) needs { Native } {
+    for a in move actions {
+        match move a {
+            .SendBytes(b) => app.send(i, b.view_of())
+            .ResizePty { size, .. } => Native.resize(app.terms[i].fd, size.rows.to_u32(), size.cols.to_u32())
+            .CopyText(t) => { app.copy = .Some(t) }
+            .RequestPaste => { app.want_paste = true }
+            _ => {}
+        }
+    }
+}
+
+/// Writes to a terminal, keeping whatever it can't take yet.
+fn App.send(mut app: App, i: u64, b: [u8]) needs { Native } {
+    app.terms[i].tx.push_bytes(b)
+    app.flush(i)
+}
+
+fn App.flush(mut app: App, i: u64) needs { Native } {
+    if app.terms[i].tx.len() == 0 { return }
+    let tx = std.mem.replace(mut app.terms[i].tx, [])
+    let n = Native.write(app.terms[i].fd, tx)
+    if n >= 0 && n.to_u64() < tx.len() { app.terms[i].tx = std.slice.to_vec(tx[n.to_u64()..tx.len()]) }
+}
+
+/// Sends the user's keys, unless the last ones are still on their way from another terminal.
+fn App.keys(mut app: App, b: [u8]) needs { Native } {
+    if app.waiting is .Some(w) {
+        let all = std.slice.to_vec(w)
+        all.push_bytes(b)
+        app.waiting = .Some(all)
+    } else if app.live() is .Some(i) {
+        app.send(i, b)
+    }
+}
+
+/// The old terminal has handed over what was typed there. Later keys follow it, in order.
+priv fn App.release(mut app: App, typed: [u8]) needs { Native } {
+    let held = std.mem.replace(mut app.waiting, .None)
+    app.keys(typed)
+    if held is .Some(w) { app.keys(w) }
+}
+
+fn App.at_prompt(app: App) -> bool {
+    if app.term_at(app.cur) is .Some(i) { app.terms[i].phase == .Prompt } else { false }
+}
+
+/// Puts text at the prompt without running it.
+fn App.insert(mut app: App, text: str, now: u64) needs { Native } {
+    if app.at_prompt() { app.keys(std.bytes.of_str("\u{1b}[200~${text}\u{1b}[201~")) }
+}
+
+/// Picks up commands saved by agents and by other Marrow windows.
+fn App.sync(mut app: App) needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(app.store.index())?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(st) = stat else { return }
+    if st.inode == app.index_inode && st.len == app.index_pos { return }
+    // Usually lines were only added, so read just those. A new file means some were deleted.
+    let from = if st.inode == app.index_inode && st.len > app.index_pos { app.index_pos } else { 0 }
+    let rs = app.store.load_from(from, st.len)
+    app.index_inode = st.inode
+    app.index_pos = st.len
+    for r in move rs {
+        if app.find(r.id) is .Some(i) {
+            if app.cmds[i].rec.source == .Agent || app.cmds[i].rec.state == .Lost {
+                if app.cmds[i].rec != r {
+                    app.cmds[i].rec = r
+                    app.cmds[i].view = []
+                    app.dirty = true
+                }
+            }
+        } else {
+            app.cmds.push(Cmd { rec: r })
+            app.dirty = true
+        }
+    }
+}
+
+/// Reads the saved list when the app opens. Anything still marked as running was interrupted,
+/// unless another window is running it, in which case that window will say when it ends.
+fn App.restore(mut app: App) needs { std.sys.Fs } {
+    app.sync()
+    for i in 0..app.cmds.len() {
+        if app.cmds[i].rec.state == .Running && app.cmds[i].rec.source == .You { app.cmds[i].rec.state = .Lost }
+    }
+    app.welcome = app.cmds.len() == 0
+}
+
+/// Replays a finished command so it can be drawn.
+fn App.load_view(mut app: App, c: u64, rows: u64) needs { std.sys.Fs } {
+    if app.cmds[c].view.get_view(0) is .Some(p) && p.term.rows() == std.num.max(1, std.num.min(rows, app.cmds[c].rec.lines)) { return }
+    if app.cmds[c].private { return }
+    let r = app.cmds[c].rec
+    let raw = app.store.output(r.id)
+    if core.is_git_status(r.input) { app.cmds[c].git = core.git_status(core.plain(raw)) }
+    let from = if raw.len() > 1_048_576 && !app.cmds[c].open { raw.len() - 262_144 } else { 0 }
+    let p = app.new_pane(r.rows, r.cols)
+    let ignored: Vec<ui.terminal.PaneAction> = []
+    if r.source == .Agent {
+        p.feed(std.bytes.of_str(core.plain(raw).replace("\n", "\r\n")), 0, mut ignored)
+    } else {
+        p.feed(raw[from..raw.len()], 0, mut ignored)
+    }
+    if p.term.is_alt_screen() { p.feed(std.bytes.of_str("\u{1b}[?1049l"), 0, mut ignored) }
+    app.cmds[c].rec.lines = total_rows(p)
+    // Shrinking keeps the cursor in view, so put it on the last line that has something.
+    p.feed(std.bytes.of_str("\u{1b}[r\u{1b}[?6l\u{1b}[${std.num.max(1, used_rows(p, false))};1H"), 0, mut ignored)
+    set_size(mut p, app.look.metrics, std.num.max(1, std.num.min(rows, total_rows(p))), app.cols)
+    hide_cursor(mut p)
+    app.cmds[c].view = [move p]
+}
+
+/// Resizes an emulator at once, skipping the pause meant for dragging a window's edge.
+fn set_size(mut p: ui.terminal.PaneState, m: ui.terminal.CellMetrics, rows: u64, cols: u64) -> Vec<ui.terminal.PaneAction> {
+    let out: Vec<ui.terminal.PaneAction> = []
+    let w = cols.to_f32() * m.cell_w + m.pad_x * 2.0 + 0.5
+    let h = rows.to_f32() * m.cell_h + m.pad_y * 2.0 + 0.5
+    p.handle_input(.Resize { width_pt: w, height_pt: h }, 1, mut out)
+    p.tick(1_000_000_000, mut out)
+    out
+}
+
+fn App.output_text(mut app: App, c: u64) -> str needs { std.sys.Fs } {
+    if app.cmds[c].private {
+        return if app.cmds[c].view.get_view(0) is .Some(p) { p.term.format_plain(10_000) } else { "" }
+    }
+    core.plain(app.store.output(app.cmds[c].rec.id))
+}
+
+fn App.delete(mut app: App, c: u64) needs { std.sys.Fs, Native } {
+    if app.cmds[c].rec.state == .Running { return }
+    app.close_file(c)
+    if !app.cmds[c].private { app.store.forget(app.cmds[c].rec.id) }
+    try { let _ = app.cmds.remove(c)? } catch { std.NotFound { .. } => return }
+    app.selected = ""
+    app.dirty = true
+}
+
+fn App.apply_size(mut app: App) needs { Native } {
+    let rows = std.num.max(4, ((app.win_h - BAR - HEAD - 12.0) / app.look.metrics.cell_h).to_u64())
+    let cols = std.num.max(20, ((app.win_w - app.look.metrics.pad_x * 2.0) / app.look.metrics.cell_w).to_u64())
+    if rows == app.rows && cols == app.cols { return }
+    app.rows = rows
+    app.cols = cols
+    for i in 0..app.terms.len() {
+        if app.terms[i].phase == .Left { continue }
+        Native.resize(app.terms[i].fd, rows.to_u32(), cols.to_u32())
+        if app.terms[i].pane.len() > 0 { let _ = set_size(mut app.terms[i].pane[0], app.look.metrics, rows, cols) }
+    }
+    for i in 0..app.cmds.len() { if !app.cmds[i].private { app.cmds[i].view = [] } }
+    app.dirty = true
+}

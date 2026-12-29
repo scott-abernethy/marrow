@@ -1,0 +1,53 @@
+/// Bindings for native.c, and small wrappers that keep C strings out of the rest of the app.
+namespace marrow
+
+pub extern service Native {
+    fn pty_open(rows: u32, cols: u32, mut name: [u8], mut held: i32) -> i32 = "marrow_pty_open"
+    fn read(fd: i32, mut into: [u8]) -> i64 = "marrow_read"
+    fn write(fd: i32, bytes: [u8]) -> i64 = "marrow_write"
+    fn resize(fd: i32, rows: u32, cols: u32) = "marrow_resize"
+    fn nonblock(fd: i32) = "marrow_nonblock"
+    fn close(fd: i32) = "marrow_close"
+    fn append(path: [u8]) -> i32 = "marrow_append"
+    fn lock(path: [u8]) -> i32 = "marrow_lock"
+    fn watch_start(host: u64) -> i32 = "marrow_watch_start"
+    fn watch(fd: i32) -> i32 = "marrow_watch"
+    fn watch_file(path: [u8]) -> i32 = "marrow_watch_file"
+    fn awake() = "marrow_awake"
+    fn exe(mut into: [u8]) -> u64 = "marrow_exe"
+    fn random(mut into: [u8]) = "marrow_random"
+}
+
+fn cstr(s: str) -> Vec<u8> {
+    let v = std.bytes.of_str(s)
+    v.push(0)
+    v
+}
+
+struct Opened { fd: i32, held: i32, path: str }
+
+fn open_terminal(rows: u64, cols: u64) -> Option<Opened> needs { Native } {
+    let name = Vec.filled<u8>(256, 0)
+    let held: i32 = -1
+    let fd = Native.pty_open(rows.to_u32(), cols.to_u32(), mut name, mut held)
+    if fd < 0 { return .None }
+    .Some(Opened { fd, held, path: c_text(name) })
+}
+
+fn exe_path() -> str needs { Native } {
+    let b = Vec.filled<u8>(4096, 0)
+    let _ = Native.exe(mut b)
+    c_text(b)
+}
+
+/// A secret too long to guess.
+fn random_key() -> str needs { Native } {
+    let b = Vec.filled<u8>(33, 0)
+    Native.random(mut b)
+    c_text(b)
+}
+
+priv fn c_text(b: [u8]) -> str {
+    let end = std.bytes.find_byte(b, 0, b.len(), 0)
+    std.text.from_utf8_slice(b[0..end]) ?? ""
+}

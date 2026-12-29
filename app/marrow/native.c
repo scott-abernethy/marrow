@@ -1,0 +1,182 @@
+/* What Blood's packages don't offer yet: a terminal with no program in it (the shell moves itself
+   there, see shell/fork.c), and one thread that sleeps until any terminal has output.
+   macOS only for now; Linux needs epoll in place of kqueue. */
+#include <errno.h>
+#include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/event.h>
+#include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <termios.h>
+#include <unistd.h>
+
+extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+
+static int kq = -1;
+static uint64_t ui_host;
+/* One wake at a time: cleared by the window before it reads, so none is lost. */
+static _Atomic int woken;
+
+static int cloexec(int fd) { return fd < 0 ? -1 : (fcntl(fd, F_SETFD, FD_CLOEXEC), fd); }
+
+/* Opens an empty terminal. Returns the controlling side, and the other side in *held: while that
+   stays open the terminal survives having no program in it. `name` gets its path. */
+int32_t marrow_pty_open(uint32_t rows, uint32_t cols, uint8_t *name, size_t cap, int32_t *held) {
+    int m = cloexec(posix_openpt(O_RDWR | O_NOCTTY));
+    if (m < 0) return -1;
+    struct winsize ws = { .ws_row = (unsigned short)rows, .ws_col = (unsigned short)cols };
+    if (grantpt(m) || unlockpt(m) || ptsname_r(m, (char *)name, cap)) { close(m); return -1; }
+    int s = cloexec(open((char *)name, O_RDWR | O_NOCTTY));
+    if (s < 0 || ioctl(s, TIOCSWINSZ, &ws) < 0 || fcntl(m, F_SETFL, O_NONBLOCK) < 0) {
+        if (s >= 0) close(s);
+        close(m);
+        return -1;
+    }
+    *held = s;
+    return m;
+}
+
+/* macOS hands over terminal output about 1 KB at a time, and the program waits while we aren't
+   reading. So the watching thread collects it here, and the window takes it in large pieces. */
+enum { FDS = 4096, FULL = 4 << 20, CHUNK = 65536, READS = 64, RETRIES = 8 };
+struct inbox { uint8_t *b; size_t at, len; int full, ended; };
+static struct inbox *boxes[FDS];
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void change(int fd, int what) {
+    struct kevent ev;
+    EV_SET(&ev, fd, EVFILT_READ, what, 0, 0, NULL);
+    kevent(kq, &ev, 1, NULL, 0, NULL);
+}
+/* Reads what is waiting, up to a limit so that the window hears about it soon; kqueue reports the
+   rest at once. After a full piece the program is usually about to write more, and sleeping costs
+   more than checking again. When the inbox is full the program is made to wait, as it should be. */
+static void collect(int fd) {
+    int reads = 0, retries = RETRIES;
+    pthread_mutex_lock(&lock);
+    struct inbox *x = fd < FDS ? boxes[fd] : NULL;
+    while (x && !x->full && !x->ended && reads < READS) {
+        if (x->at && x->at + x->len + CHUNK > FULL) { memmove(x->b, x->b + x->at, x->len); x->at = 0; }
+        if (x->len + CHUNK > FULL) { x->full = 1; change(fd, EV_DISABLE); break; }
+        ssize_t r = read(fd, x->b + x->at + x->len, CHUNK);
+        if (r > 0) { x->len += (size_t)r; reads++; retries = r >= 1024 ? 0 : RETRIES; }
+        else if (r < 0 && errno == EINTR) continue;
+        else if (r < 0 && errno == EAGAIN) { if (retries++ >= RETRIES) break; }
+        else { x->ended = 1; change(fd, EV_DELETE); }
+    }
+    pthread_mutex_unlock(&lock);
+}
+/* Bytes taken, 0 if nothing is waiting, -1 once the terminal has ended and all was taken. */
+int64_t marrow_read(int32_t fd, uint8_t *b, size_t n) {
+    int64_t got = -1;
+    pthread_mutex_lock(&lock);
+    struct inbox *x = fd >= 0 && fd < FDS ? boxes[fd] : NULL;
+    if (x) {
+        size_t k = x->len < n ? x->len : n;
+        memcpy(b, x->b + x->at, k);
+        x->at += k;
+        x->len -= k;
+        if (!x->len) x->at = 0;
+        if (x->full && x->len < FULL / 2) { x->full = 0; change(fd, EV_ENABLE); }
+        got = k ? (int64_t)k : x->ended ? -1 : 0;
+    }
+    pthread_mutex_unlock(&lock);
+    return got;
+}
+
+/* Bytes accepted, which may be fewer than asked, or -1. */
+int64_t marrow_write(int32_t fd, const uint8_t *b, size_t n) {
+    size_t at = 0;
+    while (at < n) {
+        ssize_t r = write(fd, b + at, n - at);
+        if (r > 0) at += (size_t)r;
+        else if (r < 0 && errno == EINTR) continue;
+        else if (r < 0 && errno == EAGAIN) break;
+        else return -1;
+    }
+    return (int64_t)at;
+}
+
+void marrow_resize(int32_t fd, uint32_t rows, uint32_t cols) {
+    struct winsize ws = { .ws_row = (unsigned short)rows, .ws_col = (unsigned short)cols };
+    ioctl(fd, TIOCSWINSZ, &ws);
+}
+void marrow_nonblock(int32_t fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
+void marrow_close(int32_t fd) {
+    if (fd < 0) return;
+    pthread_mutex_lock(&lock);
+    if (fd < FDS && boxes[fd]) { free(boxes[fd]->b); free(boxes[fd]); boxes[fd] = NULL; }
+    close(fd);
+    pthread_mutex_unlock(&lock);
+}
+
+/* Opens a private file for appending. */
+int32_t marrow_append(const uint8_t *path, size_t n) {
+    return cloexec(open((const char *)path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600));
+}
+/* Holds a lock shared by every Marrow until marrow_close. */
+int32_t marrow_lock(const uint8_t *path, size_t n) {
+    int fd = marrow_append(path, n);
+    if (fd >= 0) while (flock(fd, LOCK_EX) < 0 && errno == EINTR) {}
+    return fd;
+}
+
+static void *watch(void *arg) {
+    struct kevent ev[16];
+    for (;;) {
+        int n = kevent(kq, NULL, 0, ev, 16, NULL);
+        if (n < 0 && errno != EINTR) return NULL;
+        for (int i = 0; i < n; i++) if (ev[i].filter == EVFILT_READ) collect((int)ev[i].ident);
+        if (n > 0 && ui_host && !atomic_exchange(&woken, 1)) blood_ui_post_event(ui_host, 0x4d52, 0, 0, 0);
+    }
+}
+int32_t marrow_watch_start(uint64_t host) {
+    pthread_t t;
+    ui_host = host;
+    kq = cloexec(kqueue());
+    if (kq < 0 || pthread_create(&t, NULL, watch, NULL)) return -1;
+    return pthread_detach(t);
+}
+/* Starts collecting a terminal's output. */
+int32_t marrow_watch(int32_t fd) {
+    struct inbox *x = fd >= 0 && fd < FDS ? calloc(1, sizeof *x) : NULL;
+    if (!x || !(x->b = malloc(FULL))) { free(x); return -1; }
+    pthread_mutex_lock(&lock);
+    boxes[fd] = x;
+    pthread_mutex_unlock(&lock);
+    change(fd, EV_ADD);
+    return 0;
+}
+/* Watches a file for changes. Returns a descriptor to close when done. */
+int32_t marrow_watch_file(const uint8_t *path, size_t n) {
+    int fd = cloexec(open((const char *)path, O_EVTONLY));
+    struct kevent ev;
+    if (fd < 0) return -1;
+    EV_SET(&ev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME, 0, NULL);
+    if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) { close(fd); return -1; }
+    return fd;
+}
+void marrow_awake(void) { atomic_store(&woken, 0); }
+
+/* The path of the running program. Returns its length, or 0. */
+uint64_t marrow_exe(uint8_t *b, size_t n) {
+    uint32_t cap = (uint32_t)n;
+    char raw[4096], real[PATH_MAX];
+    if (_NSGetExecutablePath(raw, &(uint32_t){sizeof raw}) || !realpath(raw, real) || strlen(real) >= cap) return 0;
+    strcpy((char *)b, real);
+    return strlen(real);
+}
+
+/* Fills `b` with random hex digits and a final NUL. */
+void marrow_random(uint8_t *b, size_t n) {
+    arc4random_buf(b, n);
+    for (size_t i = 0; i < n; i++) b[i] = (uint8_t)"0123456789abcdef"[b[i] & 15];
+    if (n) b[n - 1] = 0;
+}

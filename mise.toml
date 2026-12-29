@@ -1,3 +1,20 @@
 [tools]
 "github:anomalyco/blood" = "0.0.26"
 tmux = "3.8a"
+
+[tasks.build]
+description = "Build Marrow into app/build"
+dir = "app"
+run = "./build.sh"
+
+[tasks.start]
+description = "Build and open Marrow"
+dir = "app"
+depends = ["build"]
+run = "build/marrow"
+
+[tasks.test]
+description = "Run every test: unit, shell and end to end"
+dir = "app"
+depends = ["build"]
+run = ["blood test core marrow", "python3 -I shell/link_test.py", "python3 test.py"]

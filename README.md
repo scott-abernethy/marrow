@@ -1,10 +1,10 @@
 # marrow
 
-> Marrow: a terminal, from the bone up.
+🦴 Marrow is a fast, experimental terminal built around commands and their results, not a stream of characters. Written in Blood, for macOS first.
 
-Marrow is a new terminal built around commands and their results, instead of a stream of characters on an emulated 1970s screen. Programs written for the old model still run, each inside its own contained VT emulator.
+Programs written for older terminals still run, each inside its own contained VT emulator.
 
-**Status:** experiments only. These documents define the goals and the experiments that test them.
+**Status:** a rough first app for zsh on macOS. [Set it up on your Mac](docs/install.md). [Step 2](docs/step-2.md) covers how to use it and what is missing.
 
 ## The idea
 
@@ -55,5 +55,7 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 | [Architecture](docs/architecture.md) | How do native programs and VT guests fit together? |
 | [Prior art](docs/prior-art.md) | What did Arcan, TermKit, Warp and others teach us? |
 | [Roadmap](docs/roadmap.md) | What do we build first, and when do we change course? |
+| [Set up Marrow](docs/install.md) | How do I run it on my Mac? |
 | [Step 0 results](docs/step-0.md) | Is Blood ready to build on? |
 | [Step 1 results](docs/step-1.md) | Can each command have its own terminal? |
+| [Step 2: the first app](docs/step-2.md) | Does treating commands as objects feel better? |

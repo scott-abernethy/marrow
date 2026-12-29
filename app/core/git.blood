@@ -1,0 +1,55 @@
+/// Adapter: turns the output of `git status` into a list of files.
+/// It reads the saved result, so nothing runs twice. Anything unexpected gives `None`
+/// and the ordinary output is shown.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum Group { Staged, Changed, Untracked, Conflict }
+
+@derive(Eq, Show)
+pub struct Change { group: Group, what: str, path: str }
+
+@derive(Eq, Show)
+pub struct GitStatus { branch: str, note: str, changes: Vec<Change> }
+
+pub fn is_git_status(input: str) -> bool { input.trim() == "git status" }
+
+pub fn git_status(text: str) -> Option<GitStatus> {
+    let s = GitStatus { branch: "", note: "", changes: [] }
+    let group: Option<Group> = .None
+    for line in text.lines() {
+        if line.starts_with("On branch ") {
+            s.branch = line[10..line.len()].trim().clone()
+        } else if line.starts_with("HEAD detached at ") {
+            s.branch = line.trim().clone()
+        } else if line.starts_with("Your branch ") {
+            s.note = line.trim().clone()
+        } else if line.starts_with("Changes to be committed:") {
+            group = .Some(.Staged)
+        } else if line.starts_with("Changes not staged for commit:") {
+            group = .Some(.Changed)
+        } else if line.starts_with("Untracked files:") {
+            group = .Some(.Untracked)
+        } else if line.starts_with("Unmerged paths:") {
+            group = .Some(.Conflict)
+        } else if line.starts_with("\t") {
+            let .Some(g) = group else { return .None }
+            let item = line.trim()
+            if g == .Untracked {
+                s.changes.push(Change { group: g, what: "new", path: item.clone() })
+            } else {
+                let colon = item.find(":") ?? 0
+                if colon == 0 { return .None }
+                s.changes.push(Change { group: g, what: item[0..colon].clone(), path: item[colon + 1..item.len()].trim().clone() })
+            }
+        } else if !(line.trim().is_empty() || known(line)) {
+            return .None
+        }
+    }
+    if s.branch.is_empty() { .None } else { .Some(s) }
+}
+
+priv fn known(line: str) -> bool {
+    line.starts_with("  (") || line.starts_with("nothing ") || line.starts_with("no changes added")
+        || line.starts_with("No commits yet")
+}

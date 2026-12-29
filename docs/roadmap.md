@@ -35,6 +35,8 @@ A throwaway prototype, with no interface work. Using zsh, check:
 
 **Question:** does treating commands as objects feel better?
 
+**Status (30 December 2026):** the app is built and its tests pass. The two weeks of real use have not started. See [step 2](step-2.md).
+
 A rough app on macOS, good enough to use for real work:
 
 - A list of commands with state, exit code and duration.

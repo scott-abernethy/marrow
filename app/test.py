@@ -1,0 +1,126 @@
+"""End-to-end tests: the real app and a real zsh, with no window. Run with `mise run test`."""
+import json, os, shutil, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+HERE = os.path.dirname(os.path.abspath(__file__)); BIN = HERE + '/build/marrow'
+
+class Run:
+    def __init__(s):
+        s.d = tempfile.mkdtemp(prefix='marrow-e2e-'); s.home = s.d + '/home'; os.mkdir(s.home); s.store = s.d + '/store/Marrow'
+        open(s.home + '/.zshrc', 'w').write('PS1="> "\nPATH=/usr/bin:/bin\n')
+        s.env = {'HOME': s.home, 'PATH': '/usr/bin:/bin', 'TMPDIR': s.d, 'MARROW_STORE': s.store, 'LANG': 'en_US.UTF-8', 'SHELL': '/bin/zsh', 'PWD': '/'}
+    def drive(s, script, t=50):
+        f = s.d + '/script'; open(f, 'w').write(script)
+        r = subprocess.run([BIN, 'drive', f], env=s.env, cwd=s.home, capture_output=True, text=True, timeout=t)
+        assert r.returncode == 0, (r.returncode, r.stderr[-500:])
+        return r.stdout
+    def tool(s, *a, stdin=''): return subprocess.run([BIN, *a], env=s.env, input=stdin, capture_output=True, text=True, timeout=20)
+    def cmds(s):
+        out = {}
+        if os.path.exists(s.store + '/commands.jsonl'):
+            for l in open(s.store + '/commands.jsonl'): r = json.loads(l); out[r['id']] = r
+        return list(out.values())
+    def out(s, r): return open(f"{s.store}/out/{r['id']}", 'rb').read().decode()
+    def done(s): shutil.rmtree(s.d, ignore_errors=True)
+
+def typed(*lines): return 'idle\n' + ''.join(f'type {l}\nenter\nidle\n' for l in lines)
+
+def saves(r):
+    r.drive(typed('echo one', 'cd /usr; false', 'pwd', 'kill -9 $$$$' if 0 else '(exit 3)'))
+    c = r.cmds(); yield 'saves each command', [x['input'] for x in c], ['echo one', 'cd /usr; false', 'pwd', '(exit 3)']
+    yield 'saves exit codes', [x['exit'] for x in c], [0, 1, 0, 3]
+    yield 'saves output exactly', r.out(c[0]), 'one\r\n'
+    yield 'saves the folder', [x['cwd'] for x in c][1:], [os.path.realpath(r.home), '/usr', '/usr']
+    yield 'everything finished', {x['state'] for x in c}, {'Finished'}
+    yield 'only the user can read it', [oct(os.stat(p).st_mode & 0o777) for p in (r.store, r.store + '/out', r.store + '/commands.jsonl', f"{r.store}/out/{c[0]['id']}")], ['0o700', '0o700', '0o600', '0o600']
+    yield 'leaves no session folder', [x for x in os.listdir(r.d) if x.startswith('marrow-')], []
+    yield 'out finds the latest', r.tool('out').stdout, ''
+    yield 'out counts back', r.tool('out', '4').stdout, 'one\n'
+    yield 'out finds by id', r.tool('out', c[2]['id']).stdout, '/usr\n'
+    yield 'out says when there is nothing', r.tool('out', '99').returncode, 1
+
+def errors(r):
+    r.drive(typed('ls /nope', 'print -u2 builtin', "sh -c 'echo a; echo b >&2; test -t 0 && test -t 1 && test -t 2'", 'echo quiet 2>/dev/null >&2'))
+    c = r.cmds(); yield 'error output from programs is kept', r.out(c[0]), 'ls: /nope: No such file or directory\r\n'
+    yield 'and from the shell itself', (r.out(c[1]), c[1]['exit']), ('builtin\r\n', 0)
+    yield 'all three streams are the terminal', (r.out(c[2]), c[2]['exit']), ('a\r\nb\r\n', 0)
+    yield 'a redirect still works', r.out(c[3]), ''
+
+def pipes(r):
+    s = r.drive(typed('seq 5', 'out | wc -l') + 'key 63232 1\nkey 63232 1\nkey 112 1\ntype tail -1\nenter\nidle\n')
+    c = r.cmds(); yield 'a result pipes into a new command', r.out(c[1]).strip(), '5'
+    yield 'the Pipe key does too', (c[2]['input'].endswith('| tail -1'), r.out(c[2]).strip()), (True, '5')
+
+def private(r):
+    r.drive(typed('setopt hist_ignore_space', ' echo secret1', 'echo kept') + 'key 115 3\n' + 'type echo secret2\nenter\nidle\nkey 115 3\ntype echo later\nenter\nidle\n')
+    c = r.cmds(); yield 'a leading space and pausing leave commands out', [x['input'] for x in c][1:], ['echo kept', 'echo later']
+    yield 'their output is nowhere on disk', subprocess.run(['grep', '-rl', 'secret', r.store], capture_output=True, text=True).stdout, ''
+
+def deletes(r):
+    r.drive(typed('echo keep', 'echo drop-me') + 'key 63232 1\nkey 127 1\nwait 50\n')
+    yield 'delete removes one command', [x['input'] for x in r.cmds()], ['echo keep']
+    yield 'and every trace of it', subprocess.run(['grep', '-rl', 'drop-me', r.store], capture_output=True, text=True).stdout, ''
+    yield 'and its file', len(os.listdir(r.store + '/out')), 1
+
+def jobs(r):
+    r.drive(typed('(sleep 0.4; echo late) &', 'echo now') + 'wait 700\n' + typed('echo end'))
+    c = r.cmds(); yield 'a background job writes to its own command', ['late' in r.out(x) for x in c], [True, False, False]
+    yield 'later commands are clean', r.out(c[1]), 'now\r\n'
+
+def typing(r):
+    r.drive('idle\ntype sleep 0.5\nenter\nwait 150\ntype echo a\nenter\ntype echo b\nenter\nwait 900\nidle\n')
+    yield 'typing ahead runs in order', [x['input'] for x in r.cmds()], ['sleep 0.5', 'echo a', 'echo b']
+def burst(r):
+    r.drive('idle\n' + ''.join(f'type echo {i}\nenter\n' for i in range(12)) + 'wait 1500\nidle\n')
+    yield 'a burst of commands loses nothing', [x['input'] for x in r.cmds()], [f'echo {i}' for i in range(12)]
+def stops(r):
+    r.drive('idle\ntype sleep 20\nenter\nwait 300\nkey 99 8\nidle\ntype cat\nenter\nwait 200\ntype hi\nenter\nwait 100\nkey 100 8\nidle\n')
+    c = r.cmds(); yield 'Ctrl-C reaches the program', c[0]['exit'], 130
+    yield 'a program can read what is typed', r.out(c[1]).replace('\r', '').startswith('hi\nhi\n'), True
+
+def big(r):
+    r.drive(typed("yes abcdefghijklmnopqrstuvwxyz | head -n 900000", 'echo after'))
+    c = r.cmds(); yield 'saved output is capped', (c[0]['bytes'], c[0]['cut'], os.path.getsize(f"{r.store}/out/{c[0]['id']}")), (16777216, True, 16777216)
+    yield 'and Marrow carries on', r.out(c[1]), 'after\r\n'
+
+def restart(r):
+    r.drive(typed('echo from-before'))
+    s = r.drive('idle\nkey 102 1\ntype before\nwait 60\nenter\nwait 60\nkey 99 1\ncopied\nidle\n')
+    yield 'an old result is found and copied after a restart', s.strip(), 'copied: from-before'
+    with open(r.store + '/commands.jsonl', 'a') as f: f.write('{"id":"broken\n')
+    r.drive(typed('echo again')); lines = open(r.store + '/commands.jsonl').read()
+    yield 'a damaged line loses nothing else', ('from-before' in lines, 'echo again' in lines), (True, True)
+
+def agent(r):
+    call = dict(session_id='s', cwd='/w', tool_name='Bash', tool_use_id='toolu_1', tool_input={'command': 'make all'})
+    r.drive(typed('true'))
+    r.tool('hook', stdin=json.dumps(call | {'hook_event_name': 'PreToolUse'})); a = r.cmds()[1]
+    yield 'an agent\'s command appears as it starts', (a['input'], a['source'], a['state']), ('make all', 'Agent', 'Running')
+    r.tool('hook', stdin=json.dumps(call | {'hook_event_name': 'PostToolUseFailure', 'error': 'Exit code 2\nno rule'})); a = r.cmds()[1]
+    yield 'and shows how it failed', (a['state'], a['exit'], r.out(a)), ('Finished', 2, 'Exit code 2\nno rule')
+    yield 'the hook never fails', [r.tool('hook', stdin=x).returncode for x in ('', 'junk', '{}')], [0, 0, 0]
+    yield 'out skips agents', r.tool('out', '1').returncode, 0
+    pic = r.d + '/a.png'; r.drive(f'idle\nwait 50\nshot {pic}\n'); yield 'it can be drawn', os.path.getsize(pic) > 5000, True
+
+def ends(r):
+    r.drive('idle\ntype exit\nenter\nwait 3000\n', 10); yield 'exit closes Marrow', r.cmds()[0]['input'], 'exit'
+    time.sleep(.2); yield 'and leaves no shell behind', subprocess.run(['pgrep', '-f', r.d], capture_output=True, text=True).stdout, ''
+
+def resize(r):
+    r.drive(typed('stty size') + 'size 700 400\nwait 200\n' + typed('stty size'))
+    a, b = [tuple(map(int, r.out(x).split())) for x in r.cmds()]; yield 'programs hear about a new size', b[0] < a[0] and b[1] < a[1], True
+
+def go(t):
+    r = Run()
+    try: return t.__name__, list(t(r))
+    except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
+    finally: r.done()
+
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, big, restart, agent, ends, resize]
+if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
+bad = n = 0
+with ThreadPoolExecutor(3) as ex:
+    for name, checks in ex.map(go, tests):
+        for what, got, want in checks:
+            n += 1; ok = got == want; bad += not ok
+            print(('ok    ' if ok else 'FAIL  ') + what + ('' if ok else f'\n      got  {got!r}\n      want {want!r}'))
+print(f'{n - bad} of {n} passed'); sys.exit(bad > 0)

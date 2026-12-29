@@ -1,0 +1,96 @@
+/// The saved list of commands and their output, in one private folder.
+///
+/// `commands.jsonl` has a line per command, and `out/<id>` holds its output exactly as it arrived.
+/// Several Marrow windows and agent hooks write here, so every change takes the lock.
+namespace marrow
+
+@derive(Eq)
+pub struct Store { dir: str }
+
+pub fn Store.open(dir: str) -> Store needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? {
+        std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/")?
+        std.sys.Fs.create_dir_mode(dir, 448)? // 0700: only this user
+    }
+    let s = Store { dir: dir.clone() }
+    if !std.sys.Fs.exists(s.out_dir())? { std.sys.Fs.create_dir_mode(s.out_dir(), 448)? }
+    s
+}
+
+/// `$MARROW_STORE`, or the usual place for an app's data on macOS.
+pub fn store_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("MARROW_STORE") ?? "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Application Support/Marrow"
+}
+
+fn Store.index(s: Store) -> str { "${s.dir}/commands.jsonl" }
+priv fn Store.out_dir(s: Store) -> str { "${s.dir}/out" }
+fn Store.out(s: Store, id: str) -> str { "${s.dir}/out/${core.safe_id(id)}" }
+
+fn Store.save(s: Store, r: core.Record) needs { Native } {
+    let lock = Native.lock(cstr("${s.dir}/lock"))
+    let fd = Native.append(cstr(s.index()))
+    if fd >= 0 { let _ = Native.write(fd, std.bytes.of_str(core.encode(r))) }
+    Native.close(fd)
+    Native.close(lock)
+}
+
+fn Store.load(s: Store) -> Vec<core.Record> needs { std.sys.Fs } {
+    core.decode_all(read_text(s.index()))
+}
+
+/// Reads the lines between two positions in the list.
+fn Store.load_from(s: Store, from: u64, to: u64) -> Vec<core.Record> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(s.index(), .Read)?
+        let b = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, from, to - from, mut b) ?? 0
+        std.sys.Fs.close(move fd) ?? ()
+        if n == 0 { [] } else { core.decode_all(b.to_str() ?? "") }
+    } catch { std.sys.IoError { .. } => [] }
+}
+
+fn Store.output(s: Store, id: str) -> Vec<u8> needs { std.sys.Fs } {
+    std.sys.Fs.read(s.out(id)) ?? []
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+}
+
+/// Rewrites the list, keeping what `keep` accepts, and removes the output of everything else.
+priv fn Store.rewrite(s: Store, keep: |u64, core.Record| -> bool) needs { std.sys.Fs, Native } {
+    let lock = Native.lock(cstr("${s.dir}/lock"))
+    let rs = s.load()
+    let text = ""
+    let gone: Vec<str> = []
+    for i in 0..rs.len() {
+        if keep(i, rs[i]) { text.push(core.encode(rs[i])) } else { gone.push(rs[i].id.clone()) }
+    }
+    if gone.len() > 0 {
+        let tmp = "${s.index()}.new"
+        std.sys.Fs.remove(tmp) ?? ()
+        let fd = Native.append(cstr(tmp))
+        let ok = fd >= 0 && Native.write(fd, std.bytes.of_str(text)) == text.len().to_i64()
+        Native.close(fd)
+        // The old list stays if the new one could not be written in full.
+        if ok {
+            std.sys.Fs.rename(tmp, s.index()) ?? ()
+            for id in gone { std.sys.Fs.remove(s.out(id)) ?? () }
+        }
+    }
+    Native.close(lock)
+}
+
+fn Store.forget(s: Store, id: str) needs { std.sys.Fs, Native } {
+    s.rewrite(|_i: u64, r: core.Record| -> bool { r.id != id })
+}
+
+fn Store.prune(s: Store, now_ms: i64) needs { std.sys.Fs, Native } {
+    let drop = core.expired(s.load(), now_ms, core.Limits {})
+    if drop > 0 { s.rewrite(|i: u64, _r: core.Record| -> bool { i >= drop }) }
+}
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }

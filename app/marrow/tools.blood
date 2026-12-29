@@ -1,0 +1,95 @@
+/// The parts of the `marrow` command that need no window.
+namespace marrow
+
+/// `marrow out [N | ID]`: prints a saved result as plain text. N counts back from the latest.
+fn tool_out(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let s = Store.open(store_dir())?
+    let me = std.sys.Env.var("MARROW_ID") ?? ""
+    let rs = s.load()
+    let want = if args.len() > 0 { args[0].clone() } else { "1" }
+    let back = std.num.parse_u64(want) ?? 0
+    let i = rs.len()
+    let seen: u64 = 0
+    while i > 0 {
+        i -= 1
+        let r = rs[i]
+        let by_id = r.id == want
+        // The command doing the asking doesn't count, nor do an agent's.
+        if r.source == .You && r.id != me && r.state != .Running { seen += 1 }
+        if by_id || (want.len() < 6 && back > 0 && seen == back) {
+            let text = core.plain(s.output(r.id))
+            std.sys.Stdio.write_out(std.bytes.of_str(text))?
+            return 0
+        }
+    }
+    std.sys.Stdio.eprintln("marrow: no saved result for ${want}")
+    1
+}
+
+struct HookCall { event: str, id: str, cwd: str, input: str, output: str, error: str }
+
+/// Reads what Claude Code sends to a hook. Only shell commands are recorded for now.
+fn parse_hook(b: [u8]) -> Option<HookCall> {
+    try {
+        let c = std.json.Cursor.new(b)
+        if c.str_or("tool_name", "")? != "Bash" { return .None }
+        let input = c.field("tool_input")?.str_or("command", "")?
+        let output = ""
+        if c.opt_field("tool_response")? is .Some(r) {
+            if r.kind()? == .Object {
+                output = r.str_or("stdout", "")?
+                let err = r.str_or("stderr", "")?
+                if !err.is_empty() {
+                    if !output.is_empty() { output.push("\n") }
+                    output.push(err)
+                }
+            } else {
+                output = r.as_str()?
+            }
+        }
+        .Some(HookCall {
+            event: c.str_or("hook_event_name", "")?,
+            id: core.safe_id(c.str_or("tool_use_id", "")?),
+            cwd: c.str_or("cwd", "")?,
+            input,
+            output,
+            error: c.str_or("error", "")?,
+        })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// "Exit code 2\n..." is how a failed command is reported.
+fn exit_from(error: str) -> i64 {
+    if !error.starts_with("Exit code ") { return 1 }
+    let lines = error.lines()
+    std.num.parse_i64(lines[0][10..lines[0].len()].trim()) ?? 1
+}
+
+/// `marrow hook`: records a command an agent ran. It never fails, so it can't hold the agent up.
+fn tool_hook() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError } {
+    let .Some(h) = parse_hook(std.sys.Stdio.read_all_bytes(67_108_864)?) else { return 0 }
+    if h.id.is_empty() { return 0 }
+    let s = Store.open(store_dir())?
+    let now = now_ms()
+    let r = core.Record {
+        id: h.id.clone(), input: h.input.clone(), cwd: h.cwd.clone(), source: .Agent,
+        parent: core.safe_id(std.sys.Env.var("MARROW_ID") ?? ""), started_ms: now,
+    }
+    if h.event != "PreToolUse" {
+        for old in s.load() { if old.id == h.id { r.started_ms = old.started_ms } }
+        let text = if h.error.is_empty() { h.output.clone() } else { h.error.clone() }
+        let b = std.bytes.of_str(text)
+        let cap = std.num.min(b.len(), core.Limits {}.per_command)
+        let fd = Native.append(cstr(s.out(h.id)))
+        if fd >= 0 { let _ = Native.write(fd, b[0..cap]) }
+        Native.close(fd)
+        r.state = .Finished
+        r.ended_ms = now
+        r.exit = if h.event == "PostToolUseFailure" { exit_from(h.error) } else { 0 }
+        r.bytes = cap
+        r.cut = cap < b.len()
+        r.lines = text.lines().len()
+    }
+    s.save(r)
+    0
+}

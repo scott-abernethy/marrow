@@ -1,0 +1,88 @@
+namespace core
+
+priv fn show(ps: [Piece]) -> str {
+    let out = ""
+    for p in ps {
+        match p {
+            .Output(b) => out.push(std.text.from_utf8_slice(b) ?? "?")
+            .Mark(.Edit) => out.push("<edit>")
+            .Mark(.Done { status, cwd }) => out.push("<done ${status} ${cwd}>")
+            .Mark(.Start { id, private, cwd, input }) => out.push("<start ${id} ${private} ${cwd} ${input}>")
+            .Mark(.Typed(b)) => out.push("<typed ${std.text.from_utf8_slice(b) ?? "?"}>")
+        }
+    }
+    out
+}
+
+priv const STREAM: str = "a\u{1b}]7133;K;done;0;/tmp\u{7}b\u{1b}]7133;K;start;12;0;/tmp;echo %C3%A9%3B x\u{7}\u{1b}]7133;K;typed;6c73\u{7}c\u{1b}]7133;X;done;9;/\u{7}d"
+priv const WANT: str = "a<done 0 /tmp>b<start 12 false /tmp echo é; x><typed ls>c\u{1b}]7133;X;done;9;/\u{7}d"
+
+test "a stream splits at its marks, and a wrong key is just output" {
+    let s = Splitter.new("K")
+    let out: Vec<Piece> = []
+    s.feed(std.bytes.of_str(STREAM), mut out)
+    assert show(out) == WANT
+}
+
+test "splitting gives the same answer wherever the chunks fall" {
+    let b = std.bytes.of_str(STREAM)
+    for cut in 0..b.len() {
+        let s = Splitter.new("K")
+        let out: Vec<Piece> = []
+        s.feed(b[0..cut], mut out)
+        s.feed(b[cut..b.len()], mut out)
+        assert show(out) == WANT
+    }
+    let s = Splitter.new("K")
+    let out: Vec<Piece> = []
+    for i in 0..b.len() { s.feed(b[i..i + 1], mut out) }
+    assert show(out) == WANT
+}
+
+test "plain text drops colours, titles and overwritten progress" {
+    assert plain(std.bytes.of_str("\u{1b}[31mred\u{1b}[0m\r\n")) == "red\n"
+    assert plain(std.bytes.of_str("\u{1b}]0;title\u{7}ok\u{1b}(B!\r\n")) == "ok!\n"
+    assert plain(std.bytes.of_str("10%\r50%\r100%\r\ndone")) == "100%\ndone"
+    assert plain(std.bytes.of_str("abé\u{8}c")) == "abc"
+    assert plain(std.bytes.of_str("cut \u{1b}[3")) == "cut "
+}
+
+priv fn rec(id: str, at: i64, bytes: u64) -> Record {
+    Record { id: id.clone(), input: "Make test", cwd: "/w/app", source: .You, started_ms: at, bytes }
+}
+
+test "records survive a round trip, later lines win and damage is skipped" {
+    let a = Record { input: "echo \"é\"\n$$HOME", ..rec("1", 5, 0) }
+    let b = Record { state: .Finished, exit: 2, ..rec("2", 6, 0) }
+    let text = "${encode(a)}${encode(rec("2", 6, 0))}{broken\n${encode(b)}${encode(rec("../x", 1, 0))}{\"id\":"
+    let rs = decode_all(text)
+    assert rs.len() == 2
+    assert rs[0] == a
+    assert rs[1] == b
+}
+
+test "old and oversized history is dropped, oldest first" {
+    let day: i64 = 86_400_000
+    let rs = [rec("1", 0, 10), rec("2", 40 * day, 60), rec("3", 41 * day, 50)]
+    assert expired(rs, 41 * day, Limits {}) == 1
+    assert expired(rs, 41 * day, Limits { total_bytes: 110 }) == 1
+    assert expired(rs, 41 * day, Limits { total_bytes: 100 }) == 2
+    assert expired(rs, day, Limits {}) == 0
+}
+
+test "search needs every word, in any order and case" {
+    assert rec("1", 0, 0).matches("TEST make")
+    assert rec("1", 0, 0).matches("app")
+    assert !rec("1", 0, 0).matches("make build")
+}
+
+test "git status becomes a list, and surprises fall back" {
+    let ok = "On branch main\nYour branch is up to date with 'origin/main'.\n\nChanges to be committed:\n  (use \"git restore --staged <file>...\" to unstage)\n\tnew file:   a b.txt\n\nChanges not staged for commit:\n  (use \"git add <file>...\")\n\tmodified:   c.txt\n\nUntracked files:\n  (use \"git add <file>...\")\n\td/\n\n"
+    let .Some(s) = git_status(ok) else { assert false; return }
+    assert s.branch == "main"
+    assert s.changes.len() == 3
+    assert s.changes[0] == Change { group: .Staged, what: "new file", path: "a b.txt" }
+    assert s.changes[2] == Change { group: .Untracked, what: "new", path: "d/" }
+    assert git_status("fatal: not a git repository") is .None
+    assert git_status("Auf Branch main\nnichts zu committen") is .None
+}

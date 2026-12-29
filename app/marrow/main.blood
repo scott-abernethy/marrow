@@ -1,0 +1,470 @@
+/// Marrow: a terminal that is a list of commands and their results.
+namespace marrow
+
+/// Posted by native.c when a terminal or the saved list has something new.
+const EV_WAKE: u32 = 0x4d52
+priv const FRAME_NS: u64 = 8_000_000
+
+/// Keyboard and pointer state between events.
+struct Input {
+    tracker: ui.terminal.InputTracker
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// The finished card whose text is being selected.
+    drag: Option<str> = .None
+    live_drag: bool = false
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, Native } {
+        try {
+            let a = std.os.args()
+            if a.len() > 0 && a[0] == "out" { return tool_out(a[1..a.len()])? }
+            if a.len() > 0 && a[0] == "hook" { return tool_hook()? }
+            if a.len() == 2 && a[0] == "drive" { return run(.Some(std.sys.Fs.read_text(a[1])?))? }
+            if a.len() > 0 {
+                std.sys.Stdio.eprintln("usage: marrow | marrow out [N | ID] | marrow hook")
+                return 2
+            }
+            run(.None)?
+        } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("marrow: could not use ${path}")
+                1
+            }
+            std.Malformed { .. } => 1
+        }
+    }
+}
+
+priv fn measure(sh: ui.Window, scale: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let d = ui.terminal.CellMetrics.default_mono()
+    let w = sh.measure_text("MMMMMMMMMM", FONT_PT, ui.FACE_MONO, "") / 10.0
+    let m = ui.terminal.CellMetrics { cell_w: if w > 2.0 { w } else { d.cell_w }, pad_x: 14.0, pad_y: 3.0, scale_factor: scale, ..d }
+    if sh.font_metrics(FONT_PT, ui.FACE_MONO) is .Some(f) && f.valid() {
+        m.cell_h = f.line_h() * 1.12
+        m.ascent = f.ascent
+        m.descent = f.descent
+    }
+    m
+}
+
+priv fn scale_of(sh: ui.Window) -> f32 needs { ui.WindowHost } {
+    if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale } else { 2.0 }
+}
+
+/// Starts the user's shell in the first terminal, with Marrow's hooks and none of their files changed.
+priv fn start_shell(mut app: App) -> pty.Pty needs { pty.PtySys, std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError } {
+    let bin = exe_path()
+    let user = std.sys.Env.var("SHELL") ?? ""
+    let shell = if user.ends_with("/zsh") { user } else { "/bin/zsh" }
+    let here = std.sys.Env.var("PWD") ?? "/"
+    let set: Vec<(str, str)> = [
+        ("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Marrow"),
+        ("ZDOTDIR", "${std.path.parent(bin) ?? "."}/shell/zdot"), ("MARROW_SHELL", "${std.path.parent(bin) ?? "."}/shell"),
+        ("MARROW_DIR", app.dir.clone()), ("MARROW_BIN", bin.clone()),
+    ]
+    if std.sys.Env.var("ZDOTDIR") is .Some(z) { set.push(("MARROW_USER_ZDOTDIR", z)) }
+    app.prepare_next()
+    pty.Pty.spawn(shell, ["-l"], pty.SpawnOptions {
+        cwd: if here == "/" { std.sys.Env.var("HOME") ?? "/" } else { "" },
+        env: .Overlay { set, unset: ["TERMINFO", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "MARROW_ID"] },
+        size: pty.WinSize.new(app.rows.to_u16(), app.cols.to_u16()),
+    })?
+}
+
+/// Runs the window. With a script, runs without one and follows the script: see drive.blood.
+priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os.Libc, Native, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let scripted = script is .Some(_)
+    let headless = scripted && std.sys.Env.var("MARROW_SHOW") is .None
+    let w: f32 = 980.0
+    let h: f32 = 680.0
+    let sh = ui.Window.open(w, h, "Marrow", ui.tokens.Theme.Dark, if headless {
+        ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
+    } else {
+        ui.SurfaceMode.Standard { tabbed: true, min_w_pt: 420.0, min_h_pt: 260.0 }
+    })
+    if !sh.is_open() { return 1 }
+    defer sh.close()
+    let store = Store.open(store_dir())?
+    store.prune(now_ms())
+    let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/marrow-${random_key()}"
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    let key = random_key()
+    std.sys.write_text("$dir/key", key)?
+    let bold = if sh.font(ui.FACE_USER, "SF Mono", 2) { ui.FACE_USER } else if sh.font(ui.FACE_USER, "Menlo", 3) { ui.FACE_USER } else { ui.FACE_MONO }
+    let app = App { store, dir: dir.clone(), key, look: Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold }, win_w: w, win_h: h }
+    let _ = Native.watch_start(if headless { 0 } else { sh.host_handle() })
+    app.apply_size()
+    app.restore()
+    let watched: i32 = -1
+    let first = start_shell(mut app)?
+    defer { let _ = pty.Pty.close(move first) }
+    let fd = first.wait_handle().as_raw_fd() ?? -1
+    Native.nonblock(fd)
+    let _ = Native.watch(fd)
+    app.terms.push(Term { fd, held: -1, phase: .Prompt, marks: core.Splitter.new(app.key), pane: [app.new_pane(app.rows, app.cols)] })
+    app.cur = fd
+    let scene = ui.Scene.open<u8>(2048, w, h)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let input = Input { tracker: ui.terminal.InputTracker.new() }
+    let events = std.buf.filled<ui.engine.HostEvent>(256, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let drawn_at: u64 = 0
+    let steps = Drive.new(script ?? "")
+
+    while !app.quit {
+        // Cleared before reading: anything that arrives from here on posts another wake.
+        Native.awake()
+        let now = std.sys.Clock.now()
+        app.pump(now)
+        app.sync()
+        if watched < 0 { watched = Native.watch_file(cstr(app.store.index())) }
+        if app.resize_at > 0 && now >= app.resize_at {
+            app.resize_at = 0
+            app.apply_size()
+        }
+        if !headless { app.clipboard(sh, now) } // tests must not touch the real clipboard
+        let due = drawn_at + FRAME_NS
+        if app.dirty && (now >= due || input_now(events)) {
+            app.dirty = false
+            app.show_live()
+            app.arrange()
+            scene.invalidate()
+            let kind = scene.step_host_with(app, mut sh, draw)
+            if headless {
+                let _ = sh.present_offscreen(mut scene, kind, false)
+            } else if !(kind is .Idle) || sh.has_pending_submit() {
+                let _ = sh.present(mut scene, kind, scene.wants_frame())
+                let _ = sh.flush_a11y()
+            }
+            drawn_at = std.sys.Clock.now()
+        }
+        if scripted && !steps.step(mut app, mut input, sh, now) { break }
+        if headless {
+            std.sys.Clock.sleep(std.time.millis(3))
+            continue
+        }
+        let wait: u64 = if app.more { 0 } else if app.dirty { 4 } else if app.resize_at > 0 { 20 } else if app.sending() { 5 } else { 60_000 }
+        if scripted { wait = std.num.min(wait, 5) }
+        let n = {
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 256)
+            sh.poll(wait, mut into)
+        }
+        let i: u64 = 0
+        while i < n {
+            let ev = events.get(i)
+            let text = if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT { ui.field_ime_text(sh.host_handle(), ev) } else { "" }
+            app.event(mut input, ev, text, std.sys.Clock.now())
+            i += 1
+        }
+    }
+    0
+}
+
+/// Text waiting because a program is slow to read it.
+priv fn App.sending(app: App) -> bool { app.terms.any({ t => t.tx.len() > 0 }) }
+
+/// Publishes what the live emulator has taken in since the last frame.
+fn App.show_live(mut app: App) needs { std.sys.Clock, Native } {
+    let .Some(i) = app.live() else { return }
+    let actions: Vec<ui.terminal.PaneAction> = []
+    if app.terms[i].pane.len() > 0 {
+        app.terms[i].pane[0].tick(std.sys.Clock.now(), mut actions)
+        app.terms[i].pane[0].flush_snapshot()
+        app.terms[i].pane[0].dirty = false
+    }
+    app.act(i, move actions)
+}
+
+priv fn App.clipboard(mut app: App, sh: ui.Window, now: u64) needs { ui.WindowHost, Native } {
+    if std.mem.replace(mut app.copy, .None) is .Some(t) { let _ = sh.clipboard_write(t) }
+    if app.want_paste {
+        app.want_paste = false
+        if sh.clipboard_read() is .Some(t) && !t.is_empty() { app.to_live(.Paste(t), now) }
+    }
+}
+
+/// Gives input to the program or prompt that has the keys.
+fn App.to_live(mut app: App, p: ui.terminal.PaneInput, now: u64) needs { Native } {
+    let .Some(i) = app.live() else { return }
+    let actions: Vec<ui.terminal.PaneAction> = []
+    if app.terms[i].pane.len() > 0 { app.terms[i].pane[0].handle_input(p, now, mut actions) }
+    // Keys go through `keys`, which knows when the shell is between terminals.
+    let rest: Vec<ui.terminal.PaneAction> = []
+    for a in move actions {
+        match move a {
+            .SendBytes(b) => app.keys(b.view_of())
+            other => rest.push(move other)
+        }
+    }
+    app.act(i, move rest)
+    app.dirty = true
+}
+
+fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let k = ev.kind
+    if k == EV_WAKE || k == ui.engine.EV_TICK { return }
+    if k == ui.engine.EV_QUIT {
+        app.quit = true
+        return
+    }
+    if k == ui.engine.EV_RESIZE {
+        app.win_w = ev.a.to_f32() / 16.0
+        app.win_h = ev.b.to_f32() / 16.0
+        app.resize_at = now + 60_000_000
+        app.dirty = true
+        return
+    }
+    if k == ui.engine.EV_KEY && app.shortcut(ev, now) { return }
+    if app.query is .Some(_) && (k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT) {
+        app.search_key(ev, text)
+        return
+    }
+    if k == ui.engine.EV_MOVE || k == ui.engine.EV_DOWN || k == ui.engine.EV_UP {
+        input.x = ev.a.to_f32() / 16.0
+        input.y = ev.b.to_f32() / 16.0
+        app.pointer(mut input, ev, now)
+        return
+    }
+    if k == ui.engine.EV_SCROLL {
+        app.wheel(mut input, ev, now)
+        return
+    }
+    let .Some(i) = app.live() else { return }
+    let .Some(p) = app.terms[i].pane.get_view(0) else { return }
+    let size = p.term.size()
+    if translate(ev, app.look.metrics, size, input.x, input.y, text, mut input.tracker) is .Some(t) {
+        // Typing returns to the end of the list, as people expect.
+        if k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_KEY { app.up = 0.0 }
+        app.to_live(t, now)
+    }
+}
+
+priv fn translate(ev: ui.engine.HostEvent, m: ui.terminal.CellMetrics, size: vt.GridSize, x: f32, y: f32, text: str, mut t: ui.terminal.InputTracker) -> Option<ui.terminal.PaneInput> {
+    let ctx = ui.terminal.InputContext {}
+    ui.terminal.translate_host_event(ev, m, size, x, y, ctx, text, mut t)
+}
+
+/// Marrow's own keys, all with Cmd so that no program loses one. True if it was used.
+priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    let mods = ui.terminal.mods_from_host(ev.mods)
+    if !mods.super_key || mods.ctrl || mods.alt { return false }
+    let chosen = app.find(app.selected)
+    let key = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
+    if mods.shift {
+        if key != 115 { return false } // S
+        app.saving = !app.saving
+        app.dirty = true
+        return true
+    }
+    if key == ui.engine.HOST_KEY_UP { app.step(-1) }
+    else if key == ui.engine.HOST_KEY_DOWN { app.step(1) }
+    else if key == 102 || key == 107 { app.query = .Some("") } // F, K
+    else if key == 119 { app.quit = true } // W
+    else if key == 99 { app.copy_key(chosen, now) } // C
+    else if chosen is .Some(c) && key == ui.engine.HOST_KEY_ENTER { app.action(c, 3, now) }
+    else if chosen is .Some(c) && key == ui.engine.HOST_KEY_BACKSPACE { app.action(c, 4, now) }
+    else if chosen is .Some(c) && key == 114 { app.action(c, 0, now) } // R
+    else if chosen is .Some(c) && key == 112 { app.action(c, 1, now) } // P
+    else if chosen is .Some(c) && key == 116 { app.cmds[c].plain = !app.cmds[c].plain } // T
+    else { return false }
+    app.dirty = true
+    true
+}
+
+/// Copies selected text if there is any, or else the selected command's whole output.
+priv fn App.copy_key(mut app: App, chosen: Option<u64>, now: u64) needs { Native, std.sys.Fs } {
+    if chosen is .Some(c) {
+        let out: Vec<ui.terminal.PaneAction> = []
+        if app.cmds[c].view.len() > 0 { app.cmds[c].view[0].handle_input(.Copy, now, mut out) }
+        for a in move out {
+            if move a is .CopyText(t) {
+                app.copy = .Some(t)
+                return
+            }
+        }
+        app.copy = .Some(app.output_text(c))
+    } else {
+        app.to_live(.Copy, now)
+    }
+}
+
+/// The buttons on a selected card, in the order of `ACTIONS`.
+priv fn App.action(mut app: App, c: u64, which: u64, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    match which {
+        0 => app.insert(app.cmds[c].rec.input.clone(), now)
+        1 => { if !app.cmds[c].private { app.insert("out ${app.cmds[c].rec.id} | ", now) } }
+        2 => { app.copy = .Some(app.output_text(c)) }
+        3 => {
+            app.cmds[c].open = !app.cmds[c].open
+            if !app.cmds[c].private { app.cmds[c].view = [] }
+            app.show_whole(c)
+        }
+        _ => app.delete(c)
+    }
+    if which < 2 {
+        app.selected = ""
+        app.up = 0.0
+    }
+    app.dirty = true
+}
+
+/// Loads an opened card first, so that its real height is known when moving to it.
+priv fn App.show_whole(mut app: App, c: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if !app.cmds[c].open { return }
+    app.load_view(c, app.cap(c))
+    app.reveal(c)
+}
+
+priv fn App.search_key(mut app: App, ev: ui.engine.HostEvent, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    let q = app.query ?? ""
+    if ev.kind == ui.engine.EV_KEY {
+        if ev.a == ui.engine.HOST_KEY_ESCAPE { app.query = .None }
+        else if ev.a == ui.engine.HOST_KEY_UP { app.step(-1) }
+        else if ev.a == ui.engine.HOST_KEY_DOWN { app.step(1) }
+        else if ev.a == ui.engine.HOST_KEY_SPACE { app.query = .Some("$q ") }
+        else if ev.a == ui.engine.HOST_KEY_BACKSPACE && q.len() > 0 {
+            app.query = .Some(q[0..q.floor_char_boundary(q.len() - 1)].clone())
+        } else if ev.a == ui.engine.HOST_KEY_ENTER {
+            // Opens the selected match, or the latest one.
+            if app.selected.is_empty() || app.find(app.selected) is .None { app.step(-1) }
+            app.query = .None
+            if app.find(app.selected) is .Some(c) {
+                app.cmds[c].open = true
+                app.arrange()
+                app.show_whole(c)
+            }
+        }
+    } else {
+        let add = if ev.kind == ui.engine.EV_TEXT { char_text(ev.b) } else { text.clone() }
+        app.query = .Some("$q$add")
+        app.selected = ""
+        app.up = 0.0
+    }
+    app.dirty = true
+}
+
+priv fn char_text(code: i32) -> str {
+    if code < 32 { return "" }
+    let s = ""
+    if std.text.Char.check(code.to_u32()) is .Some(c) { std.text.push_char(mut s, c) }
+    s
+}
+
+/// The card under a point, if any.
+priv fn App.hit(app: App, y: f32) -> Option<Spot> {
+    if app.layout.full || y < BAR || y >= BAR + app.layout.list_h { return .None }
+    for s in app.layout.spots { if y >= s.y && y < s.y + s.h { return .Some(s) } }
+    .None
+}
+
+/// The same event, measured from the top left of an emulator.
+priv fn moved(ev: ui.engine.HostEvent, top: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { b: ev.b - (top * 16.0).to_i32(), ..ev }
+}
+
+/// Where the live emulator is drawn, if the point is on it.
+priv fn App.live_top(app: App, y: f32) -> Option<f32> {
+    if app.layout.full { return if y >= BAR { .Some(BAR) } else { .None } }
+    if app.layout.prompt_h > 0.0 {
+        let top = BAR + app.layout.list_h + 6.0
+        return if y >= top { .Some(top) } else { .None }
+    }
+    if app.hit(y) is .Some(s) && app.live_cmd() == .Some(s.ix) && y >= s.y + HEAD { .Some(s.y + HEAD) } else { .None }
+}
+
+priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let down = ev.kind == ui.engine.EV_DOWN
+    if down {
+        input.drag = .None
+        input.live_drag = app.live_top(input.y) is .Some(_)
+        if !input.live_drag && app.hit(input.y) is .Some(s) {
+            app.press(mut input, s, now)
+            app.dirty = true
+        }
+    }
+    if input.drag is .Some(id) {
+        // Selecting text in a finished card.
+        let .Some(c) = app.find(id) else { return }
+        let top: f32 = 0.0
+        for s in app.layout.spots { if s.ix == c { top = s.y + HEAD } }
+        let ignored: Vec<ui.terminal.PaneAction> = []
+        let m = app.look.metrics
+        if app.cmds[c].view.len() > 0 {
+            let size = app.cmds[c].view[0].term.size()
+            if translate(moved(ev, top), m, size, input.x, input.y - top, "", mut input.tracker) is .Some(t) {
+                app.cmds[c].view[0].handle_input(t, now, mut ignored)
+                app.cmds[c].view[0].flush_snapshot()
+                app.dirty = true
+            }
+        }
+        if ev.kind == ui.engine.EV_UP { input.drag = .None }
+        return
+    }
+    if app.live_top(input.y) is .Some(t) {
+        if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) {
+            let size = p.term.size()
+            if translate(moved(ev, t), app.look.metrics, size, input.x, input.y - t, "", mut input.tracker) is .Some(x) { app.to_live(x, now) }
+        }
+    }
+    if ev.kind == ui.engine.EV_UP { input.live_drag = false }
+}
+
+/// A click on a card: a button, its heading, or the start of selecting text.
+priv fn App.press(mut app: App, mut input: Input, s: Spot, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let c = s.ix
+    let id = app.cmds[c].rec.id.clone()
+    let was = app.selected == id
+    if app.live_cmd() == .Some(c) { return }
+    if input.y < s.y + HEAD {
+        if was {
+            for i in 0..ACTIONS.len() {
+                let x = action_x(app.win_w, i)
+                if input.x >= x && input.x < x + ACTION_W {
+                    app.action(c, i, now)
+                    return
+                }
+            }
+        }
+        app.selected = if was { "" } else { id }
+        return
+    }
+    app.selected = id.clone()
+    if app.shows_git(c) is .None { input.drag = .Some(id) }
+}
+
+priv fn App.wheel(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now: u64) needs { Native } {
+    let m = app.look.metrics
+    if app.layout.full {
+        if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) {
+            let size = p.term.size()
+            if translate(ev, m, size, input.x, input.y - BAR, "", mut input.tracker) is .Some(t) { app.to_live(t, now) }
+        }
+        return
+    }
+    // An opened card scrolls its own output until it reaches an end; then the list moves.
+    if app.hit(input.y) is .Some(s) && app.cmds[s.ix].open && app.cmds[s.ix].view.len() > 0 {
+        let before = app.cmds[s.ix].view[0].term.viewport_offset()
+        let ignored: Vec<ui.terminal.PaneAction> = []
+        let size = app.cmds[s.ix].view[0].term.size()
+        if translate(ev, m, size, input.x, input.y - s.y - HEAD, "", mut input.tracker) is .Some(t) {
+            app.cmds[s.ix].view[0].handle_input(t, now, mut ignored)
+            app.cmds[s.ix].view[0].flush_snapshot()
+        }
+        if app.cmds[s.ix].view[0].term.viewport_offset() != before {
+            app.dirty = true
+            return
+        }
+    }
+    let dy = ev.b.to_f32() / 16.0
+    app.up = std.f32.max(0.0, app.up + if ui.engine.wheel_precise(ev.mods) { dy } else { dy * 3.0 })
+    app.dirty = true
+}
+
+/// True when the last batch of events had something from the user, which is drawn at once.
+priv fn input_now(events: buf<ui.engine.HostEvent>) -> bool {
+    let k = events.get(0).kind
+    k == ui.engine.EV_TEXT || k == ui.engine.EV_KEY || k == ui.engine.EV_COMMIT
+}

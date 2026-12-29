@@ -1,0 +1,83 @@
+/// Plain text from saved terminal output, for searching, copying and piping into commands.
+/// Handles what ordinary output uses (colours, titles, `\r` and backspace). It is not an
+/// emulator: a full-screen program's output won't come out as a readable screen.
+namespace core
+
+pub fn plain(b: [u8]) -> str {
+    let out = Vec.with_capacity<u8>(b.len())
+    let line = Vec.new<u8>()
+    let cr = false
+    let i: u64 = 0
+    let n = b.len()
+    while i < n {
+        let c = b[i]
+        if c == 27 {
+            i = skip_escape(b, i + 1)
+            continue
+        }
+        if c == 10 {
+            out.push_bytes(line)
+            out.push(10)
+            line.clear()
+            cr = false
+        } else if c == 13 {
+            cr = true
+        } else if c == 8 {
+            drop_char(mut line)
+        } else if c >= 32 || c == 9 {
+            // Text after a lone carriage return starts the line again, as progress bars do.
+            if cr {
+                line.clear()
+                cr = false
+            }
+            if c != 127 { line.push(c) }
+        }
+        i += 1
+    }
+    out.push_bytes(line)
+    std.text.from_utf8(out) ?? lossy(b)
+}
+
+/// Removes the last character, which may be several bytes long.
+priv fn drop_char(mut line: Vec<u8>) {
+    while line.len() > 0 {
+        let c = line[line.len() - 1]
+        let _ = line.pop() ?? 0
+        if (c & 192) != 128 { return }
+    }
+}
+
+/// Keeps the ASCII when the output isn't text at all.
+priv fn lossy(b: [u8]) -> str {
+    let out = Vec.new<u8>()
+    for c in b {
+        if (c >= 32 && c < 127) || c == 9 || c == 10 { out.push(c) }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// `i` is just after ESC. Returns the index after the whole sequence.
+priv fn skip_escape(b: [u8], from: u64) -> u64 {
+    let n = b.len()
+    let i = from
+    if i >= n { return n }
+    let kind = b[i]
+    i += 1
+    if kind == 91 {
+        while i < n && !(b[i] >= 64 && b[i] <= 126) { i += 1 }
+        return std.num.min(i + 1, n)
+    }
+    if kind == 93 || kind == 80 || kind == 95 || kind == 94 || kind == 88 {
+        while i < n {
+            if b[i] == 7 { return i + 1 }
+            if b[i] == 27 { return std.num.min(i + 2, n) }
+            i += 1
+        }
+        return n
+    }
+    if kind >= 32 && kind <= 47 {
+        while i < n && b[i] >= 32 && b[i] <= 47 { i += 1 }
+        return std.num.min(i + 1, n)
+    }
+    i
+}

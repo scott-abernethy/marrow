@@ -1,0 +1,7 @@
+/// Commands and their results. No VT, no window and no access to the machine:
+/// `caps: []` and the missing `vt` dependency keep "VT is a guest, never the host" true.
+Package {
+    name: "core"
+    version: "0.1.0"
+    caps: []
+}

@@ -1,0 +1,85 @@
+# Step 2: the first app
+
+**Question:** does treating commands as objects feel better?
+
+The app is built. The answer needs two weeks of real use, which has not started.
+
+## Use it
+
+```bash
+mise run start
+```
+
+See [setup](install.md) for a new Mac. Marrow needs macOS and zsh, and uses your own zsh setup. `mise run test` runs every test.
+
+| Keys | What they do |
+|---|---|
+| Cmd-Up, Cmd-Down | Select a command |
+| Cmd-Return | Open or close the selected result |
+| Cmd-F or Cmd-K | Search earlier commands, including ones from before a restart |
+| Cmd-P | Pipe the selected result into a new command |
+| Cmd-R | Put the selected command back on the prompt |
+| Cmd-C | Copy |
+| Cmd-T | Switch between the plain and formatted view |
+| Cmd-Delete | Delete a command and its output |
+| Cmd-Shift-S | Pause or resume saving |
+| Cmd-W | Quit |
+
+`out` prints the last result and `out 3` prints the third most recent, so `out | grep error` works.
+
+## What it saves
+
+Commands and their output are saved in `~/Library/Application Support/Marrow`, readable only by your user account. They are not encrypted. Output is kept for 30 days, up to 1 GiB in total and 16 MiB per command.
+
+To keep a command out, start it with a space or pause saving.
+
+## Show Claude Code's commands
+
+Add this to `~/.claude/settings.json`, with the full path to your build. Merge it with any hooks you already have.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/marrow/app/build/marrow hook" }] }],
+    "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/marrow/app/build/marrow hook" }] }],
+    "PostToolUseFailure": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/marrow/app/build/marrow hook" }] }]
+  }
+}
+```
+
+This saves the text of every Bash command the agent runs, and its output, in the folder above. We have tested it with sample hook messages, but not yet with a live Claude Code session.
+
+## How it works
+
+- Each command gets its own terminal, using the design from [step 1](step-1.md). zsh still does the line editing.
+- A finished command gives up its emulator. Its saved output is replayed when it is shown.
+- A separate thread collects output. macOS returned it in pieces of about 1 KB, and reading those from the window's loop was too slow.
+- Keys typed while the shell changes terminals are handed over in order. An early version lost one command in a burst of 12, so the handover no longer depends on timing.
+- After each move, the shell reconnects its error output. Without that, error messages were lost, a bug that [step 1](step-1.md) missed.
+- `app/core` cannot use the VT package. The build enforces it.
+
+## Measurements
+
+Marrow and Ghostty in real windows, using the same test as [step 0](step-0.md), a few minutes apart on 30 December 2026.
+
+| Measure | Marrow, first version | Marrow now | Ghostty 1.4.0 |
+|---|---|---|---|
+| Plain text | 149 MB/s | 228 MB/s | 193 MB/s |
+| Coloured text | 156 MB/s | 197 MB/s | 142 MB/s |
+| Unicode text | 152 MB/s | 221 MB/s | 190 MB/s |
+| Cursor movement | 162 MB/s | 177 MB/s | 186 MB/s |
+
+Each figure is the median of six samples from two runs. Marrow was also saving output, up to its 16 MiB limit. Treat differences under 10% as a tie. Marrow's window was larger: 118 × 35, not 100 × 30.
+
+The gain came from checking for more output a few times before sleeping, because macOS returns at most 1 KB per read.
+
+A new Marrow window used 0.0% CPU when idle, measured once over 10 seconds.
+
+## What is missing
+
+- `fg`, `jobs` and `wait` don't see jobs started by earlier commands, and a paused job has no resume button.
+- Search covers the command and its folder, not its output.
+- Only Bash commands are recorded from agents.
+- There are no tabs, settings, light theme or clickable links.
+- bash, fish, Linux and Windows don't work yet.
+- Typing latency has not been measured.

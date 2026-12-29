@@ -1,0 +1,15 @@
+namespace marrow
+
+test "a hook call from Claude Code is understood" {
+    let pre = r#"{"session_id":"x","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"toolu_01","cwd":"/w","tool_input":{"command":"ls -la","description":"List"}}"#
+    let .Some(a) = parse_hook(std.bytes.of_str(pre)) else { assert false; return }
+    assert a.input == "ls -la" && a.id == "toolu_01" && a.cwd == "/w" && a.output == ""
+    let post = r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"toolu_01","cwd":"/w","tool_input":{"command":"ls"},"tool_response":{"stdout":"a\nb","stderr":"warn","interrupted":false}}"#
+    let .Some(b) = parse_hook(std.bytes.of_str(post)) else { assert false; return }
+    assert b.output == "a\nb\nwarn"
+    let other = r#"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_use_id":"t","tool_input":{}}"#
+    assert parse_hook(std.bytes.of_str(other)) is .None
+    assert parse_hook(std.bytes.of_str("not json")) is .None
+    assert exit_from("Exit code 2\nboom") == 2
+    assert exit_from("Command timed out") == 1
+}

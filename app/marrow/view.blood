@@ -1,0 +1,388 @@
+/// Where everything goes, and how it is drawn.
+///
+/// Layout is worked out first, as plain numbers, and used both to draw and to decide what a click
+/// hit. Only cards in view are built, so the length of the list doesn't matter.
+namespace marrow
+
+const BAR: f32 = 34.0
+const HEAD: f32 = 30.0
+const GAP: f32 = 8.0
+const CLOSED_ROWS: u64 = 12
+const ACTION_W: f32 = 62.0
+const ACTIONS: [str; 5] = ["Reuse", "Pipe", "Copy", "Open", "Delete"]
+
+/// A card in view. `y` is measured from the top of the window.
+@derive(Copy)
+pub struct Spot { ix: u64, y: f32, h: f32 }
+
+pub struct Layout {
+    spots: Vec<Spot> = []
+    list_h: f32 = 0.0
+    /// How much of the last card falls below the list.
+    cut: f32 = 0.0
+    total: f32 = 0.0
+    prompt_h: f32 = 0.0
+    /// A full-screen program has the whole window.
+    full: bool = false
+}
+
+fn App.live(app: App) -> Option<u64> { app.term_at(app.cur) }
+
+fn App.live_cmd(app: App) -> Option<u64> {
+    let .Some(i) = app.live() else { return .None }
+    if app.terms[i].phase == .Running { app.find(app.terms[i].cmd) } else { .None }
+}
+
+priv fn App.live_rows(app: App, with_cursor: bool) -> u64 {
+    let .Some(i) = app.live() else { return 0 }
+    let .Some(p) = app.terms[i].pane.get_view(0) else { return 0 }
+    if p.term.scrollback_len() > 0 { app.rows } else { used_rows(p, with_cursor) }
+}
+
+fn App.cap(app: App, c: u64) -> u64 { if app.cmds[c].open { app.rows - 1 } else { CLOSED_ROWS } }
+
+fn App.shows_git(app: App, c: u64) -> Option<u64> {
+    if app.cmds[c].plain { return .None }
+    if app.cmds[c].git is .Some(g) { .Some(std.num.max(1, g.changes.len()) + 1) } else { .None }
+}
+
+fn App.body_h(app: App, c: u64, live: Option<u64>) -> f32 {
+    let m = app.look.metrics
+    let rows = if live == .Some(c) {
+        app.live_rows(true)
+    } else if app.cmds[c].rec.source == .Agent && !app.cmds[c].open {
+        0
+    } else if app.shows_git(c) is .Some(n) {
+        n
+    } else {
+        std.num.min(app.cap(c), app.cmds[c].rec.lines)
+    }
+    if rows == 0 { 0.0 } else { rows.to_f32() * m.cell_h + m.pad_y * 2.0 }
+}
+
+fn App.card_h(app: App, c: u64, live: Option<u64>) -> f32 { HEAD + app.body_h(c, live) + GAP }
+
+/// The commands to list, oldest first, with the running one always last.
+priv fn App.order(app: App, live: Option<u64>) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(app.cmds.len())
+    for i in 0..app.cmds.len() {
+        if live == .Some(i) { continue }
+        if app.query is .Some(q) && !app.cmds[i].rec.matches(q) { continue }
+        out.push(i)
+    }
+    if live is .Some(i) && app.query is .None { out.push(i) }
+    out
+}
+
+/// Works out the layout for the next frame and loads the output it needs.
+fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
+    let live = app.live_cmd()
+    let l = Layout {}
+    if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) {
+        l.full = app.query is .None && p.term.is_alt_screen() && app.terms[i].phase == .Running
+    }
+    if !l.full && app.query is .None && app.at_prompt() {
+        // Keep the last height until the prompt is whole, so the list doesn't jump.
+        if app.prompt_ready { app.prompt_rows = std.num.max(1, app.live_rows(true)) }
+        l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + 18.0
+    }
+    let order = app.order(live)
+    // Loading output can change a card's height, so go round again if anything was loaded.
+    let pass: u64 = 0
+    while pass < 3 {
+        let was = l.total
+        app.place(mut l, order, live)
+        for s in l.spots { app.show_card(s.ix, live) }
+        pass += 1
+        if pass > 1 && l.total == was { break }
+    }
+    app.layout = l
+    app.drop_old_views()
+}
+
+priv fn App.show_card(mut app: App, c: u64, live: Option<u64>) needs { std.sys.Fs, std.sys.Clock } {
+    app.cmds[c].seen = app.frame
+    if app.cmds[c].when.is_empty() { app.cmds[c].when = when_text(app.cmds[c].rec.started_ms, now_ms()) }
+    if live == .Some(c) || (app.cmds[c].rec.source == .Agent && !app.cmds[c].open) { return }
+    app.load_view(c, app.cap(c))
+}
+
+/// "14:02", "Yesterday 14:02" or "12 Dec 14:02".
+fn when_text(ms: i64, now: i64) -> str needs { std.sys.Clock } {
+    let zone = std.sys.Clock.zone_offset(std.time.Timestamp { ns: ms * 1_000_000 }) ?? 0
+    let t = std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, zone)
+    let n = std.time.at_offset(std.time.Timestamp { ns: now * 1_000_000 }, zone)
+    let clock = std.time.format_time(t.time)[0..5].clone()
+    let days = std.time.days_from_civil(n.date) - std.time.days_from_civil(t.date)
+    if days == 0 { return clock }
+    if days == 1 { return "Yesterday ${clock}" }
+    "${t.date.day.to_u64()} ${std.time.month_short(t.date.month)} ${clock}"
+}
+
+priv fn App.place(mut app: App, mut l: Layout, order: [u64], live: Option<u64>) {
+    let room = app.win_h - BAR - l.prompt_h
+    let total: f32 = 0.0
+    for c in order { total += app.card_h(c, live) }
+    // Someone reading older output shouldn't have it slide away as more arrives.
+    if app.up > 0.0 && app.layout.total > 0.0 && l.total == 0.0 && app.query is .None { app.up += total - app.layout.total }
+    l.total = total
+    l.list_h = std.f32.max(0.0, std.f32.min(room, total))
+    app.up = std.f32.max(0.0, std.f32.min(app.up, total - l.list_h))
+    l.spots.clear()
+    let bottom = BAR + l.list_h + app.up
+    l.cut = 0.0
+    let i = order.len()
+    while i > 0 && bottom > BAR {
+        i -= 1
+        let h = app.card_h(order[i], live)
+        if bottom - h < BAR + l.list_h {
+            if l.spots.len() == 0 { l.cut = bottom - (BAR + l.list_h) }
+            l.spots.push(Spot { ix: order[i], y: bottom - h, h })
+        }
+        bottom -= h
+    }
+    l.spots.reverse()
+}
+
+/// Keeps a few dozen replays. The rest can be made again from what was saved.
+priv fn App.drop_old_views(mut app: App) {
+    app.frame += 1
+    if app.frame % 64 != 0 { return }
+    for i in 0..app.cmds.len() {
+        if !app.cmds[i].private && app.cmds[i].seen + 256 < app.frame { app.cmds[i].view = [] }
+    }
+}
+
+/// Moves the list so that a card is in view.
+fn App.reveal(mut app: App, c: u64) {
+    let live = app.live_cmd()
+    let below: f32 = 0.0
+    let order = app.order(live)
+    let i = order.len()
+    while i > 0 {
+        i -= 1
+        if order[i] == c { break }
+        below += app.card_h(order[i], live)
+    }
+    let h = app.card_h(c, live)
+    if app.up > below { app.up = below }
+    if app.up + app.layout.list_h < below + h { app.up = below + h - app.layout.list_h }
+}
+
+/// Selects the next command in the list, or the one before.
+fn App.step(mut app: App, by: i64) {
+    let order = app.order(app.live_cmd())
+    if order.len() == 0 { return }
+    let at = order.len().to_i64()
+    for i in 0..order.len() { if app.cmds[order[i]].rec.id == app.selected { at = i.to_i64() } }
+    at += by
+    if at >= order.len().to_i64() {
+        app.selected = ""
+        app.up = 0.0
+    } else {
+        let c = order[std.num.max(0, at).to_u64()]
+        app.selected = app.cmds[c].rec.id.clone()
+        app.reveal(c)
+    }
+    app.dirty = true
+}
+
+// Colours. Quiet by default: only the state of a command and the selection stand out.
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+priv const INK: u32 = 0xE0E4EB
+priv const DIM: u32 = 0x8A909C
+priv const LINE: u32 = 0x23272F
+priv const GROUND: u32 = 0x0F1116
+priv const RAISED: u32 = 0x181B22
+priv const RED: u32 = 0xF46E73
+priv const GREEN: u32 = 0x7DCFA1
+priv const BLUE: u32 = 0x84B0F0
+priv const AMBER: u32 = 0xEDC478
+
+priv fn put<M>(mut v: ui.View<M>, text: str, x: f32, y: f32, w: f32, h: f32, color: u32, pt: f32, face: u8, right: bool = false) {
+    // Text starts at the top of its box, so centre the line by hand.
+    let line = pt * 1.22
+    let _ = v.paint_text(text, ui.PaintText {
+        at: ui.Rect { x, y: y + (h - line) / 2.0, w, h: line }, color: rgb(color),
+        font: ui.Font.aligned(pt, face, if right { ui.TextAlign.Right } else { ui.TextAlign.Left }),
+    })
+}
+
+priv fn fill<M>(mut v: ui.View<M>, x: f32, y: f32, w: f32, h: f32, color: u32, radius: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: rgb(color), radius })
+}
+
+fn fit(s: str, chars: u64) -> str {
+    let line = s.find("\n") ?? s.len()
+    let first = if line < s.len() { "${s[0..line]} …" } else { s.clone() }
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < first.len() {
+        if n + 1 >= chars { return "${first[0..at]}…" }
+        at += 1
+        while at < first.len() && !first.is_char_boundary(at) { at += 1 }
+        n += 1
+    }
+    first
+}
+
+fn draw(app: App, mut v: ui.View<u8>) {
+    let root = v.style(ui.Style { bg: .Some(rgb(GROUND)), clip_children: true })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        draw_bar(app, mut v)
+        if app.layout.full {
+            if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { ui.terminal.view_pane(p, mut v) }
+        } else {
+            draw_list(app, mut v)
+            if app.layout.prompt_h > 0.0 { draw_prompt(app, mut v) }
+        }
+    }
+}
+
+priv fn draw_bar(app: App, mut v: ui.View<u8>) {
+    v.stack("bar", ui.Box { h: .Fixed { pt: BAR } }) { mut v =>
+        if app.query is .Some(q) {
+            let text = if q.is_empty() { "Search commands and folders" } else { "${q}▏" }
+            put(mut v, text, 14.0, 0.0, app.win_w - 200.0, BAR, if q.is_empty() { DIM } else { INK }, 13.0, ui.FACE_REGULAR)
+            put(mut v, "Return opens · Esc closes", app.win_w - 214.0, 0.0, 200.0, BAR, DIM, 11.5, ui.FACE_REGULAR, true)
+        } else {
+            put(mut v, app.cwd, 14.0, 0.0, app.win_w - 220.0, BAR, DIM, 12.0, ui.FACE_REGULAR)
+            let note = if app.saving { "Saving output" } else { "Not saving output" }
+            put(mut v, note, app.win_w - 214.0, 0.0, 200.0, BAR, if app.saving { DIM } else { AMBER }, 11.5, ui.FACE_REGULAR, true)
+        }
+        fill(mut v, 0.0, BAR - 1.0, app.win_w, 1.0, LINE, 0.0)
+    }
+}
+
+priv fn draw_list(app: App, mut v: ui.View<u8>) {
+    let l = app.layout
+    if app.welcome && app.query is .None {
+        draw_welcome(app, mut v)
+        return
+    }
+    if l.spots.len() == 0 && app.query is .Some(_) {
+        v.stack("none", ui.Box { h: .Fixed { pt: 60.0 } }) { mut v =>
+            put(mut v, "Nothing matches.", 14.0, 0.0, 400.0, 60.0, DIM, 13.0, ui.FACE_REGULAR)
+        }
+        return
+    }
+    let clip = v.style(ui.Style { clip_children: true })
+    let live = app.live_cmd()
+    v.col("list", ui.Box { h: .Fixed { pt: l.list_h }, style: clip }) { mut v =>
+        // Taller than its frame by the part cut off below. Aligning to the end cuts off the top.
+        v.col("cards", ui.Box { h: .Fixed { pt: l.list_h + l.cut }, justify: .End, style: clip }) { mut v =>
+            for s in l.spots { draw_card(app, s, live == .Some(s.ix), mut v) }
+        }
+    }
+}
+
+priv fn draw_welcome(app: App, mut v: ui.View<u8>) {
+    v.stack("welcome", ui.Box { h: .Fixed { pt: 118.0 } }) { mut v =>
+        fill(mut v, 14.0, 14.0, app.win_w - 28.0, 92.0, RAISED, 8.0)
+        put(mut v, "Marrow saves your commands and their output on this Mac, for up to 30 days.", 28.0, 24.0, app.win_w - 56.0, 20.0, INK, 13.0, ui.FACE_REGULAR)
+        put(mut v, "Only you can read them. Output can include secrets that a command prints.", 28.0, 46.0, app.win_w - 56.0, 20.0, DIM, 12.5, ui.FACE_REGULAR)
+        put(mut v, "Start a command with a space to leave it out. Cmd-Shift-S stops saving. Cmd-Delete removes a selected command.", 28.0, 68.0, app.win_w - 56.0, 20.0, DIM, 12.5, ui.FACE_REGULAR)
+    }
+}
+
+priv fn draw_card(app: App, s: Spot, live: bool, mut v: ui.View<u8>) {
+    let c = app.cmds[s.ix]
+    let m = app.look.metrics
+    let picked = c.rec.id == app.selected
+    let body = s.h - HEAD - GAP
+    v.col_bytes(std.bytes.of_str(c.rec.id), ui.Box { h: .Fixed { pt: s.h } }) { mut v =>
+        if picked { fill(mut v, 4.0, 1.0, app.win_w - 8.0, s.h - GAP + 2.0, RAISED, 7.0) }
+        v.stack("head", ui.Box { h: .Fixed { pt: HEAD } }) { mut v => draw_head(app, c, live, picked, mut v) }
+        if body > 0.0 {
+            let clip = v.style(ui.Style { clip_children: true })
+            v.col("body", ui.Box { h: .Fixed { pt: body }, style: clip }) { mut v =>
+                if live {
+                    if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
+                } else if app.shows_git(s.ix) is .Some(_) {
+                    if c.git is .Some(g) { draw_git(g, m, mut v) }
+                } else if c.view.get_view(0) is .Some(p) {
+                    draw_pane(app, p, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// Draws an emulator at its own full height. The caller's frame cuts off empty rows below.
+priv fn draw_pane(app: App, p: ui.terminal.PaneState, mut v: ui.View<u8>) {
+    let m = app.look.metrics
+    let w = app.cols.to_f32() * m.cell_w + m.pad_x * 2.0
+    v.stack("pane", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: p.term.rows().to_f32() * m.cell_h + m.pad_y * 2.0 } }) { mut v =>
+        ui.terminal.view_pane(p, mut v)
+    }
+}
+
+priv fn draw_head(app: App, c: Cmd, live: bool, picked: bool, mut v: ui.View<u8>) {
+    let r = c.rec
+    let x: f32 = app.look.metrics.pad_x
+    let color = if live || r.state == .Running { BLUE } else if r.state == .Lost { AMBER } else if r.failed() { RED } else { GREEN }
+    fill(mut v, x, HEAD / 2.0 - 3.5, 7.0, 7.0, color, 3.5)
+    x += 17.0
+    if r.source == .Agent {
+        put(mut v, "Agent", x, 0.0, 40.0, HEAD, DIM, 11.5, ui.FACE_MEDIUM)
+        x += 42.0
+    }
+    let right = if picked && !live { ACTION_W * ACTIONS.len().to_f32() + 10.0 } else { 230.0 }
+    let room = std.f32.max(40.0, app.win_w - x - right)
+    put(mut v, fit(r.input, (room / app.look.metrics.cell_w).to_u64()), x, 0.0, room, HEAD, INK, FONT_PT, app.look.bold)
+    if picked && !live {
+        for i in 0..ACTIONS.len() {
+            let label = if i == 3 && c.open { "Close" } else { ACTIONS[i] }
+            put(mut v, label, action_x(app.win_w, i), 0.0, ACTION_W, HEAD, if i == 4 { RED } else { BLUE }, 12.0, ui.FACE_MEDIUM)
+        }
+    } else {
+        put(mut v, status_text(c, live), app.win_w - right, 0.0, right - 14.0, HEAD, if r.failed() { RED } else { DIM }, 11.5, ui.FACE_REGULAR, true)
+    }
+}
+
+fn action_x(win_w: f32, i: u64) -> f32 { win_w - ACTION_W * (ACTIONS.len() - i).to_f32() }
+
+priv fn status_text(c: Cmd, live: bool) -> str {
+    let r = c.rec
+    if live || r.state == .Running { return "running" }
+    if r.state == .Lost { return "interrupted · ${c.when}" }
+    let t = core.duration(r.ended_ms - r.started_ms)
+    if r.exit != 0 { t = "${core.exit_text(r.exit)} · ${t}" }
+    if r.source == .You && c.git is .None && !c.open && r.lines > CLOSED_ROWS { t = "last ${CLOSED_ROWS} of ${r.lines} lines · ${t}" }
+    if r.source == .Agent && !c.open { t = "${r.lines} lines · ${t}" }
+    if r.cut { t = "output cut short · ${t}" }
+    if c.private { t = "not saved · ${t}" }
+    "${t} · ${c.when}"
+}
+
+priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, mut v: ui.View<u8>) {
+    v.stack("git", ui.Box { h: .Fill }) { mut v =>
+        let y = m.pad_y
+        put(mut v, g.branch, m.pad_x, y, 300.0, m.cell_h, BLUE, FONT_PT, ui.FACE_MONO)
+        put(mut v, g.note, m.pad_x + (g.branch.len() + 2).to_f32() * m.cell_w, y, 700.0, m.cell_h, DIM, 12.0, ui.FACE_REGULAR)
+        if g.changes.len() == 0 { put(mut v, "Nothing to commit", m.pad_x, y + m.cell_h, 300.0, m.cell_h, DIM, 12.5, ui.FACE_REGULAR) }
+        for c in g.changes {
+            y += m.cell_h
+            let (word, color) = match c.group {
+                .Staged => ("staged", GREEN)
+                .Changed => ("changed", AMBER)
+                .Untracked => ("untracked", DIM)
+                .Conflict => ("conflict", RED)
+            }
+            put(mut v, word, m.pad_x, y, 76.0, m.cell_h, color, 12.0, ui.FACE_REGULAR)
+            put(mut v, c.path, m.pad_x + 80.0, y, 900.0, m.cell_h, INK, FONT_PT, ui.FACE_MONO)
+            let after = m.pad_x + 80.0 + (c.path.len() + 2).to_f32() * m.cell_w
+            if c.what != "new" && c.what != "modified" { put(mut v, c.what, after, y, 200.0, m.cell_h, DIM, 12.0, ui.FACE_REGULAR) }
+        }
+    }
+}
+
+priv fn draw_prompt(app: App, mut v: ui.View<u8>) {
+    let l = app.layout
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("prompt", ui.Box { h: .Fixed { pt: l.prompt_h }, style: clip }) { mut v =>
+        fill(mut v, 0.0, 0.0, app.win_w, 1.0, LINE, 0.0)
+        v.rect("space", ui.Box { h: .Fixed { pt: 6.0 } })
+        if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
+    }
+}

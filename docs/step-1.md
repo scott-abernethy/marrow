@@ -30,9 +30,9 @@ We first tried having one shell switch terminals. macOS doesn't allow that: the 
 | Containment | Random bytes in one command don't affect the next |
 | Resizing | Programs are told the new size |
 
-All 22 of these checks passed three times in a row. We tested `sudo` only as far as its password prompt.
+All 22 of these checks passed three times in a row. They missed one bug, found in step 2: error output stayed connected to the old terminal and was lost. The app fixes and tests this, but the prototype still has it. We tested `sudo` only as far as its password prompt.
 
-**With a real setup:** it also ran with Scott's own `.zshrc`. All 339 aliases and 1,822 functions survived, and tab completion behaved the same as in an ordinary shell.
+**With a real setup:** it also ran with a heavily customised `.zshrc`. All its aliases and functions survived, and tab completion behaved the same as in an ordinary shell.
 
 **Cost:** starting a command took about 3 ms with a bare zsh and 9 ms with the full setup. The worst cases on a busy machine were 50 to 270 ms, which needs a closer look.
 

@@ -1,0 +1,145 @@
+/// Finds Marrow's own marks in a terminal's output, so one stream can be split into
+/// the result of a command and the shell's prompt.
+///
+/// A mark is `ESC ] 7133 ; <key> ; <kind> ; <fields> BEL`. The key is a secret shared with the
+/// shell only, so a program can't forge a mark by printing one.
+namespace core
+
+pub enum Mark {
+    /// A command is about to run in this terminal.
+    Start { id: str, private: bool, cwd: str, input: str }
+    /// Keys that reached a terminal after its shell had moved on.
+    Typed(Vec<u8>)
+    /// The command ended, or the user pressed Return on an empty line.
+    Done { status: i64, cwd: str }
+    /// The shell is ready for keys.
+    Edit
+}
+
+pub enum Piece {
+    Output(Vec<u8>)
+    Mark(Mark)
+}
+
+pub struct Splitter {
+    priv prefix: Vec<u8>
+    priv held: Vec<u8>
+}
+
+priv const MAX_MARK: u64 = 1_048_576
+priv const BEL: u8 = 7
+
+pub fn Splitter.new(key: str) -> Splitter {
+    let prefix: Vec<u8> = [27u8]
+    prefix.push_bytes(std.bytes.of_str("]7133;${key};"))
+    Splitter { prefix, held: [] }
+}
+
+/// Splits the next chunk of a terminal's output. A mark cut in half waits for its other half.
+pub fn Splitter.feed(mut s: Splitter, data: [u8], mut out: Vec<Piece>) {
+    let all = std.mem.replace(mut s.held, [])
+    all.push_bytes(data)
+    let n = all.len()
+    let at: u64 = 0
+    while at < n {
+        let i = std.bytes.find(all, at, n, s.prefix)
+        if i == n {
+            let keep = partial_tail(all[at..n], s.prefix)
+            push_output(all[at..n - keep], mut out)
+            s.held = std.slice.to_vec(all[n - keep..n])
+            return
+        }
+        push_output(all[at..i], mut out)
+        let body = i + s.prefix.len()
+        let end = std.bytes.find_byte(all, body, n, BEL)
+        if end == n {
+            if n - i > MAX_MARK { push_output(all[i..n], mut out) } else { s.held = std.slice.to_vec(all[i..n]) }
+            return
+        }
+        if parse(all[body..end]) is .Some(m) { out.push(.Mark(m)) }
+        at = end + 1
+    }
+}
+
+priv fn push_output(b: [u8], mut out: Vec<Piece>) {
+    if b.len() > 0 { out.push(.Output(std.slice.to_vec(b))) }
+}
+
+/// How many bytes at the end of `b` could be the start of a mark.
+priv fn partial_tail(b: [u8], prefix: [u8]) -> u64 {
+    let k = std.num.min(b.len(), prefix.len() - 1)
+    while k > 0 {
+        if b[b.len() - k..b.len()] == prefix[0..k] { return k }
+        k -= 1
+    }
+    0
+}
+
+priv fn parse(b: [u8]) -> Option<Mark> {
+    let text = std.text.from_utf8_slice(b) ?? ""
+    let f = text.split(";")
+    if f.len() == 0 { return .None }
+    if f[0] == "edit" { return .Some(.Edit) }
+    if f[0] == "done" && f.len() == 3 {
+        return .Some(.Done { status: std.num.parse_i64(f[1]) ?? 0, cwd: unescape(f[2]) })
+    }
+    if f[0] == "start" && f.len() == 5 {
+        return .Some(.Start {
+            id: safe_id(f[1]),
+            private: f[2] == "1",
+            cwd: unescape(f[3]),
+            input: unescape(f[4]),
+        })
+    }
+    if f[0] == "typed" && f.len() == 2 { return .Some(.Typed(from_hex(f[1]))) }
+    .None
+}
+
+/// Ids become file names, so only plain letters, digits, `-` and `_` survive.
+pub fn safe_id(s: str) -> str {
+    let out = Vec.new<u8>()
+    for c in std.bytes.of_str(s) {
+        let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+        if ok && out.len() < 100 { out.push(c) }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= 48 && c <= 57 { return .Some(c - 48) }
+    if c >= 65 && c <= 70 { return .Some(c - 55) }
+    if c >= 97 && c <= 102 { return .Some(c - 87) }
+    .None
+}
+
+priv fn from_hex(s: str) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        match (hex(s.byte(i)), hex(s.byte(i + 1))) {
+            (.Some(a), .Some(b)) => out.push(a * 16 + b)
+            _ => return out
+        }
+        i += 2
+    }
+    out
+}
+
+/// Undoes the shell's percent-encoding.
+priv fn unescape(s: str) -> str {
+    let out = Vec.new<u8>()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 37 && i + 2 < s.len() {
+            if hex(s.byte(i + 1)) is .Some(a) && hex(s.byte(i + 2)) is .Some(b) {
+                out.push(a * 16 + b)
+                i += 3
+                continue
+            }
+        }
+        out.push(c)
+        i += 1
+    }
+    std.text.from_utf8(out) ?? ""
+}

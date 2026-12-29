@@ -116,7 +116,7 @@ As of 30 December 2026, [Blood](https://github.com/anomalyco/blood) is at v0.0.2
 | Written in Blood | Helps. |
 | Platforms | Follows Blood. Its Windows support is experimental. |
 
-There is one gap: `pkg/pty` can only open a terminal by starting a program in it. Step 1's design needs an empty terminal to hand to the shell, so we need a small piece of our own code or a change in Blood.
+There is one gap: `pkg/pty` can only open a terminal by starting a program in it. Step 1's design needs an empty terminal to hand to the shell, so we wrote [our own small function](../app/marrow/native.c) for macOS. Linux should need little change, and Windows needs another approach.
 
 We have since built and measured them. They are good enough to build on: see [step 0](step-0.md).
 
