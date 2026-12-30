@@ -1,0 +1,77 @@
+namespace core
+
+test "typing, undoing and redoing" {
+    let l = Line {}
+    for c in ["l", "s", " ", "-", "a"] { l.insert(c) }
+    assert l.text == "ls -a" && l.at == 5
+    l.undo(false)
+    assert l.text == "ls"
+    l.undo(true)
+    assert l.text == "ls -a"
+    l.set("other")
+    l.undo(false)
+    assert l.text == "ls -a"
+    l.insert("a\r\nb\u{1b}\u{7}")
+    assert l.text == "ls -aa\nb"
+}
+
+test "moving and erasing by character, word and row" {
+    let l = Line {}
+    l.insert("git commit -m 'é👩‍🚀'")
+    l.step(false, .Char, false)
+    l.erase(false, .Char)
+    assert l.text == "git commit -m 'é'"
+    l.erase(false, .Char)
+    assert l.text == "git commit -m ''"
+    l.step(false, .Row, false)
+    l.step(true, .Word, false)
+    assert l.at == 3
+    l.step(true, .Word, true)
+    assert l.selected() == " commit"
+    l.erase(false, .Char)
+    assert l.text == "git -m ''"
+    l.erase(true, .Row)
+    assert l.text == "git"
+}
+
+test "moving between rows" {
+    let l = Line {}
+    l.insert("one two\nab\nthree")
+    assert l.row_step(false) && l.at == 10
+    assert l.row_step(false) && l.at == 2
+    assert !l.row_step(false) && l.at == 2
+    assert l.row_step(true) && l.at == 10
+}
+
+test "text is broken into rows after the prompt" {
+    assert rows_of("abcdef", 2, 5) == [Row { from: 0, to: 3, col: 2 }, Row { from: 3, to: 6, col: 0 }]
+    assert rows_of("abc", 2, 5) == [Row { from: 0, to: 3, col: 2 }, Row { from: 3, to: 3, col: 0 }]
+    assert rows_of("a\nb", 2, 5) == [Row { from: 0, to: 1, col: 2 }, Row { from: 2, to: 3, col: 0 }]
+    assert at_column("abc", Row { from: 0, to: 3, col: 2 }, 3) == 1
+    assert at_column("abc", Row { from: 0, to: 3, col: 2 }, 40) == 3
+}
+
+test "the word to complete" {
+    assert word_before("git che", 7) == (4, "che")
+    assert word_before("gi", 2) == (0, "gi")
+    assert word_before("a | gr", 6) == (4, "gr")
+    assert word_before("X=1 sudo ma", 11) == (9, "ma")
+    assert word_before("cat my\\ fi", 10) == (4, "my fi")
+    assert word_before("cat 'my fi", 10) == (4, "my fi")
+    assert word_before("echo >o", 7) == (6, "o")
+    assert word_before("ls ", 3) == (3, "")
+}
+
+test "names are escaped for the shell" {
+    assert escaped("my file(1).txt") == "my\\ file\\(1\\).txt"
+    assert escaped("~/é") == "~/é"
+    assert common(["check", "cherry", "che"]) == "che"
+    assert common(["é", "è"]) == ""
+}
+
+test "what a line exported" {
+    let was = read_env(std.bytes.of_str("A=1\u{0}B=x=y\u{0}PWD=/\u{0}GONE=\u{0}BASH_FUNC_f%%=() {\u{0}"))
+    assert was.len() == 4
+    let now = read_env(std.bytes.of_str("A=1\u{0}B=2\nlines\u{0}PWD=/tmp\u{0}NEW=n\u{0}"))
+    assert env_changes(was, now) == [("B", .Some("2\nlines")), ("NEW", .Some("n")), ("GONE", .None)]
+}

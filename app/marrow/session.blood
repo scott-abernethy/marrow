@@ -29,6 +29,8 @@ pub struct Session {
     /// The shell to run, and the environment that runners start with.
     shell: str = ""
     env: Vec<str> = []
+    /// What flesh gives a shell to do.
+    code: str = ""
     /// Runners that died before they were used, since one last worked.
     failures: u64 = 0
 }
@@ -41,12 +43,17 @@ const KEYS_NS: u64 = 300_000_000
 
 /// Starts the runner for the next line, which loads the state while the user types.
 fn App.prepare(mut app: App) needs { Native, std.sys.Fs } {
+    if app.flesh.on {
+        app.flesh_fill()
+        return
+    }
     let n = app.session.count + 1
     if app.runner_for("$n") is .Some(i) { app.terms[i].n = n } else { app.session.failures += 1 }
 }
 
 /// Starts a runner, which waits to be given a line. Its files are named after it.
 fn App.runner_for(mut app: App, n: str) -> Option<u64> needs { Native, std.sys.Fs } {
+    if app.flesh.on { return app.flesh_take() }
     let dir = app.dir.clone()
     // One that is still loading may be about to read the files that this removes.
     let loading = app.terms.any({ t => t.free && t.phase == .Running && !t.begun })
@@ -76,7 +83,7 @@ fn App.runner_for(mut app: App, n: str) -> Option<u64> needs { Native, std.sys.F
     let args = cstrs([app.session.shell.clone(), "-il"])
     let vars = cstrs(env)
     let pid: i32 = -1
-    let fd = Native.spawn(mut args, mut vars, app.rows.to_u32(), app.cols.to_u32(), mut pid)
+    let fd = Native.spawn(mut args, mut vars, app.rows.to_u32(), app.cols.to_u32(), cstr(""), mut pid)
     if fd < 0 {
         app.discard(n, go)
         return .None
@@ -86,9 +93,22 @@ fn App.runner_for(mut app: App, n: str) -> Option<u64> needs { Native, std.sys.F
     .Some(app.terms.len() - 1)
 }
 
-priv fn App.discard(mut app: App, n: str, go: i32) needs { Native, std.sys.Fs } {
+/// Gives a line to a runner that `runner_for` started, with a folder to run it in if not the session's.
+fn App.hand(mut app: App, i: u64, id: str, input: str, cwd: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if app.flesh.on {
+        app.flesh_hand(i, id, input, if cwd.is_empty() { app.here.clone() } else { cwd.clone() })
+        return
+    }
+    let name = app.terms[i].name.clone()
+    let place = if cwd.is_empty() { "" } else { "${app.dir}/late.$name" }
+    if !place.is_empty() { std.sys.write_text(place, "builtin cd -q -- ${quoted(cwd)}\n") ?? () }
+    std.sys.write_text("${app.dir}/line.$name", input) ?? ()
+    let _ = Native.write(app.terms[i].go, std.bytes.of_str("${app.session.last} $id $place\n"))
+}
+
+fn App.discard(mut app: App, n: str, go: i32) needs { Native, std.sys.Fs } {
     Native.close(go)
-    for f in ["key", "state", "go", "line", "plain"] { std.sys.Fs.remove("${app.dir}/$f.$n") ?? () }
+    for f in ["key", "state", "go", "line", "plain", "run", "was", "now"] { std.sys.Fs.remove("${app.dir}/$f.$n") ?? () }
 }
 
 priv fn App.runner(app: App, n: u64) -> Option<u64> {
@@ -102,7 +122,7 @@ priv fn App.answer(app: App, status: str, file: str) needs { Native } {
 }
 
 /// Keeps keys back until the terminal they are for is ready. Starts with any the last one didn't read.
-priv fn App.hold_keys(mut app: App, from: u64) needs { Native } {
+fn App.hold_keys(mut app: App, from: u64) needs { Native } {
     let keys = Vec.filled<u8>(65536, 0)
     let n = Native.take(app.terms[from].fd, mut keys)
     let all = std.slice.to_vec(keys[0..n])
@@ -175,6 +195,10 @@ fn App.line(mut app: App, home: u64, n: u64, private: bool, changed: bool, cwd: 
 /// A line has ended. Gives the prompt shell its answer, and starts the next runner.
 fn App.ended(mut app: App, i: u64, status: i64, changed: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
     if app.terms[i].phase != .Running { return }
+    if app.flesh.on {
+        app.flesh_ended(i, status)
+        return
+    }
     if app.terms[i].free {
         app.ended_free(i, status, changed)
         return
@@ -198,7 +222,7 @@ fn App.let_go(mut app: App, i: u64) needs { Native, std.sys.Fs, std.sys.Clock } 
     app.terms[i].shown = true
     if app.waiting is .None { app.waiting = .Some(std.mem.replace(mut app.terms[i].tx, [])) }
     app.back(0, "")
-    app.hold(std.sys.Clock.now())
+    if !app.flesh.on { app.hold(std.sys.Clock.now()) }
     app.session.failures = 0
     app.prepare()
 }
@@ -223,11 +247,12 @@ priv fn App.ended_free(mut app: App, i: u64, status: i64, changed: bool) needs {
     app.settle(i, status)
 }
 
-priv fn App.back(mut app: App, status: i64, file: str) needs { Native } {
+fn App.back(mut app: App, status: i64, file: str) needs { Native } {
     app.session.last = status
-    app.answer("$status", file)
+    if !app.flesh.on { app.answer("$status", file) }
     app.cur = app.session.home
     app.dirty = true
+    if app.flesh.on { app.flesh_back() }
 }
 
 /// A runner's terminal has closed. False if the shell itself hasn't quite gone.
@@ -244,12 +269,16 @@ fn App.gone(mut app: App, i: u64) -> bool needs { Native, std.sys.Fs, std.sys.Cl
         let status = if how >= 256 { how.to_i64() - 128 } else { how.to_i64() }
         app.finish(i, status)
         app.terms[i].phase = .Left
-        if how < 256 {
+        if how < 256 && !app.flesh.on {
             app.answer("exit", "$status")
         } else {
             app.back(status, "")
             app.prepare()
+            if app.flesh.on { app.flesh_look() }
         }
+    } else if app.terms[i].pooled {
+        // The user's startup files ended the shell. Trying again and again would do no good.
+        app.session.failures += 1
     } else if app.terms[i].phase == .Empty && n == app.session.count + 1 {
         app.session.failures += 1
         app.session.whole = ""

@@ -35,7 +35,7 @@ A throwaway prototype, with no interface work. Using zsh, check:
 
 **Question:** does treating commands as objects feel better?
 
-**Status (30 December 2026):** the app is built and its tests pass. The two weeks of real use have not started. See [step 2](step-2.md).
+**Status (30 December 2026):** the app is built and its tests pass. The two weeks of real use began on 30 December 2026. See [step 2](step-2.md).
 
 A rough app on macOS, good enough to use for real work:
 
@@ -77,9 +77,9 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | Every command has its own terminal. Never split a shared one, even as a fallback | Decided. It is [a goal](../README.md#goals) |
 | Keep the user's shell if possible, replace it if needed or clearly better | Decided. Step 1 shows we can keep zsh |
 | Fork the shell onto a new PTY for each command | Rejected, because it is too fragile. The app used it at first |
-| Marrow owns the session, and runs each command in a fresh copy of the user's shell | Decided. [In use for zsh](session.md#in-the-app). The prototype also works for bash and fish |
+| Marrow owns the session, and runs each command in a fresh copy of the user's shell | Decided. [In use for zsh](session.md#in-the-app). The prototype also works for bash and fish, and [`flesh`](own-prompt.md) uses fish |
 | If that fails, write a Marrow shell | Decided |
-| Marrow draws its own prompt, and carries over only the folder and exported variables | [Proposed](own-prompt.md) |
+| Marrow draws its own prompt, and carries over only the folder and exported variables | [On trial](own-prompt.md) as `flesh`, which is off by default |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |
 | [MIT licence](../LICENSE), the same as Blood's | Decided. We can't copy code from projects under stricter licences, such as most of Warp |

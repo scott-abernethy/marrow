@@ -1,6 +1,44 @@
 # A simpler design: Marrow's own prompt
 
-**Status:** proposed on 30 December 2026. Nothing is built.
+**Status:** proposed on 30 December 2026, and a first version built the same day. It is called **`flesh`**, it is off by default, and it runs lines in **fish**. Nobody has used it for real work yet. The rest of this page is the proposal, which covers zsh and bash too.
+
+## Try it
+
+It needs fish 4, but fish doesn't have to be your usual shell. From this repository:
+
+```sh
+mise run build
+MARROW_PROMPT=flesh app/build/marrow
+```
+
+This doesn't change your installed Marrow, but the two share saved commands. To use it in every window, see [settings](step-2.md#settings).
+
+**Lines are fish, not zsh.** They use fish's syntax and your fish startup files, so aliases and functions from `.zshrc` aren't there.
+
+| Key | What it does |
+|---|---|
+| Return, Shift-Return | Run the line, or add another line to it |
+| Up, Down | Go through earlier lines that start with what you typed |
+| Right, or End | Take the grey suggestion. With Option (Ctrl on Linux), one word of it |
+| Tab, Shift-Tab, arrows | Complete, and move through the choices. Return takes one, Esc closes them |
+| Click, drag, Shift-arrows | Place the cursor, or select |
+| Cmd-Z, Cmd-Shift-Z, Cmd-A, Cmd-X | Undo, redo, select all, cut. On Linux, add Ctrl-Shift, and redo is Ctrl-Shift-Y |
+| Ctrl-A, E, B, F, U, K, W, H, D, P, N, C | As in most shells |
+| Ctrl-R | Marrow's search |
+
+## How the first version works
+
+- **The editor** is in [`line.blood`](../app/core/line.blood), and knows nothing about shells or terminals. The rest is in [`flesh.blood`](../app/marrow/flesh.blood).
+- **Three fish shells wait**, with your startup files read. Each runs one line, then leaves. [`flesh.fish`](../app/shell/flesh.fish) is all the shell code: about 50 lines, against about 490 for zsh.
+- **Marrow compares the exported variables** before and after a line, and gives the changes to the next one.
+- **Completion** asks fish, with `complete -C`. Typing never waits for it.
+- **Suggestions and history** come from Marrow's saved commands, best from this folder first.
+- **Starship** is run directly if it is installed. Otherwise the prompt is a plain `❯`.
+- **If your startup files change,** the waiting shells are replaced.
+
+**Why fish first?** It answers completion questions without tricks, and what it suggests is what will run. The zsh and bash script also worked in a test, apart from Ctrl-C in bash 3.2, so either could be added.
+
+**Not done yet:** colouring the line, vi mode, and suggestions while you type from anything but history.
 
 **The proposal:** Marrow draws the prompt and edits the line itself. Your shell only runs lines, one shell for each. Between lines, Marrow keeps the folder and the exported variables, and nothing else.
 
@@ -112,8 +150,8 @@ A shell does two jobs: the part you type into, and the part that understands and
 
 Build the smallest version that can be used for real work, beside today's design and chosen by a setting:
 
-1. The five rules, with a text field, history, a simple prompt and Starship.
-2. Completion for files, commands and `git`, and fish's if it is installed.
+1. **Built.** The five rules, with a text field, history, a simple prompt and Starship.
+2. **Built**, with fish's only.
 3. Use it for two weeks. This can be the same two weeks that [step 2](step-2.md) needs.
 
 **Then delete one of them.** Keeping both would be less simple than either.
@@ -125,4 +163,5 @@ Build the smallest version that can be used for real work, beside today's design
 
 - Linux, and startup files that are slow or print things.
 - `direnv`, `conda`, `nvm` and `ssh-agent`.
-- What it feels like to use. No prompt or editor has been built.
+- What it feels like to use.
+- Input methods, such as for Japanese. The code is there, but no test covers it.

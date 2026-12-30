@@ -107,6 +107,14 @@ pub struct Term {
     stopping: bool = false
     /// Forget it entirely.
     discard: bool = false
+    /// For flesh: waiting for a line, and past the user's startup files.
+    pooled: bool = false
+    ready: bool = false
+    /// The changes and folder its line started with, when, and whether what it changed has been kept.
+    given: Vec<(str, Option<str>)> = []
+    at: str = ""
+    handed_at: u64 = 0
+    absorbed: bool = false
 }
 
 /// The last card deleted. Nothing of it is on disk, so it is only here, and only for a moment.
@@ -135,6 +143,7 @@ pub struct App {
     cur: i32 = -1
     dir: str
     session: Session = Session {}
+    flesh: Flesh = Flesh {}
     look: Look
     win_w: f32
     win_h: f32
@@ -256,6 +265,7 @@ fn App.pump(mut app: App, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } 
                 app.more = true
                 break
             }
+            if app.terms[i].fd < 0 { break }
             let n = Native.read(app.terms[i].fd, mut buf)
             if n == 0 { break }
             if n < 0 {
@@ -319,13 +329,14 @@ priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Na
         }
         .Mark(.Start { cwd }) => {
             app.terms[i].begun = true
+            if app.flesh.on { app.terms[i].out = [] }
             app.terms[i].begun_at = now
             app.terms[i].wanted_at = now
             // Keys stay held until it is known whether the line wants them: see `App.look`.
             if app.terms[i].free && app.find(app.terms[i].cmd) is .Some(c) {
                 app.cmds[c].rec.started_ms = now_ms()
                 // An earlier line may have moved a queued one to another folder.
-                app.cmds[c].rec.cwd = cwd
+                if !cwd.is_empty() { app.cmds[c].rec.cwd = cwd }
             }
         }
         .Mark(.Done { status, changed }) => app.ended(i, status, changed)
@@ -344,7 +355,7 @@ priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Na
             if app.cur == app.session.home { app.release() }
             app.dirty = true
         }
-        .Mark(.Ready) => app.ready()
+        .Mark(.Ready) => { if app.flesh.on { app.flesh_ready(i) } else { app.ready() } }
         .Mark(.At { cwd }) => {
             if app.terms[i].fd == app.session.home {
                 app.here = cwd
@@ -354,10 +365,14 @@ priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Na
     }
 }
 
-priv fn App.output(mut app: App, i: u64, b: [u8], now: u64) needs { Native, std.sys.Clock } {
+fn App.output(mut app: App, i: u64, b: [u8], now: u64) needs { Native, std.sys.Clock } {
     let phase = app.terms[i].phase
     // Until its line starts, what a runner prints is only its own editor.
-    if phase == .Empty || (phase == .Running && !app.terms[i].begun) { return }
+    if phase == .Empty || (phase == .Running && !app.terms[i].begun) {
+        // Startup files that ask something have to be seen: see `flesh_tend`.
+        if app.flesh.on && app.terms[i].out.len() < 4096 { app.terms[i].out.push_bytes(b) }
+        return
+    }
     if phase == .Running || phase == .Left {
         if app.find(app.terms[i].cmd) is .Some(c) {
             app.terms[i].printed = true
@@ -431,7 +446,7 @@ fn App.finish(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std
 }
 
 /// Finds out which git branch the prompt's folder is on.
-priv fn App.look_around(mut app: App) needs { std.sys.Fs } {
+fn App.look_around(mut app: App) needs { std.sys.Fs } {
     let is_now = branch_of(app.here)
     if is_now != app.branch { app.dirty = true }
     app.branch = is_now
@@ -546,6 +561,12 @@ fn App.keys(mut app: App, b: [u8]) needs { Native } {
         let all = std.slice.to_vec(w)
         all.push_bytes(b)
         app.waiting = .Some(all)
+    } else if app.fleshed() {
+        if b.len() == 0 { return }
+        app.flesh.typed.push_bytes(b)
+        app.touched = true
+        app.deselect()
+        app.dirty = true
     } else if app.live() is .Some(i) {
         if b.len() > 0 {
             if app.cur == app.session.home {

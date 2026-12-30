@@ -40,7 +40,7 @@ static _Atomic int woken;
 
 static int cloexec(int fd) { return fd < 0 ? -1 : (fcntl(fd, F_SETFD, FD_CLOEXEC), fd); }
 
-enum { MAX_WORDS = 256 };
+enum { MAX_WORDS = 4096 };
 /* Splits "a\0b\0" into pointers, ending with NULL. */
 static int words(uint8_t *b, size_t n, char **out) {
     int k = 0;
@@ -56,9 +56,9 @@ static int have_settings;
 void marrow_remember(int32_t fd) { if (tcgetattr(fd, &settings) == 0) have_settings = 1; }
 
 /* Starts a program in a new terminal, with the session's settings. They are in place before it
-   starts, which is why this isn't Blood's pty package. `args` and `env` are strings
+   starts, which is why this isn't Blood's pty package. An empty `dir` means Marrow's own. `args` and `env` are strings
    that each end in NUL. Returns the controlling side of the terminal, or -1. */
-int32_t marrow_spawn(uint8_t *args, size_t an, uint8_t *env, size_t en, uint32_t rows, uint32_t cols, int32_t *pid) {
+int32_t marrow_spawn(uint8_t *args, size_t an, uint8_t *env, size_t en, uint32_t rows, uint32_t cols, const uint8_t *dir, size_t dn, int32_t *pid) {
     char name[256], *argv[MAX_WORDS], *envp[MAX_WORDS];
     if (!words(args, an, argv)) return -1;
     words(env, en, envp);
@@ -80,6 +80,7 @@ int32_t marrow_spawn(uint8_t *args, size_t an, uint8_t *env, size_t en, uint32_t
         for (int i = 1; i < 32; i++) signal(i, SIG_DFL);
         if (setsid() < 0 || ioctl(s, TIOCSCTTY, 0) < 0) _exit(127);
         for (int i = 0; i < 3; i++) dup2(s, i);
+        if (dir[0] && chdir((const char *)dir) < 0) {} /* the shell checks where it is */
         execve(argv[0], argv, envp);
         _exit(127);
     }
@@ -87,6 +88,31 @@ int32_t marrow_spawn(uint8_t *args, size_t an, uint8_t *env, size_t en, uint32_t
     if (p < 0) { close(m); return -1; }
     *pid = p;
     return m;
+}
+/* Starts a program with no terminal, in a folder, with what it prints going to a file. Returns its process, or -1. */
+int32_t marrow_helper(uint8_t *args, size_t an, uint8_t *env, size_t en, const uint8_t *dir, size_t dn, const uint8_t *path, size_t pn) {
+    char *argv[MAX_WORDS], *envp[MAX_WORDS];
+    if (!words(args, an, argv)) return -1;
+    words(env, en, envp);
+    int in = cloexec(open("/dev/null", O_RDWR));
+    int out = cloexec(open((const char *)path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600));
+    pid_t p = in < 0 || out < 0 ? -1 : fork();
+    if (p == 0) {
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
+        for (int i = 1; i < 32; i++) signal(i, SIG_DFL);
+        setsid();
+        dup2(in, 0);
+        dup2(out, 1);
+        dup2(in, 2);
+        if (chdir((const char *)dir) < 0) _exit(127);
+        execve(argv[0], argv, envp);
+        _exit(127);
+    }
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    return p;
 }
 /* How a program ended: its exit code, or 256 plus the signal that killed it. -1 while it runs. */
 int32_t marrow_ended(int32_t pid) {

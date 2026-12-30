@@ -1,0 +1,313 @@
+/// The line being typed at flesh, Marrow's own prompt: its text, cursor, selection and undo.
+///
+/// Positions are bytes, and always between whole characters as people see them.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum Unit { Char, Word, Row, All }
+
+pub struct Line {
+    text: str = ""
+    at: u64 = 0
+    /// The other end of the selection. The same as `at` if nothing is selected.
+    mark: u64 = 0
+    priv past: Vec<(str, u64)> = []
+    priv future: Vec<(str, u64)> = []
+    /// The last edit typed one more character, so the next can join it as one step to undo.
+    priv typing: bool = false
+}
+
+pub fn Line.new() -> Line { Line {} }
+
+priv const UNDOS: u64 = 200
+
+pub fn Line.start(l: Line) -> u64 { std.num.min(l.at, l.mark) }
+pub fn Line.end(l: Line) -> u64 { std.num.max(l.at, l.mark) }
+pub fn Line.selected(l: Line) -> str { l.text[l.start()..l.end()].clone() }
+
+/// Replaces part of the text and puts the cursor after it.
+pub fn Line.replace(mut l: Line, from: u64, to: u64, with: str) {
+    let step = l.typing && from == to && to == l.at && length_is_one(with) && with != " "
+    if !step { l.remember() }
+    l.typing = from == to && length_is_one(with)
+    l.future = []
+    l.text = "${l.text[0..from]}$with${l.text[to..l.text.len()]}"
+    l.at = from + with.len()
+    l.mark = l.at
+}
+
+priv fn Line.remember(mut l: Line) {
+    l.past.push((l.text.clone(), l.at))
+    if l.past.len() > UNDOS { try { let _ = l.past.remove(0)? } catch { std.NotFound { .. } => {} } }
+}
+
+priv fn length_is_one(s: str) -> bool { s.len() > 0 && std.text.next_grapheme(s, 0) == s.len() }
+
+/// Types text over the selection. Old line endings and control characters would be sent to a shell.
+pub fn Line.insert(mut l: Line, text: str) {
+    let clean = ""
+    for c in text.replace("\r\n", "\n").replace("\r", "\n").chars() {
+        if c >= 32 && c != 127 || c == 10 || c == 9 { if std.text.Char.check(c) is .Some(ch) { std.text.push_char(mut clean, ch) } }
+    }
+    if clean.is_empty() { return }
+    l.replace(l.start(), l.end(), clean)
+}
+
+/// Starts again with other text, which can be undone.
+pub fn Line.set(mut l: Line, text: str) {
+    l.typing = false
+    l.replace(0, l.text.len(), text)
+    l.typing = false
+}
+
+/// A new line, with nothing to undo.
+pub fn Line.clear(mut l: Line) {
+    l.text = ""
+    l.at = 0
+    l.mark = 0
+    l.past = []
+    l.future = []
+    l.typing = false
+}
+
+pub fn Line.undo(mut l: Line, again: bool) {
+    let next: Option<(str, u64)> = try { .Some(if again { l.future.pop()? } else { l.past.pop()? }) } catch { std.NotFound { .. } => .None }
+    let .Some((text, at)) = next else { return }
+    let now = (l.text.clone(), l.at)
+    if again { l.past.push(move now) } else { l.future.push(move now) }
+    l.text = text
+    l.at = at
+    l.mark = at
+    l.typing = false
+}
+
+priv fn wordy(b: u8) -> bool { (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128 }
+
+/// Where a step from the cursor goes.
+pub fn Line.toward(l: Line, right: bool, unit: Unit) -> u64 {
+    let s = l.text
+    let n = s.len()
+    let at = l.at
+    match unit {
+        .Char => if right { if at < n { std.text.next_grapheme(s, at) } else { n } } else { if at > 0 { std.text.prev_grapheme(s, at) } else { 0 } }
+        .Word => {
+            if right {
+                while at < n && !wordy(s.byte(at)) { at += 1 }
+                while at < n && wordy(s.byte(at)) { at += 1 }
+            } else {
+                while at > 0 && !wordy(s.byte(at - 1)) { at -= 1 }
+                while at > 0 && wordy(s.byte(at - 1)) { at -= 1 }
+            }
+            at
+        }
+        .Row => {
+            if right { while at < n && s.byte(at) != 10 { at += 1 } } else { while at > 0 && s.byte(at - 1) != 10 { at -= 1 } }
+            at
+        }
+        .All => if right { n } else { 0 }
+    }
+}
+
+pub fn Line.move_to(mut l: Line, to: u64, extend: bool) {
+    l.at = l.text.floor_char_boundary(std.num.min(to, l.text.len()))
+    if !extend { l.mark = l.at }
+    l.typing = false
+}
+
+pub fn Line.step(mut l: Line, right: bool, unit: Unit, extend: bool) {
+    // An arrow first lets go of the selection, at the end it points to.
+    if !extend && l.at != l.mark && unit == .Char { l.move_to(if right { l.end() } else { l.start() }, false) } else { l.move_to(l.toward(right, unit), extend) }
+}
+
+pub fn Line.erase(mut l: Line, right: bool, unit: Unit) {
+    if l.at == l.mark { l.mark = l.toward(right, unit) }
+    let from = l.start()
+    let to = l.end()
+    if from < to { l.replace(from, to, "") }
+}
+
+/// Moves a row up or down. False if there is none that way.
+pub fn Line.row_step(mut l: Line, down: bool) -> bool {
+    let from = l.toward(false, .Row)
+    let col = std.text.grapheme_count(l.text[from..l.at])
+    let end = l.toward(true, .Row)
+    let to = if down { if end == l.text.len() { return false }; end + 1 } else {
+        if from == 0 { return false }
+        l.at = from - 1
+        l.toward(false, .Row)
+    }
+    let n = l.text.len()
+    while col > 0 && to < n && l.text.byte(to) != 10 {
+        to = std.text.next_grapheme(l.text, to)
+        col -= 1
+    }
+    l.move_to(to, false)
+    true
+}
+
+/// A row on screen: the text it shows, and the column it starts in.
+@derive(Copy, Eq, Show)
+pub struct Row { from: u64, to: u64, col: u64 }
+
+/// Breaks text into rows. The first starts after the prompt, at column `first`.
+pub fn rows_of(text: str, first: u64, cols: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let from: u64 = 0
+    let start = first
+    let col = first
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == 10 {
+            out.push(Row { from, to: at, col: start })
+            at += 1
+            from = at
+            start = 0
+            col = 0
+            continue
+        }
+        let next = std.text.next_grapheme(text, at)
+        let w = width(text[at..next])
+        if col + w > cols && at > from {
+            out.push(Row { from, to: at, col: start })
+            from = at
+            start = 0
+            col = 0
+        }
+        col += w
+        at = next
+    }
+    out.push(Row { from, to: at, col: start })
+    // The cursor needs somewhere to go after a full row.
+    if col >= cols { out.push(Row { from: at, to: at, col: 0 }) }
+    out
+}
+
+/// Columns that text takes up. A tab is drawn as one space.
+pub fn width(s: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let next = std.text.next_grapheme(s, at)
+        n += std.num.max(1, std.text.grapheme_width(s[at..next]))
+        at = next
+    }
+    n
+}
+
+/// The row that a position is on.
+pub fn row_at(rows: [Row], at: u64) -> u64 {
+    let r: u64 = 0
+    for i in 0..rows.len() { if rows[i].from <= at { r = i } }
+    r
+}
+
+/// The position nearest to a column of a row.
+pub fn at_column(text: str, r: Row, col: u64) -> u64 {
+    let at = r.from
+    let c = r.col
+    while at < r.to {
+        let next = std.text.next_grapheme(text, at)
+        let w = width(text[at..next])
+        if c + w > col { return at }
+        c += w
+        at = next
+    }
+    at
+}
+
+/// The word that ends at the cursor, for completion: where it starts, and what it says without quotes.
+pub fn word_before(text: str, at: u64) -> (u64, str) {
+    let from: u64 = 0
+    let said = Vec.new<u8>()
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < at {
+        let c = text.byte(i)
+        if quote == 0 && c == 92 && i + 1 < at {
+            i += 1
+            said.push(text.byte(i))
+        } else if quote != 0 {
+            if c == quote { quote = 0 } else { said.push(c) }
+        } else if c == 39 || c == 34 {
+            quote = c
+        } else if c == 32 || c == 9 || c == 10 || c == 124 || c == 38 || c == 59 || c == 40 || c == 62 || c == 60 {
+            said = []
+            from = i + 1
+        } else {
+            said.push(c)
+        }
+        i += 1
+    }
+    (from, std.text.from_utf8(said) ?? "")
+}
+
+/// Text as the shell would need it typed.
+pub fn escaped(s: str) -> str {
+    let out = Vec.new<u8>()
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() {
+        let c = b[i]
+        let plain = wordy(c) || c == 45 || c == 46 || c == 47 || c == 58 || c == 44 || c == 43 || c == 64 || c == 37 || c == 61 || (c == 126 && i == 0)
+        if !plain { out.push(92) }
+        out.push(c)
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// How far all of these are the same.
+pub fn common(all: [str]) -> str {
+    if all.len() == 0 { return "" }
+    let n = all[0].len()
+    for s in all {
+        let i: u64 = 0
+        while i < n && i < s.len() && s.byte(i) == all[0].byte(i) { i += 1 }
+        n = i
+    }
+    all[0][0..all[0].floor_char_boundary(n)].clone()
+}
+
+/// The variables in what `env -0` wrote, except the ones that belong to one shell.
+pub fn read_env(b: [u8]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), 0)
+        let s = std.text.from_utf8_slice(b[at..end]) ?? ""
+        let cut = s.find("=") ?? 0
+        if cut > 0 && named(s[0..cut]) { out.push((s[0..cut].clone(), s[cut + 1..s.len()].clone())) }
+        at = end + 1
+    }
+    out
+}
+
+priv fn named(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 128 || !wordy(c) || (i == 0 && c >= 48 && c <= 57) { return false }
+    }
+    true
+}
+
+/// Variables that say something about one shell, and aren't part of the session.
+pub fn own_to_shell(name: str) -> bool {
+    name == "_" || name == "PWD" || name == "OLDPWD" || name == "SHLVL" || name == "COLUMNS" || name == "LINES" || name == "MARROW_ID" || name.starts_with("_mw_")
+}
+
+pub fn value_of(env: [(str, str)], name: str) -> Option<str> {
+    for (k, v) in env { if k == name { return .Some(v.clone()) } }
+    .None
+}
+
+/// What a line changed: each variable's new value, or nothing if it is gone.
+pub fn env_changes(was: [(str, str)], now: [(str, str)]) -> Vec<(str, Option<str>)> {
+    let out: Vec<(str, Option<str>)> = []
+    let old = Map.new<str, str>()
+    for (k, v) in was { old.insert(k.clone(), v.clone()) }
+    let new = Map.new<str, str>()
+    for (k, v) in now {
+        new.insert(k.clone(), v.clone())
+        if !own_to_shell(k) && old.lookup(k) != .Some(v.clone()) { out.push((k.clone(), .Some(v.clone()))) }
+    }
+    for (k, _) in was { if !own_to_shell(k) && !new.contains(k) { out.push((k.clone(), .None)) } }
+    out
+}

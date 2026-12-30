@@ -2,7 +2,8 @@
 namespace marrow
 
 pub extern service Native {
-    fn spawn(mut args: [u8], mut env: [u8], rows: u32, cols: u32, mut pid: i32) -> i32 = "marrow_spawn"
+    fn spawn(mut args: [u8], mut env: [u8], rows: u32, cols: u32, dir: [u8], mut pid: i32) -> i32 = "marrow_spawn"
+    fn helper(mut args: [u8], mut env: [u8], dir: [u8], path: [u8]) -> i32 = "marrow_helper"
     fn asks(fd: i32, pid: i32, mut group: i32) -> i32 = "marrow_asks"
     fn clear_key(fd: i32) -> i32 = "marrow_clear_key"
     fn kill(fd: i32, pid: i32) = "marrow_kill"

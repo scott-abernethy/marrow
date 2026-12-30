@@ -62,6 +62,7 @@ install_linux() {
         exit 1
     fi
     for f in marrow run state; do put "build/shell/$f.zsh" "$lib/shell/$f.zsh"; done
+    put build/shell/flesh.fish "$lib/shell/flesh.fish"
     put build/shell/zdot/.zshenv "$lib/shell/zdot/.zshenv"
     rm -rf "$lib/mod" # from before Marrow owned the session
     put build/marrow "$lib/marrow"

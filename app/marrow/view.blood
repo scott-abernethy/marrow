@@ -249,7 +249,7 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
     } else if !l.full && app.query is .None {
         l.away = !(app.inline || app.cur == app.session.home)
         // Keep the last height until the prompt is whole, so the list doesn't jump.
-        if app.prompt_ready && !l.away { app.prompt_rows = std.num.max(1, app.live_rows(true)) }
+        if app.prompt_ready && !l.away { app.prompt_rows = std.num.max(1, if app.flesh.on { app.flesh_rows() } else { app.live_rows(true) }) }
         if app.asking() is .Some(_) { l.notice_h = ASK_HEAD }
         l.hint_h = ASK_HEAD
         l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + 18.0 + l.notice_h + l.hint_h + PROMPT_FOOT
@@ -691,7 +691,7 @@ priv fn draw_run(app: App, p: ui.terminal.PaneState, rows: u64, skip: u64, mut v
 }
 
 /// Draws an emulator at its own full height. The caller's frame cuts off empty rows below.
-priv fn draw_pane(app: App, p: ui.terminal.PaneState, mut v: ui.View<u8>, card: Option<u64> = .None) {
+fn draw_pane(app: App, p: ui.terminal.PaneState, mut v: ui.View<u8>, card: Option<u64> = .None) {
     let m = app.look.metrics
     let w = app.cols.to_f32() * m.cell_w + m.pad_x * 2.0
     v.stack("pane", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: p.term.rows().to_f32() * m.cell_h + m.pad_y * 2.0 } }) { mut v =>
@@ -1084,7 +1084,7 @@ priv fn draw_prompt(app: App, mut v: ui.View<u8>) {
         v.rect("space", ui.Box { h: .Fixed { pt: 6.0 } })
         let h = l.prompt_h - l.notice_h - l.hint_h - 6.0 - PROMPT_FOOT
         v.col("line", ui.Box { h: .Fixed { pt: h }, style: clip }) { mut v =>
-            if !l.away && app.front() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
+            if app.flesh.on { if !l.away { draw_flesh(app, mut v) } } else if !l.away && app.front() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
         }
         if l.hint_h > 0.0 { v.stack("hint", ui.Box { h: .Fixed { pt: l.hint_h } }) { mut v => draw_hint(app, mut v) } }
     }

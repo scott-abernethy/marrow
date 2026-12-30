@@ -29,7 +29,7 @@ So Marrow's position is **Arcan's architecture with Warp's cost of entry**: a cl
 | Scrollback as lines of text | Yes | Also internal. |
 | Prompt and line editing | Mostly | Marrow can own the editor, but completions, key bindings and history live in the user's shell. |
 | Protocol for new programs | Yes | There are no existing users to break. |
-| Shell as the thing that starts commands | **Unknown** | See the first hard problem below. |
+| Shell as the thing that starts commands | **Yes**, for zsh, and for fish with [`flesh`](own-prompt.md) | See the first hard problem below. |
 | PTY and VT for old programs | No | They check for a terminal and change behaviour, or fail, without one. |
 | The protocol over `ssh` to an ordinary server | No | The other end only offers a byte stream. |
 

@@ -73,10 +73,13 @@ fn tool_hook() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
     let .Some(h) = parse_hook(std.sys.Stdio.read_all_bytes(67_108_864)?) else { return 0 }
     if h.id.is_empty() || !load_settings(config_path()).save_output { return 0 }
     let s = Store.open(store_dir())?
+    // A command that wasn't saved is private, and so is everything an agent does in it.
+    let parent = core.safe_id(std.sys.Env.var("MARROW_ID") ?? "")
+    if !parent.is_empty() && !s.load().any({ x => x.id == parent }) { return 0 }
     let now = now_ms()
     let r = core.Record {
         id: h.id.clone(), input: h.input.clone(), cwd: h.cwd.clone(), source: .Agent,
-        parent: core.safe_id(std.sys.Env.var("MARROW_ID") ?? ""), started_ms: now,
+        parent, started_ms: now,
     }
     if h.event != "PreToolUse" {
         for old in s.load() { if old.id == h.id { r.started_ms = old.started_ms } }

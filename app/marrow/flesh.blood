@@ -1,0 +1,786 @@
+/// flesh: Marrow's own prompt. It edits the line, and no shell is involved until Return is pressed.
+///
+/// Each line runs in a fresh fish, with the user's startup files loaded: see shell/flesh.fish.
+/// A few are kept waiting, because starting one is slow. The folder and the exported variables that lines
+/// change are kept here and given to the next line. Nothing else carries over, and a line that doesn't
+/// finish changes nothing. docs/own-prompt.md explains why.
+///
+/// The rest of Marrow sees flesh as the prompt shell's terminal, with no terminal behind it.
+namespace marrow
+
+/// Where the prompt's terminal would be.
+const FLESH_FD: i32 = -2
+priv const POOL: u64 = 3
+priv const MAX_CHOICES: u64 = 8
+/// A shell that takes this long to start may be asking something, so what it printed is shown.
+priv const SLOW_START_NS: u64 = 3_000_000_000
+priv const BEAT: u64 = 1_000_000_000
+
+pub struct Choice { text: str, note: str }
+
+/// A program run in the background, which writes to a file.
+pub struct Helper { pid: i32, path: str, about: str }
+
+pub struct Flesh {
+    on: bool = false
+    line: core.Line = core.Line.new()
+    /// What the input method is still composing.
+    composing: str = ""
+    /// Keys that arrived as bytes, because they were pressed while a command had the keyboard.
+    typed: Vec<u8> = []
+    /// What a new shell has, and what lines have changed since.
+    base: Vec<(str, str)> = []
+    changes: Vec<(str, Option<str>)> = []
+    old: str = ""
+    /// Shells started so far, for their names.
+    made: u64 = 0
+    /// When the startup files last changed, so that shells which read the old ones aren't used.
+    stamp: str = ""
+    beat_at: u64 = 0
+    /// Completion: what is offered, the one picked, and where the word starts.
+    choices: Vec<Choice> = []
+    pick: Option<u64> = .None
+    from: u64 = 0
+    asked: Option<Helper> = .None
+    /// The rest of an earlier line that starts like this one.
+    ghost: str = ""
+    /// Going through earlier lines: the one shown, and what had been typed before.
+    back: Option<u64> = .None
+    draft: str = ""
+    /// Starship's prompt, if it is installed, and the column where typing starts.
+    look: Vec<ui.terminal.PaneState> = []
+    looks: Option<Helper> = .None
+    look_for: str = ""
+    col: u64 = 2
+}
+
+/// True if what is typed goes to flesh.
+fn App.fleshed(app: App) -> bool { app.flesh.on && app.cur == app.session.home }
+
+// Shells
+
+/// Everything a new shell starts with. The user's own startup files do the rest.
+priv fn flesh_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let set = shell_env()
+    for e in std.sys.Env.vars_bytes() {
+        let k = std.text.from_utf8_slice(e.key.view_of()) ?? ""
+        let v = std.text.from_utf8_slice(e.value.view_of()) ?? ""
+        if k.is_empty() || UNSET.any({ u => u == k }) || set.any({ s => s.0 == k }) { continue }
+        out.push("$k=$v")
+    }
+    for (k, v) in set { out.push("$k=$v") }
+    out
+}
+
+fn App.flesh_start(mut app: App, fish: str) needs { Native, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let bin = exe_path()
+    app.session.shell = fish.clone()
+    app.session.env = flesh_env()
+    app.session.env.push("MARROW_DIR=${app.dir}")
+    app.session.env.push("MARROW_BIN=$bin")
+    // Its text is read once, so an update doesn't change it under an open window.
+    app.session.code = std.sys.Fs.read_text("${resource_dir(bin)}/shell/flesh.fish")?
+    let here = std.sys.Env.var("PWD") ?? "/"
+    app.here = if here == "/" { app.home.clone() } else { here }
+    app.session.home = FLESH_FD
+    app.cur = FLESH_FD
+    app.terms.push(Term { fd: FLESH_FD, phase: .Prompt, marks: core.Splitter.new("") })
+    app.prompt_ready = true
+    app.flesh.stamp = app.startup_stamp()
+    app.look_around()
+    app.prepare()
+}
+
+/// Where fish is. An app opened from the Dock isn't told where Homebrew puts things.
+fn find_fish() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let user = std.sys.Env.var("SHELL") ?? ""
+    if user.ends_with("/fish") { return .Some(user) }
+    find_program("fish", [("PATH", "${std.sys.Env.var("PATH") ?? ""}:/opt/homebrew/bin:/usr/local/bin:/usr/bin")])
+}
+
+/// Keeps a few shells waiting.
+fn App.flesh_fill(mut app: App) needs { Native, std.sys.Fs } {
+    let n: u64 = 0
+    for t in app.terms { if t.pooled && !t.ended { n += 1 } }
+    while n < POOL && app.session.failures < 3 {
+        if app.flesh_spawn() is .None { app.session.failures += 1; return }
+        n += 1
+    }
+}
+
+priv fn App.flesh_spawn(mut app: App) -> Option<u64> needs { Native, std.sys.Fs } {
+    app.flesh.made += 1
+    let n = "f${app.flesh.made}"
+    let key = random_key()
+    // Made now, because the user's umask may be too strict.
+    for f in ["was", "now", "run", "line"] { std.sys.write_text("${app.dir}/$f.$n", "") ?? () }
+    let go = Native.pipe(cstr("${app.dir}/go.$n"))
+    let _ = Native.write(go, std.bytes.of_str("$key\n"))
+    let env: Vec<str> = []
+    for e in app.session.env { env.push(e.clone()) }
+    env.push("MARROW_RUN=$n")
+    let args = cstrs([app.session.shell.clone(), "-l", "-i", "-c", app.session.code.clone()])
+    let vars = cstrs(env)
+    let pid: i32 = -1
+    let fd = Native.spawn(mut args, mut vars, app.rows.to_u32(), app.cols.to_u32(), cstr(app.here), mut pid)
+    if fd < 0 {
+        app.discard(n, go)
+        return .None
+    }
+    let _ = Native.watch(fd)
+    app.terms.push(Term { fd, pid, name: n.clone(), go, pooled: true, marks: core.Splitter.new(key) })
+    .Some(app.terms.len() - 1)
+}
+
+/// A waiting shell, or a new one if there is none. It is no longer in the pool.
+fn App.flesh_take(mut app: App) -> Option<u64> needs { Native, std.sys.Fs } {
+    let best: Option<u64> = .None
+    for i in 0..app.terms.len() {
+        if !app.terms[i].pooled || app.terms[i].ended { continue }
+        if best is .None || (app.terms[i].ready && (if best is .Some(b) { !app.terms[b].ready } else { false })) { best = .Some(i) }
+    }
+    if best is .None { best = app.flesh_spawn() }
+    if best is .Some(i) { app.terms[i].pooled = false }
+    best
+}
+
+/// Gives a waiting shell its line, and the session as it is now.
+fn App.flesh_hand(mut app: App, i: u64, id: str, input: str, cwd: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let run = ""
+    for (k, v) in app.flesh.changes { run.push(if v is .Some(s) { "set -gx $k ${fish_quoted(s)}\n" } else { "set -e $k\n" }) }
+    run.push("set -gx MARROW_ID $id\n")
+    if !app.flesh.old.is_empty() { run.push("set -g dirprev ${fish_quoted(app.flesh.old)}\n") } // for "cd -"
+    // It usually starts there already, and then the user's hooks for a new folder needn't run again.
+    run.push("test \"$$PWD\" = ${fish_quoted(cwd)}; or builtin cd ${fish_quoted(cwd)}\n")
+    let n = app.terms[i].name.clone()
+    std.sys.write_text("${app.dir}/run.$n", run) ?? ()
+    std.sys.write_text("${app.dir}/line.$n", "$input\n") ?? ()
+    app.terms[i].given = app.flesh.changes.clone()
+    app.terms[i].at = cwd.clone()
+    app.terms[i].handed_at = std.sys.Clock.now()
+    let _ = Native.write(app.terms[i].go, std.bytes.of_str("${app.session.last}\n"))
+}
+
+/// Quoted for fish, where a backslash still means something inside quotes.
+fn fish_quoted(s: str) -> str { "'${s.replace("\\", "\\\\").replace("'", "\\'")}'" }
+
+/// A line has ended by itself, so what it exported and its folder are now the session's.
+priv fn App.flesh_absorb(mut app: App, i: u64) needs { std.sys.Fs } {
+    if app.terms[i].absorbed || !app.terms[i].root.is_empty() { return }
+    app.terms[i].absorbed = true
+    let n = app.terms[i].name.clone()
+    let now = core.read_env(std.sys.Fs.read("${app.dir}/now.$n") ?? [])
+    if now.is_empty() { return }
+    let was = with_changes(core.read_env(std.sys.Fs.read("${app.dir}/was.$n") ?? []), app.terms[i].given)
+    for (k, v) in core.env_changes(was, now) {
+        let at: Option<u64> = .None
+        for j in 0..app.flesh.changes.len() { if app.flesh.changes[j].0 == k { at = .Some(j) } }
+        if at is .Some(j) { app.flesh.changes[j] = (k.clone(), v.clone()) } else { app.flesh.changes.push((k.clone(), v.clone())) }
+    }
+    // Someone who has moved on since shouldn't be moved again.
+    let to = core.value_of(now, "PWD") ?? ""
+    if to.starts_with("/") && to != app.terms[i].at && app.latest(i) {
+        app.flesh.old = app.terms[i].at.clone()
+        app.here = to
+        app.look_around()
+    }
+}
+
+fn with_changes(base: [(str, str)], changes: [(str, Option<str>)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (k, v) in base { if !changes.any({ c => c.0 == k }) { out.push((k.clone(), v.clone())) } }
+    for (k, v) in changes { if v is .Some(s) { out.push((k.clone(), s.clone())) } }
+    out
+}
+
+/// A line has reported how it ended.
+fn App.flesh_ended(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    app.flesh_absorb(i)
+    app.flesh_fresh()
+    if app.terms[i].free {
+        app.settle(i, status)
+    } else {
+        app.finish(i, status)
+        app.terms[i].phase = .Left
+        app.hold_keys(i)
+        Native.remember(app.terms[i].fd)
+        app.back(status, "")
+    }
+    // It leaves now, unless it has jobs.
+    let _ = Native.write(app.terms[i].go, std.bytes.of_str("look\n"))
+    app.session.failures = 0
+    app.prepare()
+    app.flesh_look()
+}
+
+/// The prompt has the keys again.
+fn App.flesh_back(mut app: App) needs { Native } {
+    for i in 0..app.terms.len() { if app.terms[i].fd == FLESH_FD { app.terms[i].phase = .Prompt } }
+    app.prompt_ready = true
+    app.held_until = 0
+    app.touched = !app.flesh.line.text.is_empty()
+    app.release()
+}
+
+/// Shells that read startup files which have changed since are replaced, so the next line sees the change.
+priv fn App.flesh_fresh(mut app: App) needs { Native, std.sys.Fs } {
+    let now = app.startup_stamp()
+    if now == app.flesh.stamp { return }
+    app.flesh.stamp = now
+    for i in 0..app.terms.len() {
+        if !app.terms[i].pooled { continue }
+        app.terms[i].pooled = false
+        Native.kill(app.terms[i].fd, app.terms[i].pid)
+    }
+}
+
+priv fn App.startup_stamp(app: App) -> str needs { std.sys.Fs } {
+    let dir = "${core.value_of(app.flesh.base, "XDG_CONFIG_HOME") ?? "${app.home}/.config"}/fish"
+    let files: Vec<str> = ["$dir/config.fish"]
+    for e in std.sys.Fs.list("$dir/conf.d") ?? [] { files.push("$dir/conf.d/${e.name}") }
+    let out = ""
+    for f in files {
+        // A link's target is what people edit.
+        let real = try { std.sys.Fs.resolve(f)? } catch { std.sys.IoError { .. } => "" }
+        if real.is_empty() { continue }
+        let said = try { "${std.sys.Fs.stat(real)?.modified.ns}" } catch { std.sys.IoError { .. } => "" }
+        out.push("$said;")
+    }
+    out
+}
+
+/// A shell has read the startup files, and written down the variables they left.
+fn App.flesh_ready(mut app: App, i: u64) needs { Native, std.sys.Fs } {
+    app.terms[i].ready = true
+    app.session.failures = 0
+    let first = app.flesh.base.is_empty()
+    app.flesh.base = core.read_env(std.sys.Fs.read("${app.dir}/was.${app.terms[i].name}") ?? [])
+    if first {
+        app.flesh.stamp = app.startup_stamp()
+        app.flesh_look()
+    }
+}
+
+/// Deals with keys, helpers and slow shells. Called each time round the loop.
+fn App.flesh_tend(mut app: App, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if !app.flesh.on { return }
+    app.flesh_drain()
+    app.flesh_helpers()
+    for i in 0..app.terms.len() {
+        if app.terms[i].phase != .Running || app.terms[i].begun || app.terms[i].handed_at == 0 { continue }
+        // Ctrl-C stops a shell that never got as far as the line.
+        if app.waiting is .Some(w) && app.terms[i].fd == app.cur && w.contains(3) {
+            app.waiting = .Some([])
+            Native.kill(app.terms[i].fd, app.terms[i].pid)
+        } else if now > app.terms[i].handed_at + SLOW_START_NS {
+            app.terms[i].begun = true
+            app.terms[i].begun_at = now
+            app.terms[i].wanted_at = now
+            let said = std.mem.replace(mut app.terms[i].out, [])
+            app.output(i, said, now)
+        }
+    }
+    if now > app.flesh.beat_at + BEAT {
+        app.flesh.beat_at = now
+        for t in app.terms { if t.absorbed && t.phase == .Left && !t.ended { let _ = Native.write(t.go, std.bytes.of_str("look\n")) } }
+    }
+}
+
+/// How soon flesh needs the loop again, in milliseconds.
+fn App.flesh_wait(app: App) -> u64 {
+    if !app.flesh.on { return 60_000 }
+    if app.flesh.asked is .Some(_) || app.flesh.looks is .Some(_) || app.flesh.typed.len() > 0 { return 4 }
+    if app.terms.any({ t => (t.absorbed && t.phase == .Left) || (t.phase == .Running && !t.begun) }) { return 250 }
+    60_000
+}
+
+// Entering a line
+
+/// Runs what has been typed, or queues it if something is running.
+fn App.flesh_enter(mut app: App) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let input = app.flesh.line.text.clone()
+    app.flesh.line.clear()
+    app.flesh.composing = ""
+    app.flesh_edited()
+    if input.trim().is_empty() {
+        app.hurry = false
+        return
+    }
+    let word = input.trim()
+    if word == "exit" || word == "logout" {
+        app.hurry = false
+        app.leave_app()
+        return
+    }
+    let private = input.starts_with(" ")
+    app.session.count += 1
+    app.session.failures = 0
+    if app.resume_word(input) {
+        app.hurry = false
+        return
+    }
+    if !app.hurry && app.holder() is .Some(_) {
+        app.enqueue(private, app.here.clone(), input)
+        return
+    }
+    let id = "${std.time.wall_ns() / 1000}"
+    let cwd = app.here.clone()
+    if app.flesh_take() is .Some(i) {
+        app.start(i, id, private, cwd, input)
+        app.flesh_hand(i, id, input, cwd)
+        app.waiting = .Some([])
+        app.hold(std.sys.Clock.now())
+        for t in 0..app.terms.len() { if app.terms[t].fd == FLESH_FD { app.terms[t].phase = .Away } }
+    } else {
+        app.enqueue(private, cwd, input)
+        if app.last_queued() is .Some(c) { app.never_ran(c, 127, "couldn't start a shell") }
+    }
+    app.hurry = false
+}
+
+/// Deals with keys that arrived as bytes. A line in them is run, and the rest waits to see if it wants them.
+priv fn App.flesh_drain(mut app: App) needs { Native, std.sys.Fs, std.sys.Clock } {
+    while app.flesh.typed.len() > 0 && app.at_prompt() {
+        let b = std.mem.replace(mut app.flesh.typed, [])
+        let i: u64 = 0
+        let text = Vec.new<u8>()
+        let entered = false
+        while i < b.len() && !entered {
+            let c = b[i]
+            if c == 27 {
+                let rest = b[i..b.len()]
+                let open = std.bytes.of_str("\u{1b}[200~")
+                if rest.len() >= open.len() && rest[0..open.len()] == open {
+                    let end = std.bytes.find(b, i, b.len(), std.bytes.of_str("\u{1b}[201~"))
+                    text.push_bytes(b[i + open.len()..end])
+                    i = std.num.min(b.len(), end + 6)
+                    continue
+                }
+                // Other keys that send several bytes, such as arrows, meant something to the last program.
+                i += 1
+                if i < b.len() && (b[i] == 91 || b[i] == 79) {
+                    i += 1
+                    while i < b.len() && (b[i] < 64 || b[i] > 126) { i += 1 }
+                    i += 1
+                }
+                continue
+            }
+            if c >= 32 && c != 127 || c == 9 && text.len() > 0 { text.push(c) } else {
+                app.flesh.line.insert(std.text.from_utf8(std.mem.replace(mut text, [])) ?? "")
+                if c == 13 || c == 10 { entered = true }
+                else if c == 127 || c == 8 { app.flesh.line.erase(false, .Char) }
+                else if c == 21 || c == 3 { app.flesh.line.clear() }
+            }
+            i += 1
+        }
+        app.flesh.line.insert(std.text.from_utf8(text) ?? "")
+        app.flesh_edited()
+        if !entered { return }
+        let rest = std.slice.to_vec(b[i..b.len()])
+        app.flesh_enter()
+        if app.at_prompt() { app.flesh.typed = rest } else { app.waiting = .Some(rest) }
+    }
+}
+
+// Editing
+
+/// The line has changed.
+fn App.flesh_edited(mut app: App) {
+    app.touched = !app.flesh.line.text.is_empty()
+    app.flesh.choices = []
+    app.flesh.pick = .None
+    app.flesh.back = .None
+    app.flesh.ghost = app.flesh_ghost()
+    app.dirty = true
+}
+
+/// The rest of the latest line that starts like this one. One that worked in this folder comes first.
+priv fn App.flesh_ghost(app: App) -> str {
+    let s = app.flesh.line.text
+    if s.trim().is_empty() || app.flesh.line.at != s.len() || s.contains("\n") { return "" }
+    for here in [true, false] {
+        let i = app.cmds.len()
+        while i > 0 {
+            i -= 1
+            let r = app.cmds[i].rec
+            if r.source != .You || r.input.len() <= s.len() || !r.input.starts_with(s) || r.failed() || (here && r.cwd != app.here) || r.input.contains("\n") { continue }
+            return r.input[s.len()..r.input.len()].clone()
+        }
+    }
+    ""
+}
+
+/// Shows an earlier line that starts with what was typed, or a later one.
+priv fn App.flesh_recall(mut app: App, older: bool) {
+    let i: u64 = app.flesh.back ?? app.cmds.len()
+    if app.flesh.back is .None {
+        if !older { return }
+        app.flesh.draft = app.flesh.line.text.clone()
+    }
+    let draft = app.flesh.draft.clone()
+    let shown = app.flesh.line.text.clone()
+    let to: Option<u64> = .None
+    while to is .None && (if older { i > 0 } else { i + 1 < app.cmds.len() }) {
+        i = if older { i - 1 } else { i + 1 }
+        let r = app.cmds[i].rec
+        if r.source == .You && r.again.is_empty() && r.input != shown && r.input.starts_with(draft) { to = .Some(i) }
+    }
+    if to is .None && older { return }
+    app.flesh.line.set(if to is .Some(t) { app.cmds[t].rec.input } else { draft })
+    app.flesh_edited()
+    app.flesh.back = to
+    app.flesh.ghost = ""
+}
+
+/// A key press or text while flesh has the keyboard.
+fn App.flesh_event(mut app: App, ev: ui.engine.HostEvent, text: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    app.flesh_drain()
+    app.dirty = true
+    if ev.kind == ui.engine.EV_PREEDIT {
+        app.flesh.composing = text.clone()
+        return
+    }
+    if app.up > 0.0 { app.up = 0.0 }
+    if ev.kind != ui.engine.EV_KEY {
+        app.flesh.composing = ""
+        app.flesh_insert(if ev.kind == ui.engine.EV_TEXT { char_text(ev.b) } else { text.clone() })
+        return
+    }
+    let m = ui.terminal.mods_from_host(ev.mods)
+    let mac = on_mac()
+    let key = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
+    let E = ui.engine.HOST_KEY_ENTER
+    if app.flesh.choices.len() > 0 {
+        let n = app.flesh.choices.len()
+        if ev.a == ui.engine.HOST_KEY_ESCAPE {
+            app.flesh.choices = []
+            app.flesh.pick = .None
+            return
+        }
+        let plain = !m.ctrl && !m.alt && !m.super_key
+        let next = (ev.a == 9 && !m.shift) || (ev.a == ui.engine.HOST_KEY_DOWN && plain) || (m.ctrl && key == 110)
+        let last = (ev.a == 9 && m.shift) || (ev.a == ui.engine.HOST_KEY_UP && plain) || (m.ctrl && key == 112)
+        if next || last {
+            app.flesh.pick = .Some(if app.flesh.pick is .Some(p) { (p + if next { 1 } else { n - 1 }) % n } else if next { 0 } else { n - 1 })
+            return
+        }
+        if ev.a == E && !m.shift && app.flesh.pick is .Some(p) {
+            app.flesh_choose(app.flesh.choices[p].text.clone(), true)
+            return
+        }
+    }
+    if ev.a == E {
+        if m.shift || m.alt { app.flesh_insert("\n") } else { app.flesh_enter() }
+        return
+    }
+    if ev.a == 9 {
+        app.flesh_complete()
+        return
+    }
+    if ev.a == ui.engine.HOST_KEY_ESCAPE { return }
+    if ev.a == ui.engine.HOST_KEY_SPACE && !m.ctrl && !m.super_key {
+        app.flesh_insert(" ")
+        return
+    }
+    let unit: core.Unit = if m.super_key && mac { .Row } else if m.alt || (m.ctrl && !mac) { .Word } else { .Char }
+    let at_end = app.flesh.line.at == app.flesh.line.text.len()
+    // The keys that go to the end also accept what is suggested there.
+    let accepts = (ev.a == ui.engine.HOST_KEY_RIGHT || ev.a == ui.engine.HOST_KEY_END || (m.ctrl && (key == 101 || key == 102))) && at_end && !m.shift && !app.flesh.ghost.is_empty()
+    if accepts {
+        let g = app.flesh.ghost.clone()
+        let all = core.Line.new()
+        all.insert(g)
+        all.move_to(0, false)
+        app.flesh_insert(if unit == .Word { g[0..all.toward(true, .Word)].clone() } else { g })
+        return
+    }
+    if ev.a == ui.engine.HOST_KEY_LEFT || ev.a == ui.engine.HOST_KEY_RIGHT { app.flesh_move(ev.a == ui.engine.HOST_KEY_RIGHT, unit, m.shift) }
+    else if ev.a == ui.engine.HOST_KEY_HOME || ev.a == ui.engine.HOST_KEY_END { app.flesh_move(ev.a == ui.engine.HOST_KEY_END, .Row, m.shift) }
+    else if ev.a == ui.engine.HOST_KEY_UP { if !app.flesh.line.row_step(false) { app.flesh_recall(true) } }
+    else if ev.a == ui.engine.HOST_KEY_DOWN { if !app.flesh.line.row_step(true) { app.flesh_recall(false) } }
+    else if ev.a == ui.engine.HOST_KEY_BACKSPACE || ev.a == ui.engine.HOST_KEY_DELETE {
+        app.flesh.line.erase(ev.a == ui.engine.HOST_KEY_DELETE, unit)
+        app.flesh_edited()
+    }
+    else if m.super_key && mac {
+        if key == 97 { app.flesh_all() }
+        else if key == 120 { app.flesh_cut() }
+        else if key == 122 { app.flesh_undo(m.shift) }
+        else if key == 118 { app.want_paste = true }
+    }
+    else if m.ctrl && m.shift && !mac {
+        if key == 97 { app.flesh_all() } else if key == 120 { app.flesh_cut() } else if key == 122 { app.flesh_undo(false) } else if key == 121 { app.flesh_undo(true) } else if key == 118 { app.want_paste = true }
+    }
+    else if m.ctrl { app.flesh_ctrl(key) }
+    else if m.alt && (key == 98 || key == 102) { app.flesh_move(key == 102, .Word, false) }
+    else if m.alt && key == 100 {
+        app.flesh.line.erase(true, .Word)
+        app.flesh_edited()
+    }
+}
+
+/// The usual keys of a shell's prompt.
+priv fn App.flesh_ctrl(mut app: App, key: i32) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if key == 97 || key == 101 { app.flesh_move(key == 101, .Row, false) } // A, E
+    else if key == 98 || key == 102 { app.flesh_move(key == 102, .Char, false) } // B, F
+    else if key == 112 || key == 110 { app.flesh_recall(key == 112) } // P, N
+    else if key == 114 { app.search(.Some("")) } // R
+    else if key == 95 || key == 45 { app.flesh_undo(false) } // _
+    else if key == 100 && app.flesh.line.text.is_empty() { app.leave_app() } // D
+    else {
+        if key == 99 { app.flesh.line.clear() } // C
+        else if key == 117 { app.flesh.line.erase(false, .Row) } // U
+        else if key == 107 { app.flesh.line.erase(true, .Row) } // K
+        else if key == 119 { app.flesh.line.erase(false, .Word) } // W
+        else if key == 104 { app.flesh.line.erase(false, .Char) } // H
+        else if key == 100 { app.flesh.line.erase(true, .Char) } // D
+        else { return }
+        app.flesh_edited()
+    }
+}
+
+fn App.flesh_insert(mut app: App, text: str) {
+    if text.is_empty() { return }
+    app.flesh.line.insert(text)
+    // Someone who types at the prompt has finished with the card.
+    app.deselect()
+    app.flesh_edited()
+}
+
+priv fn App.flesh_move(mut app: App, right: bool, unit: core.Unit, extend: bool) {
+    app.flesh.line.step(right, unit, extend)
+    app.flesh.choices = []
+    app.flesh.pick = .None
+    app.flesh.ghost = app.flesh_ghost()
+}
+
+priv fn App.flesh_all(mut app: App) {
+    app.flesh.line.move_to(0, false)
+    app.flesh.line.step(true, .All, true)
+}
+
+priv fn App.flesh_cut(mut app: App) {
+    let s = app.flesh.line.selected()
+    if s.is_empty() { return }
+    app.copy = .Some(s)
+    app.flesh.line.erase(false, .Char)
+    app.flesh_edited()
+}
+
+priv fn App.flesh_undo(mut app: App, again: bool) {
+    app.flesh.line.undo(again)
+    app.flesh_edited()
+}
+
+/// Puts the cursor where the pointer is. True if it was on the line.
+fn App.flesh_point(mut app: App, x: f32, y: f32, extend: bool) -> bool {
+    if !app.fleshed() || app.query is .Some(_) || app.layout.away || app.flesh.composing.len() > 0 { return false }
+    let m = app.look.metrics
+    let top = app.layout.prompt_y + app.layout.notice_h + 6.0 + m.pad_y
+    if !extend && (y < app.layout.prompt_y + app.layout.notice_h || y >= app.win_h - app.layout.hint_h - PROMPT_FOOT) { return false }
+    let row = std.f32.max(0.0, (y - top) / m.cell_h).to_u64()
+    let above = app.flesh_above()
+    let rows = core.rows_of(app.flesh.line.text, app.flesh.col, app.cols)
+    if !extend && row >= above + rows.len() && app.flesh.choices.len() > 0 {
+        let n = app.flesh_top() + row - above - rows.len()
+        if n < app.flesh.choices.len() { app.flesh_choose(app.flesh.choices[n].text.clone(), true) }
+        return true
+    }
+    let r = rows[std.num.min(rows.len() - 1, row.saturating_sub(above))]
+    app.flesh.line.move_to(core.at_column(app.flesh.line.text, r, (std.f32.max(0.0, x - m.pad_x) / m.cell_w + 0.5).to_u64()), extend)
+    app.flesh.ghost = app.flesh_ghost()
+    app.dirty = true
+    true
+}
+
+// Completion, which fish does. It knows the user's functions, and what most programs accept.
+
+/// Offers ways to finish the word before the cursor.
+priv fn App.flesh_complete(mut app: App) needs { Native } {
+    if app.flesh.asked is .Some(_) { return }
+    let l = app.flesh.line
+    let upto = l.text[0..l.at].clone()
+    // Anyone on this computer can see a program's arguments, but only the user can see its variables.
+    let env = app.flesh_vars()
+    env.push(("MARROW_TYPED", upto.clone()))
+    if app.flesh_help("offers", [app.session.shell.clone(), "-c", "set -l t $$MARROW_TYPED; set -e MARROW_TYPED; complete -C $$t"], env) is .Some(h) {
+        app.flesh.asked = .Some(Helper { about: upto, ..h })
+    }
+}
+
+/// Shows what can finish the word, or finishes it if there is only one way.
+priv fn App.flesh_offer(mut app: App, move all: Vec<Choice>, word: str) {
+    let fits: Vec<Choice> = []
+    let seen = Set.new<str>()
+    for c in all { if c.text.starts_with(word) && seen.insert(c.text.clone()) { fits.push(Choice { text: c.text.clone(), note: c.note.clone() }) } }
+    app.dirty = true
+    if fits.is_empty() { return }
+    if fits.len() == 1 {
+        app.flesh_choose(fits[0].text.clone(), true)
+        return
+    }
+    let texts: Vec<str> = []
+    for c in fits { texts.push(c.text.clone()) }
+    let same = core.common(texts)
+    if same.len() > word.len() { app.flesh_choose(same, false) }
+    app.flesh.choices = fits
+    app.flesh.pick = .None
+}
+
+priv fn App.flesh_choose(mut app: App, text: str, whole: bool) {
+    let at = app.flesh.line.at
+    // A variable's name isn't escaped, or it would mean something else.
+    let typed = if text.starts_with("$$") { text.clone() } else { core.escaped(text) }
+    if whole && !text.ends_with("/") && !text.ends_with("=") { typed.push(" ") }
+    app.flesh.line.replace(std.num.min(app.flesh.from, at), at, typed)
+    app.deselect()
+    app.flesh_edited()
+}
+
+// Other programs
+
+/// The variables that a line would start with.
+priv fn App.flesh_vars(app: App) -> Vec<(str, str)> { with_changes(app.flesh.base, app.flesh.changes) }
+
+priv fn find_program(name: str, env: [(str, str)]) -> Option<str> needs { std.sys.Fs } {
+    for d in (core.value_of(env, "PATH") ?? "").split(":") {
+        if d.starts_with("/") && (try { std.sys.Fs.exists("$d/$name")? } catch { std.sys.IoError { .. } => false }) { return .Some("$d/$name") }
+    }
+    .None
+}
+
+/// Runs a program in the prompt's folder without waiting for it.
+priv fn App.flesh_help(mut app: App, file: str, args: [str], env: [(str, str)]) -> Option<Helper> needs { Native } {
+    let vars: Vec<str> = []
+    // Starship would write for that shell's prompt, and not for a terminal.
+    for (k, v) in env { if k != "STARSHIP_SHELL" && k != "PWD" { vars.push("$k=$v") } }
+    vars.push("PWD=${app.here}")
+    let a = cstrs(args)
+    let e = cstrs(vars)
+    let path = "${app.dir}/$file"
+    let pid = Native.helper(mut a, mut e, cstr(app.here), cstr(path))
+    if pid > 0 { .Some(Helper { pid, path, about: "" }) } else { .None }
+}
+
+/// Asks Starship for its prompt, if it is installed and something it shows may have changed.
+fn App.flesh_look(mut app: App) needs { Native, std.sys.Fs } {
+    if app.flesh.base.is_empty() || app.flesh.looks is .Some(_) { return }
+    let env = app.flesh_vars()
+    let about = "${app.here}|${app.session.last}|${app.session.count}|${app.cols}"
+    if about == app.flesh.look_for { return }
+    let .Some(p) = find_program("starship", env) else { return }
+    if app.flesh_help("look", [p, "prompt", "--status", "${app.session.last}", "--terminal-width", "${app.cols}", "--logical-path", app.here.clone()], env) is .Some(h) {
+        app.flesh.look_for = about.clone()
+        app.flesh.looks = .Some(Helper { about, ..h })
+    }
+}
+
+/// Picks up what helpers have said.
+priv fn App.flesh_helpers(mut app: App) needs { Native, std.sys.Fs } {
+    if app.flesh.looks is .Some(h) && Native.ended(h.pid) >= 0 {
+        let said = std.sys.Fs.read_text(h.path) ?? ""
+        app.flesh.looks = .None
+        while said.starts_with("\n") { said = said[1..said.len()].clone() }
+        if !said.is_empty() { app.flesh_show_look(said) }
+        app.flesh_look() // something may have changed since
+    }
+    if app.flesh.asked is .Some(h) && Native.ended(h.pid) >= 0 {
+        let said = std.sys.Fs.read_text(h.path) ?? ""
+        let about = h.about.clone()
+        app.flesh.asked = .None
+        let l = app.flesh.line
+        // Someone who has typed more since has moved on.
+        if l.text[0..l.at] != about { return }
+        let (from, word) = core.word_before(l.text, l.at)
+        app.flesh.from = from
+        let all: Vec<Choice> = []
+        for row in said.lines() {
+            let f = row.split("\t")
+            if !f[0].is_empty() { all.push(Choice { text: f[0].clone(), note: if f.len() > 1 { f[1].clone() } else { "" } }) }
+        }
+        app.flesh_offer(move all, word)
+    }
+}
+
+priv fn App.flesh_show_look(mut app: App, said: str) {
+    let ignored: Vec<ui.terminal.PaneAction> = []
+    let p = app.new_pane(std.num.min(6, std.num.max(1, said.lines().len())), app.cols)
+    p.feed(std.bytes.of_str(said.replace("\n", "\r\n")), 0, mut ignored)
+    app.flesh.col = p.term.cursor().col
+    hide_cursor(mut p)
+    p.tick(1, mut ignored)
+    p.flush_snapshot()
+    app.flesh.look = [move p]
+    app.dirty = true
+}
+
+// Drawing
+
+/// Rows of the prompt above the one that typing starts on.
+priv fn App.flesh_above(app: App) -> u64 { if app.flesh.look.get_view(0) is .Some(p) { p.term.rows() - 1 } else { 0 } }
+
+/// The first of the choices in view.
+priv fn App.flesh_top(app: App) -> u64 { if app.flesh.pick is .Some(p) { p.saturating_sub(MAX_CHOICES - 1) } else { 0 } }
+
+priv fn App.flesh_shown(app: App) -> (str, u64) {
+    let l = app.flesh.line
+    if app.flesh.composing.is_empty() { return (l.text.clone(), l.at) }
+    ("${l.text[0..l.start()]}${app.flesh.composing}${l.text[l.end()..l.text.len()]}", l.start() + app.flesh.composing.len())
+}
+
+/// Rows the prompt needs.
+fn App.flesh_rows(app: App) -> u64 {
+    let (text, _) = app.flesh_shown()
+    std.num.min(app.rows, app.flesh_above() + core.rows_of(text, app.flesh.col, app.cols).len() + std.num.min(MAX_CHOICES, app.flesh.choices.len()))
+}
+
+/// Where a position on a row is drawn.
+priv fn column_x(m: ui.terminal.CellMetrics, text: str, r: core.Row, to: u64) -> f32 { m.pad_x + (r.col + core.width(text[r.from..to])).to_f32() * m.cell_w }
+
+fn draw_flesh(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
+    let m = app.look.metrics
+    let f = app.flesh
+    let (typed, at) = app.flesh_shown()
+    let text = typed.replace("\t", " ")
+    let rows = core.rows_of(text, f.col, app.cols)
+    let above = app.flesh_above()
+    let y0 = m.pad_y
+    v.stack("flesh", ui.Box { h: .Fill }) { mut v =>
+        if f.look.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
+        // In a layer of its own, or the panel above would cover it.
+        v.stack("typed", ui.Box { h: .Fill }) { mut v =>
+            if f.look.is_empty() { put(mut v, "❯", m.pad_x, y0, m.cell_w * 2.0, m.cell_h, if app.session.last == 0 { k.blue } else { k.red }, FONT_PT, ui.FACE_MONO) }
+            for i in 0..rows.len() {
+                let r = rows[i]
+                let y = y0 + (above + i).to_f32() * m.cell_h
+                if f.composing.is_empty() && f.line.start() < f.line.end() {
+                    let from = std.num.max(r.from, f.line.start())
+                    let to = std.num.min(r.to, f.line.end())
+                    if from < to { fill(mut v, column_x(m, text, r, from), y, column_x(m, text, r, to) - column_x(m, text, r, from), m.cell_h, k.line, 2.0) }
+                }
+                if r.from < r.to { put(mut v, text[r.from..r.to].clone(), column_x(m, text, r, r.from), y, app.win_w, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO) }
+            }
+            let row = core.row_at(rows, at)
+            let x = column_x(m, text, rows[row], at)
+            let y = y0 + (above + row).to_f32() * m.cell_h
+            if !f.composing.is_empty() { fill(mut v, column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), y + m.cell_h - 2.0, x - column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), 1.0, k.ink, 0.0) }
+            if !f.ghost.is_empty() && f.composing.is_empty() {
+                let room = app.cols - std.num.min(app.cols, rows[row].col + core.width(text[rows[row].from..at]))
+                if room > 1 { put(mut v, fit(f.ghost, room), x, y, app.win_w, m.cell_h, k.dim, FONT_PT, ui.FACE_MONO) }
+            }
+            if app.cur == app.session.home { fill(mut v, x - 0.5, y + 1.0, 2.0, m.cell_h - 2.0, k.ink, 0.0) }
+            let top = app.flesh_top()
+            for n in 0..std.num.min(MAX_CHOICES, f.choices.len()) {
+                let c = f.choices[top + n]
+                let y = y0 + (above + rows.len() + n).to_f32() * m.cell_h
+                if f.pick == .Some(top + n) { fill(mut v, m.pad_x - 4.0, y, app.win_w - m.pad_x * 2.0 + 8.0, m.cell_h, k.line, 3.0) }
+                let half = std.num.max(10, app.cols / 2)
+                put(mut v, fit(c.text, half - 2), m.pad_x, y, app.win_w, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO)
+                let more = if n + 1 == MAX_CHOICES && top + n + 1 < f.choices.len() { "and ${f.choices.len() - top - n - 1} more" } else { c.note.clone() }
+                put(mut v, fit(more, app.cols - half), m.pad_x + half.to_f32() * m.cell_w, y, app.win_w, m.cell_h, k.dim, FONT_PT, ui.FACE_MONO)
+            }
+        }
+    }
+}

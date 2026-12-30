@@ -60,13 +60,13 @@ priv fn scale_of(sh: ui.Window) -> f32 needs { ui.WindowHost } {
 }
 
 /// The folder holding `shell`: beside the program, or in Resources inside a Mac app.
-priv fn resource_dir(bin: str) -> str {
+fn resource_dir(bin: str) -> str {
     let dir = std.path.parent(bin) ?? "."
     if dir.ends_with("/Contents/MacOS") { "${std.path.parent(dir) ?? "."}/Resources" } else { "${dir}" }
 }
 
 /// What another terminal may have left behind, which isn't true of this one.
-const UNSET: [str; 5] = ["TERMINFO", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "MARROW_ID"]
+const UNSET: [str; 6] = ["MARROW_PROMPT", "TERMINFO", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "MARROW_ID"]
 
 fn user_shell() -> str needs { std.sys.Env } {
     let user = std.sys.Env.var("SHELL") ?? ""
@@ -143,14 +143,25 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     app.apply_size()
     app.restore()
     let watched: i32 = -1
-    let first = start_shell(mut app)?
-    defer { let _ = pty.Pty.close(move first) }
-    let fd = first.wait_handle().as_raw_fd() ?? -1
-    Native.nonblock(fd)
-    let _ = Native.watch(fd)
-    app.terms.push(Term { fd, phase: .Prompt, marks: core.Splitter.new(key), pane: [app.new_pane(app.rows, app.cols)] })
-    app.cur = fd
-    app.session.home = fd
+    let first: Vec<pty.Pty> = []
+    defer { for p in move first { let _ = pty.Pty.close(move p) } }
+    // The variable is for trying one prompt while every other window keeps the usual one.
+    let own = if std.sys.Env.var("MARROW_PROMPT") is .Some(p) { p == "flesh" } else { settings.flesh }
+    let fish: Option<str> = if own { find_fish() } else { .None }
+    if own && fish is .None { std.sys.Stdio.eprintln("marrow: flesh needs fish, which isn't installed, so this window uses your shell's prompt") }
+    if fish is .Some(f) {
+        app.flesh.on = true
+        app.flesh_start(f)?
+    } else {
+        let p = start_shell(mut app)?
+        let fd = p.wait_handle().as_raw_fd() ?? -1
+        first.push(move p)
+        Native.nonblock(fd)
+        let _ = Native.watch(fd)
+        app.terms.push(Term { fd, phase: .Prompt, marks: core.Splitter.new(key), pane: [app.new_pane(app.rows, app.cols)] })
+        app.cur = fd
+        app.session.home = fd
+    }
     let scene = ui.Scene.open<u8>(2048, w, h)
     defer scene.close()
     scene.prefer(.Instant)
@@ -208,6 +219,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
         let wait: u64 = if app.more { 0 } else if app.dirty { frame_wait(due, std.sys.Clock.now()) } else if app.resize_at > 0 || app.release_at > 0 { 20 } else if app.unsettled() { 5 } else { 60_000 }
         // Programs don't say when they want the keyboard, and a watch is due at a set time.
         if app.busy() { wait = std.num.min(wait, if app.waiting is .Some(_) { 10 } else { 50 }) }
+        wait = std.num.min(wait, app.flesh_wait())
         if app.watches.len() > 0 || app.deleted is .Some(_) { wait = std.num.min(wait, 250) }
         if scripted { wait = std.num.min(wait, 5) }
         let n = {
@@ -261,6 +273,14 @@ priv fn App.clipboard(mut app: App, sh: ui.Window, now: u64) needs { ui.WindowHo
 
 /// Gives input to the program or prompt that has the keys.
 fn App.to_live(mut app: App, p: ui.terminal.PaneInput, now: u64) needs { Native } {
+    if app.fleshed() {
+        match p {
+            .Paste(t) => app.flesh_insert(t)
+            .Copy => { if !app.flesh.line.selected().is_empty() { app.copy = .Some(app.flesh.line.selected()) } }
+            _ => {}
+        }
+        return
+    }
     let .Some(i) = app.live() else { return }
     let actions: Vec<ui.terminal.PaneAction> = []
     let typed = p is .Key(_) || p is .Commit { .. }
@@ -345,6 +365,10 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
     }
     if k == ui.engine.EV_SCROLL {
         app.wheel(mut input, ev, now)
+        return
+    }
+    if app.fleshed() {
+        if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_PREEDIT { app.flesh_event(ev, text) }
         return
     }
     let .Some(i) = app.live() else { return }
@@ -484,7 +508,7 @@ fn App.show_whole(mut app: App, c: u64) needs { std.sys.Fs, std.sys.Clock } {
     app.reveal(c)
 }
 
-priv fn char_text(code: i32) -> str {
+fn char_text(code: i32) -> str {
     if code < 32 { return "" }
     let s = ""
     if std.text.Char.check(code.to_u32()) is .Some(c) { std.text.push_char(mut s, c) }
@@ -591,6 +615,11 @@ priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now
             }
         }
         if ev.kind == ui.engine.EV_UP { input.drag = .None }
+        return
+    }
+    if app.fleshed() {
+        if down { input.live_drag = app.flesh_point(input.x, input.y, false) } else if input.live_drag && ev.kind == ui.engine.EV_MOVE { let _ = app.flesh_point(input.x, input.y, true) }
+        if ev.kind == ui.engine.EV_UP { input.live_drag = false }
         return
     }
     if app.live_top(input.y) is .Some(t) {

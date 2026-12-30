@@ -199,7 +199,6 @@ fn App.begin(mut app: App, c: u64, aside: bool) needs { Native, std.sys.Fs, std.
         app.never_ran(c, 127, "couldn't start a shell")
         return
     }
-    std.sys.write_text("${app.dir}/line.$name", app.cmds[c].rec.input) ?? ()
     if !app.cmds[c].private {
         app.cmds[c].file = Native.append(cstr(app.store.out(id)))
         app.store.save(app.cmds[c].rec)
@@ -212,11 +211,15 @@ fn App.begin(mut app: App, c: u64, aside: bool) needs { Native, std.sys.Fs, std.
     app.terms[i].shown = true
     app.terms[i].cmd = id.clone()
     app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
-    let _ = Native.write(app.terms[i].go, std.bytes.of_str("${app.session.last} $id \n"))
+    app.hand(i, id, app.cmds[c].rec.input.clone(), "")
+    if app.flesh.on {
+        app.cmds[c].rec.cwd = app.here.clone()
+        app.prepare()
+    }
     app.regroup()
 }
 
-priv fn App.never_ran(mut app: App, c: u64, status: i64, why: str) needs { Native, std.sys.Clock } {
+fn App.never_ran(mut app: App, c: u64, status: i64, why: str) needs { Native, std.sys.Clock } {
     app.cmds[c].queued = false
     app.cmds[c].trouble = why.clone()
     app.cmds[c].rec.state = .Finished
@@ -391,7 +394,8 @@ fn App.abandon(mut app: App, root: str) {
 
 /// Starts what was asked for, and moves along whatever is running.
 fn App.tend(mut app: App, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
-    if app.session.log.len() == 0 { return } // no state to run with yet
+    app.flesh_tend(now)
+    if app.session.log.len() == 0 && !app.flesh.on { return } // no state to run with yet
     let root = std.mem.replace(mut app.wanted, "")
     if !root.is_empty() { app.launch(root, false) }
     for i in 0..app.watches.len() {
@@ -616,9 +620,8 @@ priv fn App.launch(mut app: App, root: str, watch: bool) needs { Native, std.sys
     let id = "${std.time.wall_ns() / 1000}"
     let quiet = app.cmds[old].private || !app.saving
     let rec = core.Record { id: id.clone(), input: from.input.clone(), cwd: from.cwd.clone(), source: .You, again: root.clone(), started_ms: now_ms(), rows: app.rows, cols: app.cols }
-    let place = "${app.dir}/late.$name"
-    std.sys.write_text(place, "builtin cd -q -- ${quoted(rec.cwd)}\n") ?? ()
-    std.sys.write_text("${app.dir}/line.$name", rec.input) ?? ()
+    let input = rec.input.clone()
+    let cwd = rec.cwd.clone()
     let cmd = Cmd { rec, private: quiet, open: app.cmds[old].open, plain: app.cmds[old].plain }
     if !quiet && !watch {
         cmd.file = Native.append(cstr(app.store.out(id)))
@@ -632,7 +635,8 @@ priv fn App.launch(mut app: App, root: str, watch: bool) needs { Native, std.sys
     app.terms[i].cmd = id.clone()
     app.terms[i].watch = watch
     app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
-    let _ = Native.write(app.terms[i].go, std.bytes.of_str("${app.session.last} $id $place\n"))
+    app.hand(i, id, input, cwd)
+    if app.flesh.on { app.prepare() }
     app.regroup()
     app.dirty = true
 }

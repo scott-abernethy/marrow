@@ -99,15 +99,20 @@ Marrow reads `~/.config/marrow/config.toml` if it exists, or `$XDG_CONFIG_HOME/m
 ```toml
 theme = "light"      # "dark" is the default
 save_output = false  # true is the default
+prompt = "flesh"     # "shell" is the default
 ```
 
 Changes apply to the next window you open.
 
 The themes are [Catppuccin](https://catppuccin.com)'s four flavours. `light` is `catppuccin-latte` and `dark` is `catppuccin-mocha`. You can also use those names, `catppuccin-macchiato` or `catppuccin-frappe`. A theme sets Marrow's own colours and the 16 colours programs ask for by name. It can't change exact colours that a program picks itself. In the light theme, Marrow darkens the colours of its own text so that it is easier to read.
 
-`save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S (Ctrl-Shift-S on Linux) still turns it on for one window. It also stops `marrow hook` saving an agent's commands. Anything already saved stays until it expires or you delete it.
+`save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S (Ctrl-Shift-S on Linux) still turns it on for one window. It also stops `marrow hook` saving an agent's commands. While saving is paused in one window, commands that an agent runs in it aren't saved either. Anything already saved stays until it expires or you delete it.
 
-If the file has a mistake, Marrow says so in the terminal you started it from, and still opens. Saving is off until you fix it, in case the mistake was in `save_output`. A wrong `theme` value only falls back to dark.
+`prompt = "flesh"` uses [Marrow's own prompt](own-prompt.md) instead of your shell's. It needs fish. To try it in one window and leave the others alone, start Marrow with `MARROW_PROMPT=flesh` instead.
+
+**An older Marrow doesn't know `prompt`**, and turns saving off when it sees it. Update the installed app before adding it.
+
+If the file has a mistake, Marrow says so in the terminal you started it from, and still opens. Saving is off until you fix it, in case the mistake was in `save_output`. A wrong `theme` value only falls back to dark, and a wrong `prompt` to your shell's.
 
 ## What it saves
 
