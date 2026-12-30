@@ -213,7 +213,7 @@ priv fn App.palette_do(mut app: App, i: u64, now: u64) needs { Native, std.sys.F
     if rows[i].find is .Some(q) { app.search(.Some(q.clone())) }
     else if rows[i].act is .Some(a) { if app.find(app.selected) is .Some(c) { app.action(c, a, now) } }
     else {
-        let mods: u32 = if !on_mac() { 10 } else if rows[i].shift { 3 } else { 1 }
+        let mods: u32 = if !on_mac() || rows[i].shift { 3 } else { 1 } // Ctrl-Shift, Cmd-Shift or Cmd
         let _ = app.shortcut(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: rows[i].code, b: 0, t_ns: now }, now)
     }
     app.follow(true)

@@ -336,16 +336,18 @@ def together(r):
 UP, DOWN, ESC = 'key 63232 OWN\n', 'key 63233 OWN\n', 'key 27\n'
 def inline(r):
     # A selected card that is running gets what is typed, whether or not it seems to want it.
-    r.drive('idle\n' + lines('cat') + 'prompt\n' + UP + 'type one\nenter\ntype two\nenter\nwait 100\n' + DOWN + lines('echo after') + 'wait 200\n' + UP * 2 + 'key 100 CTRL\nwait 300\n' + DOWN * 2 + 'idle\n')
-    c = r.cmds(); yield 'typing goes to the selected command', ([x['input'] for x in c], r.out(c[0]).replace('\r', '')[:15]), (['cat', 'echo after'], 'one\none\ntwo\ntwo')
+    # On Linux Marrow can see that cat is waiting, and gives it the keys. So it is selected before it starts.
+    cat, up = lines('sleep 0.6; cat') + 'prompt\n', UP + 'wait 900\n'
+    r.drive('idle\n' + cat + up + 'type one\nenter\ntype two\nenter\nwait 100\n' + DOWN + lines('echo after') + 'wait 200\n' + UP * 2 + 'key 100 CTRL\nwait 300\n' + DOWN * 2 + 'idle\n')
+    c = r.cmds(); yield 'typing goes to the selected command', ([x['input'] for x in c], r.out(c[0]).replace('\r', '')[:15]), (['sleep 0.6; cat', 'echo after'], 'one\none\ntwo\ntwo')
     yield 'and lines still wait for it after leaving', c[0]['ended_ms'] <= c[1]['started_ms'], True
     r.drive('idle\n' + lines('sleep 0.8; read a; echo got $a') + 'prompt\n' + UP + 'type early\nenter\nwait 1000\n' + DOWN + 'idle\n')
     yield 'even one that is not reading yet', 'got early' in last(r), True
-    r.drive('idle\n' + lines('cat') + 'prompt\n' + UP + 'type wrong\n' + ESC + 'type right\nenter\nwait 100\nkey 100 CTRL\nwait 300\nidle\n')
+    r.drive('idle\n' + cat + up + 'type wrong\n' + ESC + 'type right\nenter\nwait 100\nkey 100 CTRL\nwait 300\nidle\n')
     o = r.out(r.cmds()[-1]).replace('\r', ''); yield 'Esc clears what was not sent', (o.count('right\n'), 'wrong\n' in o), (2, False)
-    r.drive('idle\n' + lines('cat') + 'prompt\n' + UP + 'type wrong\n' + ESC + ESC + 'prompt\n' + now('echo back') + UP * 2 + 'key 100 CTRL\nwait 300\nidle\n')
+    r.drive('idle\n' + cat + up + 'type wrong\n' + ESC + ESC + 'prompt\n' + lines('echo back') + UP * 2 + 'key 100 CTRL\nwait 300\nidle\n')
     c = r.cmds()[-2:]; yield 'and again goes back to the prompt', (c[1]['input'], 'back' in r.out(c[0])), ('echo back', False)
-    r.drive('idle\n' + lines('cat') + 'prompt\ntype echo ha\n' + UP + 'type in\nenter\nwait 100\n' + DOWN + 'type lf\nkey 13 OWN\nwait 200\n' + UP * 2 + 'key 100 CTRL\nwait 300\nidle\n')
+    r.drive('idle\n' + cat + 'type echo ha\n' + up + 'type in\nenter\nwait 100\n' + DOWN + 'type lf\nenter\nwait 200\n' + UP * 2 + 'key 100 CTRL\nwait 300\nidle\n')
     c = r.cmds()[-2:]; yield 'a line begun at the prompt is still there after', (c[1]['input'], r.out(c[0]).replace('\r', '')[:5]), ('echo half', 'in\nin')
     n = len(r.cmds()); r.drive('idle\n' + lines('sleep 0.8') + 'prompt\n' + UP + 'type touch\nwait 900\ntype  no\nenter\nwait 1200\n' + lines('echo ok') + 'idle\n')
     yield 'the rest of a line is not run if its command ends first', [x['input'] for x in r.cmds()[n:]], ['sleep 0.8', 'echo ok']
@@ -485,7 +487,7 @@ def flesh_lines(r):
 
 @flesh
 def flesh_state(r):
-    r.drive(typed('set -gx E "a \'b\' \\\\ c"; set X 5; cd /usr', 'echo "$E|$X|$PWD"', 'cd bin', 'cd -', 'pwd', 'set -e E; set -gx N 1\\n2', 'echo "[$E]"; printenv N', 'cd /nope'))
+    r.drive(typed('set -gx E "a \'b\' \\\\ c"; set X 5; cd /usr', 'echo "$E|$X|$PWD"', 'cd bin', 'cd -', 'pwd', 'set -e E; set -gx N 1\\n2', 'echo "[$E]"; printenv N | cat', 'cd /nope'))
     c = r.cmds(); o = outs(r)
     yield 'flesh: the folder and exports carry over, and nothing else', o[1], "a 'b' \\ c||/usr\n"
     yield 'flesh: cd - goes back', o[4], '/usr\n'
@@ -499,6 +501,12 @@ def flesh_state(r):
 def flesh_unfinished(r):
     r.drive(typed('set -gx K 1; cd /tmp; exit 4', 'echo "[$K] $PWD"', 'set -gx K 2; kill -9 $fish_pid', 'echo "[$K]"'))
     o = outs(r); yield 'flesh: a line that does not finish changes nothing', (o[1], o[3]), (f'[] {r.home}\n', '[]\n')
+
+@flesh
+def flesh_slow(r):
+    open(r.fish, 'a').write('sleep 0.5\n')
+    r.drive('idle\ntype echo early\nenter\ntype echo next\nenter\nwait 2500\n')
+    yield 'flesh: lines entered while fish is still starting run', [(x['input'], x['state']) for x in r.cmds()], [('echo early', 'Finished'), ('echo next', 'Finished')]
 
 @flesh
 def flesh_jobs(r):
@@ -744,7 +752,7 @@ def go(t):
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-fleshed = [flesh_lines, flesh_state, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again] if FISH else []
+fleshed = [flesh_lines, flesh_state, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again] if FISH else []
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH: print('skipped: flesh in fish, which needs fish')
 owned = [own_state, own_together, own_terminals, own_long_input, own_typing] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])

@@ -451,6 +451,7 @@ fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool needs {
     else if chosen is .Some(c) && key == 112 { app.action(c, .Pipe, now) } // P
     else if chosen is .Some(c) && key == 116 { app.action(c, .Plain, now) } // T
     else if mac && key == ui.engine.HOST_KEY_BACKSPACE && app.query is .None && app.at_prompt() { app.keys([21u8]) } // clears the line, as in other apps
+    else if !mac && key == ui.engine.HOST_KEY_BACKSPACE && app.query is .None && app.at_prompt() {} // or it would delete a letter
     else { return false }
     app.dirty = true
     true
