@@ -91,6 +91,17 @@ def drawing(r):
     s = r.drive('idle\nwait 100\nframes\ntype x\nwait 60\nframes\n'); a, b = [int(x.split()[1]) for x in s.splitlines()]
     yield 'a letter that appears is drawn', b > a, True
 
+def selecting(r):
+    s = r.drive(typed('echo one', 'echo two') + 'key 63232 CTRL\nkey 63232 CTRL\nkey 63233 CTRL\nkey 99 OWN\ncopied\n' if CTRL == 1 else typed('echo one', 'echo two') + 'key 63232 OWN\nkey 99 OWN\ncopied\n')
+    yield 'arrows select a command', s.strip(), 'copied: two'
+    if CTRL == 1:
+        r.drive("idle\ntype read -k 6 k; print -r -- ${(q+)k}\nenter\nwait 300\nkey 63232 CTRL\nidle\n")
+        yield 'a running program still gets Ctrl-Up', '1;5A' in r.out(r.cmds()[-1]), True
+def hovering(r):
+    s = r.drive(typed('echo one', 'echo two') + 'wait 60\nframes\nmove 100 50\nwait 60\nframes\nmove 120 52\nwait 60\nframes\nmove -1 -1\nwait 60\nframes\n')
+    a, b, c, d = [int(x.split()[1]) for x in s.splitlines()]
+    yield 'pointing at a command draws once, and again on leaving', (b - a, c - b, d - c), (1, 0, 1)
+
 def big(r):
     r.drive(typed("yes abcdefghijklmnopqrstuvwxyz | head -n 900000", 'echo after'))
     c = r.cmds(); yield 'saved output is capped', (c[0]['bytes'], c[0]['cut'], os.path.getsize(f"{r.store}/out/{c[0]['id']}")), (16777216, True, 16777216)
@@ -153,7 +164,7 @@ def go(t):
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, big, restart, agent, ends, resize, settings, places]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, big, restart, agent, ends, resize, settings, places]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

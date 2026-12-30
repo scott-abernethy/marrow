@@ -245,6 +245,7 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
     if k == ui.engine.EV_MOVE || k == ui.engine.EV_DOWN || k == ui.engine.EV_UP {
         input.x = ev.a.to_f32() / 16.0
         input.y = ev.b.to_f32() / 16.0
+        app.hover(input.y)
         app.pointer(mut input, ev, now)
         return
     }
@@ -273,12 +274,15 @@ priv fn translate(ev: ui.engine.HostEvent, m: ui.terminal.CellMetrics, size: vt.
 fn on_mac() -> bool { ui.terminal.HostPlatform.current() is .MacOs }
 
 /// Marrow's own keys. True if it was used. All need Cmd on a Mac and Ctrl-Shift elsewhere, so that
-/// programs keep plain Ctrl, and tiling window managers keep Super.
+/// programs keep plain Ctrl, and tiling window managers keep Super. The exception is Ctrl-Up and
+/// Ctrl-Down, which also select a command while the shell is at its prompt and no program is running.
 priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
     let mods = ui.terminal.mods_from_host(ev.mods)
     let mac = on_mac()
     let held = if mac { mods.super_key && !mods.ctrl } else { mods.ctrl && mods.shift && !mods.super_key }
-    if !held || mods.alt { return false }
+    let arrow = ev.a == ui.engine.HOST_KEY_UP || ev.a == ui.engine.HOST_KEY_DOWN
+    let plain = !mac && arrow && mods.ctrl && !mods.shift && !mods.super_key && app.at_prompt()
+    if !(held || plain) || mods.alt { return false }
     let chosen = app.find(app.selected)
     let key = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
     if mods.shift && key == 115 { // S
@@ -386,6 +390,17 @@ priv fn App.hit(app: App, y: f32) -> Option<Spot> {
     if app.layout.full || y < BAR || y >= BAR + app.layout.list_h { return .None }
     for s in app.layout.spots { if y >= s.y && y < s.y + s.h { return .Some(s) } }
     .None
+}
+
+/// True if the pointer is over this card.
+fn App.hovers(app: App, s: Spot) -> bool { app.hit(app.mouse_y) is .Some(h) && h.ix == s.ix }
+
+/// Follows the pointer, and draws again only when it reaches a different card.
+priv fn App.hover(mut app: App, y: f32) {
+    let was: Option<u64> = if app.hit(app.mouse_y) is .Some(s) { .Some(s.ix) } else { .None }
+    let is_now: Option<u64> = if app.hit(y) is .Some(s) { .Some(s.ix) } else { .None }
+    app.mouse_y = y
+    if was != is_now { app.dirty = true }
 }
 
 /// The same event, measured from the top left of an emulator.

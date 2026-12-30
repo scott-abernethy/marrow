@@ -4,6 +4,7 @@
 ///     enter               press Return
 ///     key 63232 1         press a key code with modifiers (1 is Cmd, or Ctrl on Linux; 2 is Shift)
 ///     click 100 60        press and release at a point
+///     move 100 60         move the pointer to a point; -1 -1 is outside the window
 ///     scroll 120          scroll up by points
 ///     idle                wait for the prompt to come back
 ///     wait 300            wait for milliseconds
@@ -71,6 +72,8 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, sh: ui.Window, now: 
         let at = ui.engine.HostEvent { a: nums[0].to_i32() * 16, b: nums[1].to_i32() * 16, ..ev }
         app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, ..at }, "", now)
         app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_UP, ..at }, "", now)
+    } else if verb == "move" && nums.len() == 2 {
+        app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, a: nums[0].to_i32() * 16, b: nums[1].to_i32() * 16, ..ev }, "", now)
     } else if verb == "scroll" {
         app.up = std.f32.max(0.0, app.up + nums[0].to_f32())
         app.dirty = true

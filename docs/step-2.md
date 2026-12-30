@@ -14,7 +14,7 @@ See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, 
 
 | Mac | Linux | What they do |
 |---|---|---|
-| Cmd-Up, Cmd-Down | Ctrl-Shift-Up, Ctrl-Shift-Down | Select a command |
+| Cmd-Up, Cmd-Down | Ctrl-Up, Ctrl-Down | Select a command |
 | Cmd-Return | Ctrl-Shift-Return | Open or close the selected result |
 | Cmd-F or Cmd-K | Ctrl-Shift-F or Ctrl-Shift-K | Search earlier commands, including ones from before a restart |
 | Cmd-P | Ctrl-Shift-P | Pipe the selected result into a new command |
@@ -24,6 +24,10 @@ See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, 
 | Cmd-Delete | Ctrl-Shift-Backspace | Delete a command and its output |
 | Cmd-Shift-S | Ctrl-Shift-S | Pause or resume saving |
 | Cmd-W | Ctrl-Shift-W | Quit |
+
+On Linux, Ctrl-Up and Ctrl-Down go to the program while one is running. Ctrl-Shift-Up and Ctrl-Shift-Down always select a command.
+
+A command is green if it worked, red if it failed, blue while it runs and amber if it was interrupted by Marrow closing. Point at a command or select it to see how long it took and when it ran.
 
 `out` prints the last result and `out 3` prints the third most recent, so `out | grep error` works.
 
