@@ -65,6 +65,7 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 | [Step 0 results](docs/step-0.md) | Is Blood ready to build on? |
 | [Blood's speed](docs/blood-speed.md) | Why was Blood slower than Ghostty, and how do we avoid it? |
 | [Step 1 results](docs/step-1.md) | Can each command have its own terminal? |
+| [Session prototype](docs/session.md) | Can Marrow own the session and keep your shell? |
 | [Step 2: the first app](docs/step-2.md) | Does treating commands as objects feel better? |
 
 ## Logo

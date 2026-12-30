@@ -62,7 +62,7 @@ C replaces the *interactive* shell. Scripts keep running in bash or zsh as they 
 
 #### Proposal: Marrow owns the session
 
-**Status:** proposed. Only the part that carries state has been tried.
+**Status:** proposed, and [a prototype works](session.md) for zsh on macOS.
 
 Arcan's Cat9 asks people to leave their shell. We don't have to, because a shell does several jobs, and Marrow needs only some of them:
 
@@ -85,7 +85,7 @@ For each command, Marrow starts an ordinary shell in a new terminal. It loads th
 
 **What it can't carry:** open file descriptors, `coproc`, `$$`, and the private memory of zsh modules. `jobs`, `fg` and `wait` need Marrow's help, as they do with B.
 
-**Still to test:** fish, tools that hook into each prompt (such as `mise` and `direnv`), the separate prompt shell, Ctrl-Z, and background jobs. The prompt shell is the riskiest, because prompts, suggestions and completion must feel unchanged.
+**Prototype:** the separate prompt shell, prompt hooks, Ctrl-Z and background jobs all work with zsh. A heavy setup adds about 60 ms per command, which needs to come down. Bash and fish are still to be tried. See [the results](session.md).
 
 **What it opens up:** a shell becomes a replaceable part with a small interface: load, run, save. PowerShell could fit it on Windows. Marrow could also split a pipeline itself, and pass typed data between the commands that support it.
 
