@@ -430,9 +430,12 @@ priv fn App.look_all(mut app: App, now: u64) needs { Native, std.sys.Fs, std.sys
         if w.any({ b => b == 3 || b == 26 || b == 28 }) { app.release() }
     }
     if now < app.looked_at + LOOK_NS && app.waiting is .None { return }
+    // Marrow was busy or asleep, so nobody knows whether a program wanted the keys in that time.
+    let missed = now > app.looked_at + GRACE_NS
     app.looked_at = now
     let i: u64 = 0
     while i < app.terms.len() {
+        if missed && app.terms[i].phase == .Running { app.terms[i].wanted_at = now }
         if app.terms[i].phase == .Running && app.terms[i].begun { app.look(i, now) }
         i += 1
     }
@@ -682,9 +685,19 @@ priv fn App.wind_up(mut app: App, i: u64, status: i64) needs { Native, std.sys.F
     let watch = app.terms[i].watch
     app.terms[i].phase = .Left
     app.terms[i].asking = false
-    if app.cur == app.terms[i].fd {
+    // What it didn't read was typed for the prompt. That isn't so if the user has begun another line there,
+    // typed into its card, or stepped away from it. It may have lost the keys to the prompt a moment ago.
+    let has_keys = app.cur == app.terms[i].fd
+    let ahead = !app.touched && !app.terms[i].discard && root.is_empty() && (if has_keys { !app.inline } else { !app.terms[i].left && app.latest(i) })
+    if has_keys {
         if app.inline && app.terms[i].typed { app.stray_until = std.sys.Clock.now() + STRAY_NS }
         app.go_home()
+    }
+    if ahead {
+        let at = app.release_at
+        app.hold_keys(i)
+        app.release_at = at
+        if app.at_prompt() && app.prompt_ready { app.release() }
     }
     // `$?` is about the last line, even if the prompt came back before it ended.
     if app.latest(i) { app.session.last = status }

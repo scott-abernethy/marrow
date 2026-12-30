@@ -352,6 +352,11 @@ def inline(r):
     n = len(r.cmds()); r.drive('idle\n' + lines('sleep 0.8') + 'prompt\n' + UP + 'type touch\nwait 900\ntype  no\nenter\nwait 1200\n' + lines('echo ok') + 'idle\n')
     yield 'the rest of a line is not run if its command ends first', [x['input'] for x in r.cmds()[n:]], ['sleep 0.8', 'echo ok']
 
+def leaves(r):
+    # It gets the keys only after the prompt has come back, and doesn't read them all.
+    r.drive('idle\ntype sleep 0.4; stty raw -echo; dd bs=1 count=3 of=got 2>/dev/null; sleep 0.3; stty sane\nenter\nwait 1200\ntype abcecho rest\nenter\nwait 1200\nidle\n')
+    yield 'what a slow command leaves unread goes to the prompt', (open(r.home + '/got').read(), r.cmds()[-1]['input'], last(r)), ('abc', 'echo rest', 'rest\n')
+
 def asks_later(r):
     # These print something first, because macOS doesn't say that a silent program is waiting.
     r.drive('idle\n' + lines('sleep 0.4; printf "a? "; read a; sleep 0.4; echo got $a') + 'prompt\nwait 1200\ntype yes\nenter\nprompt\n' + now('echo free') + 'idle\n')
@@ -755,8 +760,8 @@ def go(t):
 fleshed = [flesh_lines, flesh_state, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again] if FISH else []
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH: print('skipped: flesh in fish, which needs fish')
-owned = [own_state, own_together, own_terminals, own_long_input, own_typing] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
-tests = fleshed + owned + [unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, together, inline, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+owned = [own_state, own_together, own_terminals, own_long_input, own_typing, own(leaves, 'own_leaves')] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
+tests = fleshed + owned + [unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

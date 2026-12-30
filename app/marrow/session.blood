@@ -242,8 +242,9 @@ priv fn App.ended_free(mut app: App, i: u64, status: i64, changed: bool) needs {
     } else {
         std.sys.Fs.remove(file) ?? ()
     }
-    let _ = Native.write(app.terms[i].go, std.bytes.of_str("taken\n"))
     app.settle(i, status)
+    // Only now may it leave, because its terminal may have had keys that it didn't read.
+    let _ = Native.write(app.terms[i].go, std.bytes.of_str("taken\n"))
 }
 
 fn App.back(mut app: App, status: i64, file: str) needs { Native } {
