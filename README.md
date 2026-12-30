@@ -70,7 +70,7 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 
 ## Logo
 
-The logo and icon are in [`brand`](brand). Python draws them, so change [`draw.py`](brand/draw.py) and run `brand/export.sh`, not the SVGs.
+The logo and icon are in [`brand`](brand). Python draws them, so change [`draw.py`](brand/draw.py) and run `brand/export.sh`, not the SVGs. `icon-stylized` is an alternative icon that the app does not use.
 
 ## Licence
 

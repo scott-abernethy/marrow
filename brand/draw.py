@@ -68,10 +68,14 @@ def dots(cells):
     return "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:g}" fill="{c}"/>' for x, y, r, c in cells)
 
 
+def fullest(hollow, sizes, gap, seed, tries=12):
+    """Random packing leaves holes, so this keeps the fullest of several tries."""
+    packs = [pack(hollow.depth, (300, 300), sizes, gap, gap, seed + i) for i in range(tries)]
+    return max(packs, key=lambda t: sum(r * r for _, _, r, _ in t))
+
+
 def mark(hollow, sizes, gap, seed, edge=None):
-    # Random packing leaves holes, so keep the fullest of several tries.
-    tries = [pack(hollow.depth, (300, 300), sizes, gap, gap, seed + i) for i in range(12)]
-    cells = max(tries, key=lambda t: sum(r * r for _, _, r, _ in t))
+    cells = fullest(hollow, sizes, gap, seed)
     def slab(grow, color):
         return "".join(f'<path d="{SHELL.path(grow)}" transform="translate(0 {y})" fill="{color}"/>'
                        for y in range(THICK, -1, -11))
@@ -81,18 +85,65 @@ def mark(hollow, sizes, gap, seed, edge=None):
 
 
 FINE = [(23, 1500), (17, 2500), (12, 4000), (8, 6000), (5, 6000)]
+MEDIUM = [(33, 1500), (25, 2500), (17, 4000), (11, 5000)]
 COARSE = [(38, 1500), (29, 1500), (21, 2000)]
+BEADS = [(52, 600), (40, 1500), (29, 2500), (19, 4000), (12, 4000)]
 
 
 def svg(view, body, defs=""):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}">{defs}{body}</svg>\n'
 
 
-def icon(mark, scale=1.0):
-    defs = ('<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2B303B"/>'
-            '<stop offset="1" stop-color="#0F1116"/></linearGradient></defs>')
-    return svg("0 0 1024 1024", '<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#g)"/>'
-               f'<g transform="translate(512 512) scale({scale})">{mark}</g>', defs)
+def tile():
+    """The shape macOS cuts icons to, 824 wide in 1024: its corners ease into the sides, where arcs meet them abruptly."""
+    r, d = 213, ""
+    def at(x, y, k):
+        x, y = x - 412, y - 412
+        for _ in range(k): x, y = -y, x
+        return f"{x + 512:.1f} {y + 512:.1f}"
+    for k in range(4):
+        def p(*xy): return " ".join(at(824 - x * r, y * r, k) for x, y in xy)
+        d += (("L" if k else "M") + p((1.5287, 0)) + "C" + p((1.0885, 0), (.8684, 0), (.6315, .0749))
+              + "C" + p((.3728, .1691), (.1691, .3728), (.0749, .6315)) + "C" + p((0, .8684), (0, 1.0885), (0, 1.5287)))
+    return d + "Z"
+
+
+def mix(a, b, t):
+    """The color a fraction t of the way from a to b."""
+    a, b = (([int(c[i:i + 2], 16) for i in (1, 3, 5)]) for c in (a, b))
+    return "#" + "".join(f"{round(x + (y - x) * t):02X}" for x, y in zip(a, b))
+
+
+def fade(id, stops, kind="linear", at='x1="0" y1="0" x2="0" y2="1"'):
+    body = "".join(f'<stop offset="{o}" stop-color="{c}" stop-opacity="{a}"/>' for o, c, a in stops)
+    return f'<{kind}Gradient id="{id}" {at}>{body}</{kind}Gradient>'
+
+
+def icon(hollow, cells, scale=1.0, back=("#66738F", "#2C3448"), beads=False):
+    """The slice on a tile, lit from above. macOS adds the tile's own shadow and bright edge, so neither is drawn."""
+    ball = 'cx="0.38" cy="0.3" r="0.75"'
+    defs = [fade("back", [(0, back[0], 1), (1, back[1], 1)]),
+            fade("face", [(0, "#FFFCF5", 1), (.55, BONE, 1), (1, "#E6D6BA", 1)], at='x1="0.35" y1="0" x2="0.65" y2="1"'),
+            fade("side", [(0, "#A98C62", 1), (.35, "#D3BC96", 1), (1, "#94774F", 1)], at='x1="0" y1="0" x2="1" y2="0"'),
+            fade("lip", [(0, "#BFA57C", 1), (1, "#FFF9EC", 1)]),
+            fade("cavity", [(0, "#3A0912", 1), (1, "#7E1D2C", 1)])]
+    for i, c in enumerate(dict.fromkeys(CELLS)):
+        lit, dark = (.55, .42) if beads else (.22, .14)
+        defs.append(fade(f"c{i}", [(0, mix(c, "#FFFFFF", lit), 1), (.45, c, 1), (1, mix(c, "#5E0A1C", dark), 1)], "radial", ball))
+    fill = {c: f"url(#c{i})" for i, c in enumerate(dict.fromkeys(CELLS))}
+    # A soft shadow, as a stack of faint outlines: not every SVG renderer can blur.
+    shadow = "".join(f'<path d="{SHELL.path(g)}" transform="translate(0 {THICK + 20})" fill="#0A0408" fill-opacity="0.02"/>'
+                     for g in range(-24, 45, 3))
+    slab = "".join(f'<path d="{SHELL.path()}" transform="translate(0 {y})" fill="url(#side)"/>' for y in range(THICK, -1, -4))
+    body = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:g}" fill="{fill[c]}"/>' for x, y, r, c in cells)
+    if beads:
+        body += "".join(f'<ellipse cx="{x - r * .3:.1f}" cy="{y - r * .42:.1f}" rx="{r * .3:.1f}" ry="{r * .19:.1f}" '
+                        f'transform="rotate(-32 {x - r * .3:.1f} {y - r * .42:.1f})" fill="#FFFFFF" fill-opacity="0.75"/>'
+                        for x, y, r, _ in cells if r > 20)
+    return svg("0 0 1024 1024", f'<path d="{tile()}" fill="url(#back)"/><g transform="translate(503 514) scale({scale})">'
+               f'<g transform="translate(0 {-THICK // 2})">{shadow}{slab}<path d="{SHELL.path()}" fill="url(#face)"/>'
+               f'<path d="{hollow.path(10)}" fill="url(#lip)"/><path d="{hollow.path()}" fill="url(#cavity)"/>{body}</g></g>',
+               f'<defs>{"".join(defs)}</defs>')
 
 
 def wordmark(color, x):
@@ -122,10 +173,15 @@ def logo(mark, color):
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
-    fine, coarse = mark(marrow(166), FINE, 4, 7), mark(marrow(194), COARSE, 7, 90)
+    fine, mid, wide = mark(marrow(166), FINE, 4, 7), marrow(176), marrow(200)
+    # The icons use fewer, larger cells than the logo, and the small ones fewer still.
+    cells, coarse = fullest(mid, MEDIUM, 5, 21, 40), fullest(wide, COARSE, 7, 90)
+    beads, red = fullest(wide, BEADS, 4, 30, 80), ("#E8505B", "#7A1226")
     # Ivory vanishes on white, so the logo for light backgrounds has a dark edge.
     edged = mark(marrow(166), FINE, 4, 7, INK_DARK)
-    art = {"icon": icon(fine), "icon-small": icon(coarse, 1.08), "mark": svg("-360 -360 720 720", fine),
+    art = {"icon": icon(mid, cells, .94), "icon-small": icon(wide, coarse),
+           "icon-stylized": icon(wide, beads, .94, red, True), "icon-stylized-small": icon(wide, coarse, 1, red, True),
+           "mark": svg("-360 -360 720 720", fine),
            "logo-dark": logo(fine, INK_LIGHT), "logo-light": logo(edged, INK_DARK)}
     for name, text in art.items():
         (OUT / f"{name}.svg").write_text(text)
