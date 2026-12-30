@@ -22,6 +22,8 @@ Throughput is the median of nine runs across three launches, and launch time is 
 
 The throughput goal isn't met yet, and we don't know the cause of the gap. It doesn't block us, because both are far faster than normal use needs. Idle CPU deserves an early look, because Marrow will have many guests open at once.
 
+**Update:** we have since [found the cause](blood-speed.md), and Marrow avoids it.
+
 ## Programs
 
 Each was run in `bterm` and its screen checked by eye.

@@ -109,7 +109,7 @@ As of 30 December 2026, [Blood](https://github.com/anomalyco/blood) is at v0.0.2
 
 | Goal | Effect |
 |---|---|
-| Speed | **At risk.** The packages print most output 21–26% slower than Ghostty, and typing latency is unmeasured. If we can't fix that, `libghostty-vt` can replace `pkg/vt`, because guests sit behind a boundary. |
+| Speed | Not for printing. The packages can [match or beat Ghostty](blood-speed.md); the `bterm` app was the slow part. Marrow's typing latency is still unmeasured. |
 | New experience | None from the packages. Building on the `bterm` app would cost us, because its design is tabs and splits of whole terminals, and ours is a list of commands. |
 | Native protocol | None, while the core can't import `pkg/vt`. |
 | Old programs | Helps. Everything we tried works. |

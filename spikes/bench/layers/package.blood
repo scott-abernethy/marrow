@@ -1,0 +1,9 @@
+/// Measures Blood's terminal packages without a window. See docs/blood-speed.md.
+Package {
+    name: "layers"
+    version: "0.1.0"
+    src: "."
+    entry: "layers.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "vt" }, Dep { name: "pty", allow_ffi: true }]
+}

@@ -1,0 +1,64 @@
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index 65f16b5..631a15f 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -14,6 +14,7 @@
+ #import <AppKit/AppKit.h>
+ #endif
+ #import <Metal/Metal.h>
++#import <QuartzCore/CABase.h>
+ #import <QuartzCore/CAMetalLayer.h>
+ #import <QuartzCore/CATransaction.h>
+ #import <CoreVideo/CoreVideo.h>
+@@ -7459,6 +7460,14 @@ uint64_t ui_metal_render_frame(
+                 [drawable present];
+                 if (ov_drawable) [ov_drawable present];
+             } else {
++                const char *lat = getenv("MARROW_LATENCY");
++                if (lat) {
++                    double t_commit = CACurrentMediaTime(); uint32_t lat_gn = (uint32_t)gn;
++                    [drawable addPresentedHandler:^(id<MTLDrawable> d) {
++                        FILE *f = fopen(lat, "a");
++                        if (f) { fprintf(f, "P %.6f %.6f %u\n", t_commit, d.presentedTime, (unsigned)lat_gn); fclose(f); }
++                    }];
++                }
+                 [cb presentDrawable:drawable];
+                 if (ov_drawable) [cb presentDrawable:ov_drawable];
+                 [cb commit];
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index cd0ca25..2c1810e 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -25,6 +25,7 @@
+ #import <Carbon/Carbon.h>
+ #import <QuartzCore/CAMetalLayer.h>
+ #import <QuartzCore/CADisplayLink.h>
++#import <QuartzCore/CABase.h>
+ #import <QuartzCore/CATransaction.h>
+ #include <crt_externs.h>
+ #include <dispatch/dispatch.h>
+@@ -2624,6 +2625,24 @@ static void ensure_app_initialized(NSString *title) {
+     [NSApp setDelegate:g_app_delegate];
+     build_native_menus(g_app_delegate, title);
+     [NSApp finishLaunching];
++    // Marrow latency probe: types into this app's own window. Never touches other apps.
++    const char *lat = getenv("MARROW_LATENCY");
++    if (lat) {
++        static dispatch_source_t tm;
++        tm = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
++        dispatch_source_set_timer(tm, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), 173 * NSEC_PER_MSEC, 0);
++        dispatch_source_set_event_handler(tm, ^{
++            NSWindow *w = NSApp.windows.firstObject;
++            if (!w) return;
++            usleep(arc4random_uniform(17000)); // spread presses over the display's refresh cycle
++            double t = CACurrentMediaTime();
++            for (int up = 0; up < 2; up++)
++                [NSApp postEvent:[NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:t windowNumber:w.windowNumber context:nil characters:@"a" charactersIgnoringModifiers:@"a" isARepeat:NO keyCode:0] atStart:NO];
++            FILE *f = fopen(lat, "a");
++            if (f) { fprintf(f, "K %.6f\n", t); fclose(f); }
++        });
++        dispatch_resume(tm);
++    }
+     // Install after finishLaunching so AppKit does not replace it with its default quit handler.
+     [[NSAppleEventManager sharedAppleEventManager]
+         setEventHandler:g_app_delegate

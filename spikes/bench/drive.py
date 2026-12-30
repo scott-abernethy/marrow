@@ -2,7 +2,8 @@
 
     BTERM_APP="/path/to/Blood Terminal.app" python3 drive.py bterm,bench,1 ghostty,bench,1
 
-Each argument is TERMINAL,MODE,LABEL. MODE is `bench` (about 10 s) or `start`.
+Each argument is TERMINAL,MODE,LABEL. MODE is `bench` (about 10 s), `start`, `reply`
+(300 cursor-position round trips, about 13 s) or `idle` (as bench, but waits 12 s for one-off tidying to finish and then watches CPU for 10 s).
 Build the app from Blood's source with apps/bterm/scripts/package-mac.sh.
 """
 import subprocess as sp,time,json,os,sys,re,tempfile
@@ -24,11 +25,11 @@ def run(term,mode,i):
     new=[p for p in pids(exe)-before]
     if not os.path.exists(out): print(term,mode,i,'TIMEOUT',new); [sp.run(['kill',p]) for p in new]; return
     r=json.load(open(out)); r['startup_ms']=round((r.pop('first_reply')-t)*1000)
-    if mode=='bench' and new:
-        time.sleep(1.5); r['mem_after']=mem(new[0]); c=cpu(new[0]); time.sleep(4); c2=cpu(new[0]); r['idle_cpu_pct']=round((c2-c)/4*100,1) if c is not None and c2 is not None else None
+    if mode in('bench','idle') and new:
+        settle,watch=(1.5,4) if mode=='bench' else (12,10); time.sleep(settle); r['mem_after']=mem(new[0]); c=cpu(new[0]); time.sleep(watch); c2=cpu(new[0]); r['idle_cpu_pct']=round((c2-c)/watch*100,1) if c is not None and c2 is not None else None
     print(term,mode,i,json.dumps(r),flush=True)
     e=time.time()
-    while any(p in pids(exe) for p in new) and time.time()-e<8: time.sleep(.2)
+    while any(p in pids(exe) for p in new) and time.time()-e<12: time.sleep(.2)
     for p in new:
         if p in pids(exe): print('  still open, closing',p); sp.run(['kill',p])
 if __name__=='__main__':
