@@ -1,6 +1,6 @@
 # Architecture
 
-A proposed shape, to be tested by the [roadmap](roadmap.md) experiments. Nothing here is built.
+A proposed shape, to be tested by the [roadmap](roadmap.md) experiments. [Step 2](step-2.md) built a first version of the core, the VT guest and one adapter. The native channel is not built.
 
 ```
 ┌───────────────────────── Marrow ─────────────────────────┐
@@ -36,7 +36,7 @@ Commands and results go into a **store** that outlives the window, so that yeste
 
 The program gets a real PTY and its own emulator. The core sees a surface that has a size, accepts input, and shows either flowing lines or a full screen. When a program switches to the alternate screen, as `vim` does, its view grows to fill the space.
 
-We plan to use Blood's `pkg/vt` and `pkg/pty`. Shell hooks supply command boundaries through OSC 133, an existing convention that `pkg/vt` already understands.
+We use Blood's `pkg/vt` and `pkg/pty`, plus [our own function](../app/marrow/native.c) to open an empty terminal for each command. Shell hooks supply command boundaries through private marks that carry a secret key.
 
 ### Adapter: structure for existing tools
 
@@ -63,6 +63,65 @@ Requirements first. The format comes after we've written two or three real progr
 It breaks it. Kitty, DomTerm and Wave add features inside the VT stream, which works with today's tools but keeps the stream as the foundation. Marrow's channel sits beside it.
 
 There is one exception. Over plain `ssh`, the VT stream may be the only path available. We might wrap native messages in an escape sequence there, purely as **transport**. The messages would be identical, so the design stays clean.
+
+### Proposal: one format for typed results
+
+**Status:** proposed and untested. The message names below are a sketch, not a specification.
+
+Adapters, shims and native programs should all produce the same thing: a **typed result**. It holds one or more versions of the same content, each labelled with its type, and always includes plain text. Marrow shows the richest version it understands. The program's raw output is still saved separately, exactly as it arrived.
+
+A native program would send typed results over the separate channel, beside stdout and stderr:
+
+```
+program → {"hello": {"versions": [1], "features": ["table", "progress"]}}
+marrow  → {"hello": {"version": 1, "features": ["table"]}}
+
+program → {"put": {"id": "files", "data": {
+             "application/vnd.marrow.table+json": {"columns": […], "rows": […]},
+             "text/plain": "M  README.md\n"}}}
+program → {"patch": {"id": "files", "append_rows": […]}}
+marrow  → {"event": {"id": "files", "type": "activate", "row": 3}}
+```
+
+- **Finding the channel:** environment variables give the socket and a token for this command.
+- **When to use it:** a tool sends a view only when its stdout is the command's own terminal, so pipes and redirects behave as usual.
+- **Child processes:** they inherit those variables and often the terminal too, so `git` inside `make` passes that test. Its result must not replace the view of the whole command. How to show results from several processes in one command is an open question.
+- **Exit status:** this comes from the shell, never from the program's claim.
+
+**Order of work:** define the typed result first, and make the `git status` adapter produce it. That tests the format without a socket or any outside tool. The channel waits for [step 3](roadmap.md#step-3-test-the-protocol), and the format isn't final until real programs have used it.
+
+### Proposal: supporting existing tools
+
+`ls` and `git` shouldn't have to change. In order of preference:
+
+1. **Adapter on saved output.** Nothing extra runs, but it is fragile. Ours expects git's English wording.
+2. **Adapter on output that is already structured**, such as when the user runs `docker ps --format json`.
+3. **Shim.** A wrapper runs the real tool in its machine-readable mode, sends the structure to Marrow and prints ordinary text.
+4. **Native support**, for new tools, agents and programs that need interaction.
+
+A shim must:
+
+- Be opt-in, and apply only to commands typed at the prompt, never to scripts.
+- Pass straight through to the real tool when its output is piped or it sees a flag it doesn't know.
+- Keep the tool's exit code, and show what really ran.
+
+Shims should stay few. The text they print is recreated, so it may differ from the original, which strains the rule that [the raw text is always one key away](experience.md#principles). They also need a machine-readable mode to call. On macOS 27, `df`, `w` and `wc` have one (`--libxo json`), but `ls` and `ps` don't accept that flag. A shim that reimplements `ls` would repeat [TermKit's trap](prior-art.md#termkit).
+
+### Proposal: conventions to reuse
+
+We found no complete standard to adopt, but these parts are worth using.
+
+| Convention | What we'd do |
+|---|---|
+| Kitty keyboard protocol, OSC 8 links | Support them in VT guests |
+| OSC 133 prompt marks | Use them for remote shells. Local shells keep Marrow's private marks, whose secret key stops programs forging them |
+| [Jupyter's MIME bundles](https://jupyter-client.readthedocs.io/en/latest/messaging.html) | Copy the idea of several typed versions of one result, with an ID for live updates, but not the whole protocol |
+| [Nushell's plugin protocol](https://www.nushell.sh/contributor-book/plugin_protocol_reference.html) | Copy the opening `Hello`, where both sides exchange versions and features |
+| Arcan's text interface library | Copy the separate event channel, but not the API |
+| [OSC 3008](https://uapi-group.org/specifications/specs/) | Watch it. It marks context changes, such as entering a container or gaining privileges |
+| Warp, Wave and DomTerm sequences | Don't adopt them. They are tied to one product or to HTML |
+
+Jupyter and Nushell need a closer study before we settle the format.
 
 ## Speed
 
