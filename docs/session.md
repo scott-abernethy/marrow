@@ -1,8 +1,8 @@
 # Session prototype: can Marrow own the session?
 
-**Yes, for zsh and bash on macOS.** Commands ran in disposable shells, and the user's own shell edited the line and drew the prompt. It needs no fork and no C module. With a heavy setup it adds about 17 ms per command in zsh and 30 ms in bash.
+**Yes, for zsh, bash and fish on macOS.** Commands ran in disposable shells, and the user's own shell edited the line and drew the prompt. It needs no fork and no C module. With a heavy setup it adds 12 to 30 ms per command, depending on the shell.
 
-Tested on 30 December 2026 with Apple's `/bin/zsh` 5.9 and `/bin/bash` 3.2 on macOS 27.0. This is throwaway code in [`spikes/session`](../spikes/session/run.zsh), and the app still forks. The idea is described in [feasibility](feasibility.md#proposal-marrow-owns-the-session).
+Tested on 30 December 2026 with Apple's `/bin/zsh` 5.9 and `/bin/bash` 3.2, and Homebrew's bash 5.3 and fish 4.10, on macOS 27.0. This is throwaway code in [`spikes/session`](../spikes/session/run.zsh), and the app still forks. The idea is described in [feasibility](feasibility.md#proposal-marrow-owns-the-session).
 
 ## How it works
 
@@ -15,16 +15,20 @@ Marrow keeps the state as a list of small changes, and a waiting runner sometime
 
 The shells differ in two places:
 
-| | zsh | bash |
+| | Not running the line | The runner |
 |---|---|---|
-| Not running the line | A `DEBUG` trap that sets `ERR_EXIT` skips it. This is documented | Enter puts a command of ours in front, which turns the line into a comment |
-| The runner | Runs a script | An ordinary interactive shell. Marrow types one line into it, without showing it |
+| zsh | A `DEBUG` trap that sets `ERR_EXIT` skips it. This is documented | Runs a script |
+| bash 3 | Enter puts a command of ours in front, which turns the line into a comment | An ordinary interactive shell. Marrow types one line into it, without showing it |
+| bash 4 and later | Enter swaps the line for a command of ours, using `bind -x` | The same |
+| fish | Enter swaps the line for a command of ours, using `commandline` | The same, but fish draws what is typed, so Marrow drops everything before a marker |
 
-Bash's runner is the better design. Ctrl-C and Ctrl-Z work without special care, because nothing unusual is happening. zsh should probably move to it.
+The interactive runner is the better design. Ctrl-C and Ctrl-Z work without special care, because nothing unusual is happening. zsh should probably move to it.
+
+`bind -x` was tested only in 5.3. The code uses it from version 4.
 
 ## What works
 
-All of the [step 1](step-1.md) checks pass in zsh, except the limits below. Bash has its own versions of most of them, and they pass too. These are new, and were checked in zsh:
+All of the [step 1](step-1.md) checks pass in zsh, except the limits below. Bash and fish have their own versions of most of them, and they pass too. These are new, and were checked in zsh:
 
 | Area | Checked |
 |---|---|
@@ -35,7 +39,7 @@ All of the [step 1](step-1.md) checks pass in zsh, except the limits below. Bash
 | Crashes | Killing the shell in the middle of a command loses only that command's changes. Killing a waiting shell loses nothing |
 | Typing ahead | Keys typed during a command appear at the next prompt |
 
-In bash we also checked that nothing runs in the prompt shell (including `$(...)`), that history holds only what the user typed, vi mode, and Starship with `mise`. We didn't compare the prompt's bytes.
+In bash we also checked that nothing runs in the prompt shell (including `$(...)`), that history holds only what the user typed, vi mode, and Starship with `mise`. We didn't compare the prompt's bytes. Bash 5.3 also passes with several lines pasted at once, associative arrays and name references. Fish passes checks for abbreviations, universal variables, vi mode, and none of its own drawing getting into the output.
 
 ## Speed
 
@@ -44,7 +48,9 @@ Median time from Enter to the next prompt, for `true`:
 | | Plain shell | Prototype | Added |
 |---|---|---|---|
 | zsh, the user's full setup | 69 ms | 86 ms | 17 ms |
-| bash, with Starship and `mise` | 65 ms | 95 ms | 30 ms |
+| bash 3.2, with Starship and `mise` | 65 ms | 95 ms | 30 ms |
+| bash 5.3, with Starship and `mise` | 64 ms | 81 ms | 17 ms |
+| fish, with Starship and `mise` | 63 ms | 75 ms | 12 ms |
 
 zsh added 59 ms at first. Three changes brought it down:
 
@@ -52,7 +58,7 @@ zsh added 59 ms at first. Three changes brought it down:
 - Let each change say what it touched, so that nothing else has to be copied again.
 - Start the next runner when a command ends, not after the prompt is drawn.
 
-With a small setup, a command starts about 4 ms after Enter in zsh and 12 ms in bash.
+With a small setup, a command starts about 4 ms after Enter in zsh, 12 ms in bash 3.2 and 9 ms in fish. Fish's next runner takes about 67 ms to get ready, so commands entered faster than that have to wait.
 
 ## Limits
 
@@ -64,10 +70,10 @@ With a small setup, a command starts about 4 ms after Enter in zsh and 12 ms in 
 | `$$` changes with each command | As in step 1 |
 | A user's own `DEBUG` trap is replaced (zsh) | The prompt shell needs it |
 | Key bindings set with `bind` at the prompt are lost (bash) | They work from `.bashrc`. We could run `bind` in the prompt shell |
-| The edited line briefly shows our command (bash) | Marrow would hide it, because it shows the command itself |
+| Handing over a line leaves our command on the screen (bash and fish) | Marrow would hide it, because it shows the command itself |
 | A command that redefines something like `print` could break the hooks | Call the built-in versions explicitly |
 
-**Not tested:** fish, Linux, newer versions of bash, `direnv` itself, and long real use. Bash's pasted lines need care: from version 5.1, one paste can hold several lines, and our comment would cover only the first.
+**Not tested:** Linux, bash 4 to 5.2, `direnv` itself, a full fish setup with plugins, and long real use.
 
 ## Lessons for the app
 
@@ -78,8 +84,8 @@ With a small setup, a command starts about 4 ms after Enter in zsh and 12 ms in 
 
 ## Decision
 
-Replace forking with this design in the app. Try fish and a newer bash first, because those are the most likely to break it.
+Replace forking with this design in the app. Fish and a newer bash were the most likely to break it, and they didn't.
 
 **If it doesn't work out, the next choice is our own shell**, not forking and not one shared terminal. Little would be wasted, because a Marrow shell would need the same parts: Marrow owning the session, a terminal for each command, and jobs and history handled by Marrow. It would also still run existing scripts in the shell they were written for.
 
-Run the checks with `python3 spikes/session/checks.py`, and add `--bash` for bash. Those named `MINE` load your own `~/.zshrc`.
+Run the checks with `python3 spikes/session/checks.py`, and add `--bash`, `--bash5` or `--fish` for the others. Those named `MINE` load your own `~/.zshrc`.
