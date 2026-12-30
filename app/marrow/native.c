@@ -1,27 +1,35 @@
 /* What Blood's packages don't offer yet: a terminal with no program in it (the shell moves itself
    there, see shell/fork.c), and one thread that sleeps until any terminal has output.
-   macOS only for now; Linux needs epoll in place of kqueue. */
+   macOS waits with kqueue, Linux with epoll and inotify. */
+#ifdef __linux__
+#define _GNU_SOURCE /* ptsname_r */
+#endif
 #include <errno.h>
 #include <fcntl.h>
-#include <mach-o/dyld.h>
-#include <objc/message.h>
-#include <objc/runtime.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/event.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#include <sys/inotify.h>
+#else
+#include <mach-o/dyld.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <sys/event.h>
+#endif
 
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 
-static int kq = -1;
+static int kq = -1; /* the kqueue or epoll descriptor */
 static uint64_t ui_host;
 /* One wake at a time: cleared by the window before it reads, so none is lost. */
 static _Atomic int woken;
@@ -52,12 +60,23 @@ struct inbox { uint8_t *b; size_t at, len; int full, ended; };
 static struct inbox *boxes[FDS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
+#ifdef __linux__
+/* A terminal that hangs up is reported even when no events are asked for, so pausing removes it. */
+enum { START = EPOLL_CTL_ADD, PAUSE = EPOLL_CTL_DEL, RESUME = EPOLL_CTL_ADD, STOP = EPOLL_CTL_DEL };
+static const uint64_t A_FILE = (uint64_t)1 << 32; /* marks a watched file, not a terminal */
+static void change(int fd, int what) {
+    struct epoll_event ev = { .events = EPOLLIN, .data.u64 = (uint32_t)fd };
+    epoll_ctl(kq, what, fd, &ev);
+}
+#else
+enum { START = EV_ADD, PAUSE = EV_DISABLE, RESUME = EV_ENABLE, STOP = EV_DELETE };
 static void change(int fd, int what) {
     struct kevent ev;
     EV_SET(&ev, fd, EVFILT_READ, what, 0, 0, NULL);
     kevent(kq, &ev, 1, NULL, 0, NULL);
 }
-/* Reads what is waiting, up to a limit so that the window hears about it soon; kqueue reports the
+#endif
+/* Reads what is waiting, up to a limit so that the window hears about it soon; the watch reports the
    rest at once. After a full piece the program is usually about to write more, and sleeping costs
    more than checking again. When the inbox is full the program is made to wait, as it should be. */
 static void collect(int fd) {
@@ -66,12 +85,12 @@ static void collect(int fd) {
     struct inbox *x = fd < FDS ? boxes[fd] : NULL;
     while (x && !x->full && !x->ended && reads < READS) {
         if (x->at && x->at + x->len + CHUNK > FULL) { memmove(x->b, x->b + x->at, x->len); x->at = 0; }
-        if (x->len + CHUNK > FULL) { x->full = 1; change(fd, EV_DISABLE); break; }
+        if (x->len + CHUNK > FULL) { x->full = 1; change(fd, PAUSE); break; }
         ssize_t r = read(fd, x->b + x->at + x->len, CHUNK);
         if (r > 0) { x->len += (size_t)r; reads++; retries = r >= 1024 ? 0 : RETRIES; }
         else if (r < 0 && errno == EINTR) continue;
         else if (r < 0 && errno == EAGAIN) { if (retries++ >= RETRIES) break; }
-        else { x->ended = 1; change(fd, EV_DELETE); }
+        else { x->ended = 1; change(fd, STOP); }
     }
     pthread_mutex_unlock(&lock);
 }
@@ -86,7 +105,7 @@ int64_t marrow_read(int32_t fd, uint8_t *b, size_t n) {
         x->at += k;
         x->len -= k;
         if (!x->len) x->at = 0;
-        if (x->full && x->len < FULL / 2) { x->full = 0; change(fd, EV_ENABLE); }
+        if (x->full && x->len < FULL / 2) { x->full = 0; change(fd, RESUME); }
         got = k ? (int64_t)k : x->ended ? -1 : 0;
     }
     pthread_mutex_unlock(&lock);
@@ -130,19 +149,40 @@ int32_t marrow_lock(const uint8_t *path, size_t n) {
     return fd;
 }
 
-static void *watch(void *arg) {
+/* Sleeps until something happens, and collects from the terminals. Returns how much happened. */
+static int wait_once(void) {
+#ifdef __linux__
+    struct epoll_event ev[16];
+    int n = epoll_wait(kq, ev, 16, -1);
+    for (int i = 0; i < n; i++) {
+        int fd = (int)(uint32_t)ev[i].data.u64;
+        char skip[4096];
+        if (ev[i].data.u64 & A_FILE) while (read(fd, skip, sizeof skip) > 0) {}
+        else collect(fd);
+    }
+#else
     struct kevent ev[16];
+    int n = kevent(kq, NULL, 0, ev, 16, NULL);
+    for (int i = 0; i < n; i++) if (ev[i].filter == EVFILT_READ) collect((int)ev[i].ident);
+#endif
+    return n;
+}
+static void *watch(void *arg) {
     for (;;) {
-        int n = kevent(kq, NULL, 0, ev, 16, NULL);
+        errno = 0;
+        int n = wait_once();
         if (n < 0 && errno != EINTR) return NULL;
-        for (int i = 0; i < n; i++) if (ev[i].filter == EVFILT_READ) collect((int)ev[i].ident);
         if (n > 0 && ui_host && !atomic_exchange(&woken, 1)) blood_ui_post_event(ui_host, 0x4d52, 0, 0, 0);
     }
 }
 int32_t marrow_watch_start(uint64_t host) {
     pthread_t t;
     ui_host = host;
+#ifdef __linux__
+    kq = epoll_create1(EPOLL_CLOEXEC);
+#else
     kq = cloexec(kqueue());
+#endif
     if (kq < 0 || pthread_create(&t, NULL, watch, NULL)) return -1;
     return pthread_detach(t);
 }
@@ -153,27 +193,42 @@ int32_t marrow_watch(int32_t fd) {
     pthread_mutex_lock(&lock);
     boxes[fd] = x;
     pthread_mutex_unlock(&lock);
-    change(fd, EV_ADD);
+    change(fd, START);
     return 0;
 }
 /* Watches a file for changes. Returns a descriptor to close when done. */
 int32_t marrow_watch_file(const uint8_t *path, size_t n) {
+#ifdef __linux__
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) return -1;
+    struct epoll_event ev = { .events = EPOLLIN, .data.u64 = A_FILE | (uint32_t)fd };
+    if (inotify_add_watch(fd, (const char *)path, IN_MODIFY | IN_DELETE_SELF | IN_MOVE_SELF) < 0
+        || epoll_ctl(kq, EPOLL_CTL_ADD, fd, &ev) < 0) { close(fd); return -1; }
+#else
     int fd = cloexec(open((const char *)path, O_EVTONLY));
     struct kevent ev;
     if (fd < 0) return -1;
     EV_SET(&ev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME, 0, NULL);
     if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) { close(fd); return -1; }
+#endif
     return fd;
 }
 void marrow_awake(void) { atomic_store(&woken, 0); }
 
 /* The path of the running program. Returns its length, or 0. */
 uint64_t marrow_exe(uint8_t *b, size_t n) {
+#ifdef __linux__
+    ssize_t r = readlink("/proc/self/exe", (char *)b, n);
+    if (r <= 0 || (size_t)r >= n) return 0;
+    b[r] = 0;
+    return (uint64_t)r;
+#else
     uint32_t cap = (uint32_t)n;
     char raw[4096], real[PATH_MAX];
     if (_NSGetExecutablePath(raw, &(uint32_t){sizeof raw}) || !realpath(raw, real) || strlen(real) >= cap) return 0;
     strcpy((char *)b, real);
     return strlen(real);
+#endif
 }
 
 /* Fills `b` with random hex digits and a final NUL. */
@@ -184,8 +239,10 @@ void marrow_random(uint8_t *b, size_t n) {
 }
 
 /* Shows the image at `path` in the Dock and the app switcher, which a program outside an .app bundle
-   can't declare any other way. Call it on the main thread, once the window is open. */
+   can't declare any other way. Call it on the main thread, once the window is open.
+   Linux takes the icon from a .desktop file instead, so there this does nothing. */
 void marrow_icon(const uint8_t *path) {
+#ifndef __linux__
     id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
     id (*with)(id, SEL, const void *) = (id (*)(id, SEL, const void *))objc_msgSend;
     id file = with((id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), path);
@@ -194,4 +251,5 @@ void marrow_icon(const uint8_t *path) {
     id app = send((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
     ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setApplicationIconImage:"), image);
     ((void (*)(id, SEL))objc_msgSend)(image, sel_registerName("release"));
+#endif
 }

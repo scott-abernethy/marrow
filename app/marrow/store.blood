@@ -17,9 +17,9 @@ pub fn Store.open(dir: str) -> Store needs { std.sys.Fs, Native } fails { std.sy
     s
 }
 
-/// `$MARROW_STORE`, or the usual place for an app's data on macOS.
+/// `$MARROW_STORE`, or `$XDG_DATA_HOME/marrow`, or `~/.local/share/marrow`.
 pub fn store_dir() -> str needs { std.sys.Env } {
-    std.sys.Env.var("MARROW_STORE") ?? "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Application Support/Marrow"
+    std.sys.Env.var("MARROW_STORE") ?? "${xdg_dir("XDG_DATA_HOME", ".local/share")}/marrow"
 }
 
 fn Store.index(s: Store) -> str { "${s.dir}/commands.jsonl" }

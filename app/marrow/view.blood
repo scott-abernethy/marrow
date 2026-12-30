@@ -277,11 +277,12 @@ priv fn draw_welcome(app: App, mut v: ui.View<u8>) {
     let k = app.colors()
     v.stack("welcome", ui.Box { h: .Fixed { pt: 118.0 } }) { mut v =>
         fill(mut v, 14.0, 14.0, app.win_w - 28.0, 92.0, k.raised, 8.0)
-        let saves = if app.saving { "Marrow saves your commands and their output on this Mac, for up to 30 days." } else { "Saving is off, so commands and their output are forgotten when Marrow closes." }
+        let saves = if app.saving { "Marrow saves your commands and their output on this computer, for up to 30 days." } else { "Saving is off, so commands and their output are forgotten when Marrow closes." }
         put(mut v, saves, 28.0, 24.0, app.win_w - 56.0, 20.0, k.ink, 13.0, ui.FACE_REGULAR)
         let privacy = if app.saving { "Only you can read them. Output can include secrets that a command prints." } else { "To change this for every new window, set save_output in Marrow's config.toml." }
         put(mut v, privacy, 28.0, 46.0, app.win_w - 56.0, 20.0, k.dim, 12.5, ui.FACE_REGULAR)
-        let keys = if app.saving { "Start a command with a space to leave it out. Cmd-Shift-S stops saving. Cmd-Delete removes a selected command." } else { "Cmd-Shift-S starts saving in this window. Cmd-Delete removes a selected command." }
+        let (save, delete) = if on_mac() { ("Cmd-Shift-S", "Cmd-Delete") } else { ("Ctrl-Shift-S", "Ctrl-Shift-Backspace") }
+        let keys = if app.saving { "Start a command with a space to leave it out. $save stops saving. $delete removes a selected command." } else { "$save starts saving in this window. $delete removes a selected command." }
         put(mut v, keys, 28.0, 68.0, app.win_w - 56.0, 20.0, k.dim, 12.5, ui.FACE_REGULAR)
     }
 }

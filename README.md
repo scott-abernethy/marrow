@@ -9,7 +9,7 @@ Marrow is a fast, experimental terminal built around commands and their results,
 
 Programs written for older terminals still run, each inside its own contained VT emulator.
 
-**Status:** a rough first app for zsh on macOS. [Set it up on your Mac](docs/install.md). [Step 2](docs/step-2.md) covers how to use it and what is missing.
+**Status:** a rough first app for zsh on macOS, with early support for Linux. [Set it up](docs/install.md). [Step 2](docs/step-2.md) covers how to use it and what is missing.
 
 ## The idea
 
@@ -60,7 +60,7 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 | [Architecture](docs/architecture.md) | How do native programs and VT guests fit together? |
 | [Prior art](docs/prior-art.md) | What did Arcan, TermKit, Warp and others teach us? |
 | [Roadmap](docs/roadmap.md) | What do we build first, and when do we change course? |
-| [Set up Marrow](docs/install.md) | How do I run it on my Mac? |
+| [Set up Marrow](docs/install.md) | How do I run it on my computer? |
 | [Step 0 results](docs/step-0.md) | Is Blood ready to build on? |
 | [Blood's speed](docs/blood-speed.md) | Why was Blood slower than Ghostty, and how do we avoid it? |
 | [Step 1 results](docs/step-1.md) | Can each command have its own terminal? |

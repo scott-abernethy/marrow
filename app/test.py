@@ -2,6 +2,8 @@
 import json, os, shutil, subprocess, sys, tempfile, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); BIN = HERE + '/build/marrow'
+# Modifiers as Blood numbers them: Marrow's own keys (Cmd, or Ctrl-Shift on Linux), and Ctrl.
+OWN, CTRL = (1, 8) if sys.platform == 'darwin' else (3, 1)
 
 class Run:
     def __init__(s):
@@ -9,7 +11,7 @@ class Run:
         open(s.home + '/.zshrc', 'w').write('PS1="> "\nPATH=/usr/bin:/bin\n')
         s.env = {'HOME': s.home, 'PATH': '/usr/bin:/bin', 'TMPDIR': s.d, 'MARROW_STORE': s.store, 'LANG': 'en_US.UTF-8', 'SHELL': '/bin/zsh', 'PWD': '/'}
     def drive(s, script, t=50):
-        f = s.d + '/script'; open(f, 'w').write(script)
+        f = s.d + '/script'; open(f, 'w').write(script.replace(' OWN\n', f' {OWN}\n').replace(' CTRL\n', f' {CTRL}\n'))
         r = subprocess.run([BIN, 'drive', f], env=s.env, cwd=s.home, capture_output=True, text=True, timeout=t)
         assert r.returncode == 0, (r.returncode, r.stderr[-500:])
         return r.stdout
@@ -42,13 +44,13 @@ def saves(r):
 
 def errors(r):
     r.drive(typed('ls /nope', 'print -u2 builtin', "sh -c 'echo a; echo b >&2; test -t 0 && test -t 1 && test -t 2'", 'echo quiet 2>/dev/null >&2'))
-    c = r.cmds(); yield 'error output from programs is kept', r.out(c[0]), 'ls: /nope: No such file or directory\r\n'
+    c = r.cmds(); yield 'error output from programs is kept', r.out(c[0]), subprocess.run(['ls', '/nope'], env=r.env, capture_output=True, text=True).stderr.replace('\n', '\r\n')
     yield 'and from the shell itself', (r.out(c[1]), c[1]['exit']), ('builtin\r\n', 0)
     yield 'all three streams are the terminal', (r.out(c[2]), c[2]['exit']), ('a\r\nb\r\n', 0)
     yield 'a redirect still works', r.out(c[3]), ''
 
 def pipes(r):
-    s = r.drive(typed('seq 5', 'out | wc -l') + 'key 63232 1\nkey 63232 1\nkey 112 1\ntype tail -1\nenter\nidle\n')
+    s = r.drive(typed('seq 5', 'out | wc -l') + 'key 63232 OWN\nkey 63232 OWN\nkey 112 OWN\ntype tail -1\nenter\nidle\n')
     c = r.cmds(); yield 'a result pipes into a new command', r.out(c[1]).strip(), '5'
     yield 'the Pipe key does too', (c[2]['input'].endswith('| tail -1'), r.out(c[2]).strip()), (True, '5')
 
@@ -58,7 +60,7 @@ def private(r):
     yield 'their output is nowhere on disk', subprocess.run(['grep', '-rl', 'secret', r.store], capture_output=True, text=True).stdout, ''
 
 def deletes(r):
-    r.drive(typed('echo keep', 'echo drop-me') + 'key 63232 1\nkey 127 1\nwait 50\n')
+    r.drive(typed('echo keep', 'echo drop-me') + 'key 63232 OWN\nkey 127 OWN\nwait 50\n')
     yield 'delete removes one command', [x['input'] for x in r.cmds()], ['echo keep']
     yield 'and every trace of it', subprocess.run(['grep', '-rl', 'drop-me', r.store], capture_output=True, text=True).stdout, ''
     yield 'and its file', len(os.listdir(r.store + '/out')), 1
@@ -75,7 +77,7 @@ def burst(r):
     r.drive('idle\n' + ''.join(f'type echo {i}\nenter\n' for i in range(12)) + 'wait 1500\nidle\n')
     yield 'a burst of commands loses nothing', [x['input'] for x in r.cmds()], [f'echo {i}' for i in range(12)]
 def stops(r):
-    r.drive('idle\ntype sleep 20\nenter\nwait 300\nkey 99 8\nidle\ntype cat\nenter\nwait 200\ntype hi\nenter\nwait 100\nkey 100 8\nidle\n')
+    r.drive('idle\ntype sleep 20\nenter\nwait 300\nkey 99 CTRL\nidle\ntype cat\nenter\nwait 200\ntype hi\nenter\nwait 100\nkey 100 CTRL\nidle\n')
     c = r.cmds(); yield 'Ctrl-C reaches the program', c[0]['exit'], 130
     yield 'a program can read what is typed', r.out(c[1]).replace('\r', '').startswith('hi\nhi\n'), True
 
@@ -96,7 +98,7 @@ def big(r):
 
 def restart(r):
     r.drive(typed('echo from-before'))
-    s = r.drive('idle\nkey 102 1\ntype before\nwait 60\nenter\nwait 60\nkey 99 1\ncopied\nidle\n')
+    s = r.drive('idle\nkey 102 OWN\ntype before\nwait 60\nenter\nwait 60\nkey 99 OWN\ncopied\nidle\n')
     yield 'an old result is found and copied after a restart', s.strip(), 'copied: from-before'
     with open(r.store + '/commands.jsonl', 'a') as f: f.write('{"id":"broken\n')
     r.drive(typed('echo again')); lines = open(r.store + '/commands.jsonl').read()
@@ -139,13 +141,19 @@ def settings(r):
     f = r.d + '/script'; open(f, 'w').write(typed('echo hidden')); r.config('theme = "light\n'); p = r.tool('drive', f)
     yield 'a broken file is reported, and nothing is saved', (p.returncode, 'config.toml:1' in p.stderr, len(r.cmds())), (0, True, 1)
 
+def places(r):
+    del r.env['MARROW_STORE']; r.tool('out'); usual = r.home + '/.local/share/marrow'
+    yield 'data goes in ~/.local/share, for this user only', oct(os.stat(usual).st_mode & 0o777), '0o700'
+    shutil.rmtree(usual); r.env['XDG_DATA_HOME'] = r.d + '/data'; r.tool('out')
+    yield 'or in XDG_DATA_HOME', (os.path.isdir(r.d + '/data/marrow'), os.path.exists(usual)), (True, False)
+
 def go(t):
     r = Run()
     try: return t.__name__, list(t(r))
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, big, restart, agent, ends, resize, settings]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, big, restart, agent, ends, resize, settings, places]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

@@ -10,20 +10,20 @@ The app is built. The answer needs two weeks of real use, which has not started.
 mise run start
 ```
 
-See [setup](install.md) for a new Mac. Marrow needs macOS and zsh, and uses your own zsh setup. `mise run test` runs every test.
+See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, and uses your own zsh setup. `mise run test` runs every test.
 
-| Keys | What they do |
-|---|---|
-| Cmd-Up, Cmd-Down | Select a command |
-| Cmd-Return | Open or close the selected result |
-| Cmd-F or Cmd-K | Search earlier commands, including ones from before a restart |
-| Cmd-P | Pipe the selected result into a new command |
-| Cmd-R | Put the selected command back on the prompt |
-| Cmd-C | Copy |
-| Cmd-T | Switch between the plain and formatted view |
-| Cmd-Delete | Delete a command and its output |
-| Cmd-Shift-S | Pause or resume saving |
-| Cmd-W | Quit |
+| Mac | Linux | What they do |
+|---|---|---|
+| Cmd-Up, Cmd-Down | Ctrl-Shift-Up, Ctrl-Shift-Down | Select a command |
+| Cmd-Return | Ctrl-Shift-Return | Open or close the selected result |
+| Cmd-F or Cmd-K | Ctrl-Shift-F or Ctrl-Shift-K | Search earlier commands, including ones from before a restart |
+| Cmd-P | Ctrl-Shift-P | Pipe the selected result into a new command |
+| Cmd-R | Ctrl-Shift-R | Put the selected command back on the prompt |
+| Cmd-C | Ctrl-Shift-C | Copy |
+| Cmd-T | Ctrl-Shift-T | Switch between the plain and formatted view |
+| Cmd-Delete | Ctrl-Shift-Backspace | Delete a command and its output |
+| Cmd-Shift-S | Ctrl-Shift-S | Pause or resume saving |
+| Cmd-W | Ctrl-Shift-W | Quit |
 
 `out` prints the last result and `out 3` prints the third most recent, so `out | grep error` works.
 
@@ -40,13 +40,13 @@ Changes apply to the next window you open.
 
 The themes are [Catppuccin](https://catppuccin.com)'s four flavours. `light` is `catppuccin-latte` and `dark` is `catppuccin-mocha`. You can also use those names, `catppuccin-macchiato` or `catppuccin-frappe`. A theme sets Marrow's own colours and the 16 colours programs ask for by name. It can't change exact colours that a program picks itself.
 
-`save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S still turns it on for one window. It also stops `marrow hook` saving an agent's commands. Anything already saved stays until it expires or you delete it.
+`save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S (Ctrl-Shift-S on Linux) still turns it on for one window. It also stops `marrow hook` saving an agent's commands. Anything already saved stays until it expires or you delete it.
 
 If the file has a mistake, Marrow says so in the terminal you started it from, and still opens. Saving is off until you fix it, in case the mistake was in `save_output`. A wrong `theme` value only falls back to dark.
 
 ## What it saves
 
-Commands and their output are saved in `~/Library/Application Support/Marrow`, readable only by your user account. They are not encrypted. Output is kept for 30 days, up to 1 GiB in total and 16 MiB per command.
+Commands and their output are saved in `~/.local/share/marrow`, or `$XDG_DATA_HOME/marrow` if that is set, readable only by your user account. They are not encrypted. Output is kept for 30 days, up to 1 GiB in total and 16 MiB per command.
 
 To keep a command out, start it with a space or pause saving. To save nothing by default, see [settings](#settings).
 
@@ -112,5 +112,5 @@ These are from two runs of 95 keys for each version, typed at a plain zsh prompt
 - Search covers the command and its folder, not its output.
 - Only Bash commands are recorded from agents.
 - There are no tabs or clickable links, and only two [settings](#settings).
-- bash, fish, Linux and Windows don't work yet.
+- bash, fish and Windows don't work yet. Linux is new and has had little use.
 - Typing delay has not been compared with Ghostty's.

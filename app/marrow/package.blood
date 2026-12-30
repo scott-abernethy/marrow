@@ -5,6 +5,7 @@ Package {
     ffi: Ffi {
         symbols: ["marrow_*"]
         macos: Link { c_sources: ["native.c"] }
+        linux: Link { c_sources: ["native.c"] }
     }
     deps: [
         Dep { name: "core" }

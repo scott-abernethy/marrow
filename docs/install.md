@@ -1,17 +1,26 @@
-# Set up Marrow on another Mac
+# Set up Marrow
 
 Marrow is an early test version, so keep your usual terminal installed. There is no download yet: you build it from source.
 
 ## Before you start
 
-You need:
+On a Mac, you need:
 
 - a Mac with Apple Silicon, running macOS 15 or later (we have only tested macOS 27)
 - zsh, the default shell on macOS
 - Apple's command line tools: `xcode-select --install`
 - [mise](https://mise.jdx.dev/getting-started.html): `brew install mise`
 
-**On a work Mac:** Marrow saves your commands and their output to disk, unencrypted, for up to 30 days. Output can contain passwords, keys or customer data. Check that your employer allows this, and see [Keep things private](#keep-things-private).
+On Arch Linux, you need:
+
+- an x86-64 PC with a Vulkan driver, running Wayland or X11
+- zsh, clang and mise: `sudo pacman -S --needed zsh clang mise`
+- the libraries that draw the window: `sudo pacman -S --needed wayland libxcb libxkbcommon freetype2 harfbuzz fontconfig`
+- `wgpu-native` version 29, from the AUR: `paru -S wgpu-native`. It has to be in `/usr` or `/usr/local`, because Blood ignores a copy installed by mise.
+
+Linux support is new and has had little use. Other distributions may work, but we haven't tried them.
+
+**On a work computer:** Marrow saves your commands and their output to disk, unencrypted, for up to 30 days. Output can contain passwords, keys or customer data. Check that your employer allows this, and see [Keep things private](#keep-things-private).
 
 ## Install
 
@@ -33,17 +42,19 @@ Run `mise run start` in the `marrow` folder. To open it from any folder, link it
 ln -s "$PWD/app/build/marrow" "$(brew --prefix)/bin/marrow"
 ```
 
-Then run `marrow`. Keep the terminal you started it from open, because there is no Dock app yet.
+On Linux, use a folder such as `~/.local/bin` instead of `$(brew --prefix)/bin`.
+
+Then run `marrow`. Keep the terminal you started it from open, because there is no Dock app or menu entry yet.
 
 The [step 2 page](step-2.md#use-it) lists the keyboard shortcuts, and how to show [Claude Code's commands](step-2.md#show-claude-codes-commands).
 
 ## Keep things private
 
 - Start a command with a space to leave it out of Marrow's history.
-- Press Cmd-Shift-S to pause saving, and again to resume. The top right of the window shows whether saving is on.
+- Press Cmd-Shift-S (Ctrl-Shift-S on Linux) to pause saving, and again to resume. The top right of the window shows whether saving is on.
 - To start every window with saving off, put `save_output = false` in `~/.config/marrow/config.toml`. See [settings](step-2.md#settings).
-- Select a command and press Cmd-Delete to delete it and its output.
-- To delete everything saved, quit Marrow and delete `~/Library/Application Support/Marrow`.
+- Select a command and press Cmd-Delete (Ctrl-Shift-Backspace on Linux) to delete it and its output.
+- To delete everything saved, quit Marrow and delete `~/.local/share/marrow`.
 
 Your shell still keeps its own history as usual.
 
@@ -55,6 +66,15 @@ mise install
 mise run start
 ```
 
+Earlier versions saved commands in `~/Library/Application Support/Marrow`. Marrow no longer reads that folder or clears old output from it. To keep your history, quit Marrow and run this before you open the new version:
+
+```bash
+mkdir -p ~/.local/share
+mv ~/Library/Application\ Support/Marrow ~/.local/share/marrow
+```
+
+If you don't want it, delete the old folder.
+
 ## If something goes wrong
 
 - Run `mise run test`. It needs Python 3.
@@ -63,4 +83,4 @@ mise run start
 
 ## Remove it
 
-Delete the `marrow` folder, the link if you made one, any Claude Code hooks you added, `~/.config/marrow` if you made it, and `~/Library/Application Support/Marrow`. Blood also keeps a cache in `~/.cache/blood`.
+Delete the `marrow` folder, the link if you made one, any Claude Code hooks you added, `~/.config/marrow` if you made it, and `~/.local/share/marrow`. Blood also keeps a cache in `~/.cache/blood`.

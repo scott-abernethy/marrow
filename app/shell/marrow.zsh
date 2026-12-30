@@ -3,7 +3,8 @@
 # another command line: it stays with any jobs it owns and leaves when they end.
 #
 # Marrow learns what happens from marks printed into the terminal: see core/marks.blood.
-zmodload zsh/system zsh/parameter zsh/zselect zsh/datetime
+# zsh/zle: add-zle-hook-widget does nothing unless it is loaded, and a short .zshrc may not have done so.
+zmodload zsh/zle zsh/system zsh/parameter zsh/zselect zsh/datetime
 typeset -g +x _marrow_dir=$MARROW_DIR _marrow_key="$(<$MARROW_DIR/key)" _marrow_typed=
 module_path=($MARROW_SHELL:h/mod $module_path)
 command rm -f $MARROW_DIR/key

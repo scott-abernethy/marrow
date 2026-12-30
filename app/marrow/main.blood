@@ -96,7 +96,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     defer { std.sys.Fs.remove_tree(dir) ?? () }
     let key = random_key()
     std.sys.write_text("$dir/key", key)?
-    let bold = if sh.font(ui.FACE_USER, "SF Mono", 2) { ui.FACE_USER } else if sh.font(ui.FACE_USER, "Menlo", 3) { ui.FACE_USER } else { ui.FACE_MONO }
+    let bold = if sh.font(ui.FACE_USER, "SF Mono", 2) { ui.FACE_USER } else if sh.font(ui.FACE_USER, "Menlo", 3) { ui.FACE_USER } else if !on_mac() && sh.font(ui.FACE_USER, "monospace", 3) { ui.FACE_USER } else { ui.FACE_MONO }
     let app = App { store, dir: dir.clone(), key, look: Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, theme: settings.theme }, saving: settings.save_output, win_w: w, win_h: h }
     let _ = Native.watch_start(if headless { 0 } else { sh.host_handle() })
     app.apply_size()
@@ -259,18 +259,23 @@ priv fn translate(ev: ui.engine.HostEvent, m: ui.terminal.CellMetrics, size: vt.
     ui.terminal.translate_host_event(ev, m, size, x, y, ctx, text, mut t)
 }
 
-/// Marrow's own keys, all with Cmd so that no program loses one. True if it was used.
+fn on_mac() -> bool { ui.terminal.HostPlatform.current() is .MacOs }
+
+/// Marrow's own keys. True if it was used. All need Cmd on a Mac and Ctrl-Shift elsewhere, so that
+/// programs keep plain Ctrl, and tiling window managers keep Super.
 priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
     let mods = ui.terminal.mods_from_host(ev.mods)
-    if !mods.super_key || mods.ctrl || mods.alt { return false }
+    let mac = on_mac()
+    let held = if mac { mods.super_key && !mods.ctrl } else { mods.ctrl && mods.shift && !mods.super_key }
+    if !held || mods.alt { return false }
     let chosen = app.find(app.selected)
     let key = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
-    if mods.shift {
-        if key != 115 { return false } // S
+    if mods.shift && key == 115 { // S
         app.saving = !app.saving
         app.dirty = true
         return true
     }
+    if mac && mods.shift { return false }
     if key == ui.engine.HOST_KEY_UP { app.step(-1) }
     else if key == ui.engine.HOST_KEY_DOWN { app.step(1) }
     else if key == 102 || key == 107 { app.query = .Some("") } // F, K

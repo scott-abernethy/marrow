@@ -2,7 +2,7 @@
 ///
 ///     type echo hi        type text at the prompt
 ///     enter               press Return
-///     key 63232 1         press a key code with modifiers (1 is Cmd)
+///     key 63232 1         press a key code with modifiers (1 is Cmd, or Ctrl on Linux; 2 is Shift)
 ///     click 100 60        press and release at a point
 ///     scroll 120          scroll up by points
 ///     idle                wait for the prompt to come back

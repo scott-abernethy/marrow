@@ -14,11 +14,13 @@ struct Settings {
 }
 
 /// `$XDG_CONFIG_HOME/marrow/config.toml`, or the same under `~/.config`.
-fn config_path() -> str needs { std.sys.Env } {
-    let set = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+fn config_path() -> str needs { std.sys.Env } { "${xdg_dir("XDG_CONFIG_HOME", ".config")}/marrow/config.toml" }
+
+/// The folder named by an XDG variable, or its usual place under the home folder.
+fn xdg_dir(name: str, usual: str) -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var(name) ?? ""
     // The XDG rules say to ignore a relative path.
-    let base = if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? "/tmp"}/.config" }
-    "${base}/marrow/config.toml"
+    if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? "/tmp"}/${usual}" }
 }
 
 fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
