@@ -57,5 +57,10 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 | [Roadmap](docs/roadmap.md) | What do we build first, and when do we change course? |
 | [Set up Marrow](docs/install.md) | How do I run it on my Mac? |
 | [Step 0 results](docs/step-0.md) | Is Blood ready to build on? |
+| [Blood's speed](docs/blood-speed.md) | Why was Blood slower than Ghostty, and how do we avoid it? |
 | [Step 1 results](docs/step-1.md) | Can each command have its own terminal? |
 | [Step 2: the first app](docs/step-2.md) | Does treating commands as objects feel better? |
+
+## Licence
+
+[MIT](LICENSE). The patches in [`patches/blood`](patches/blood) include parts of Blood, which is also under the MIT licence.

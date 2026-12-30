@@ -78,4 +78,4 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | Fork the shell onto a new PTY for each command | Proposed, from step 1 |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |
-| Licence | Open. It affects what we can reuse from other projects |
+| [MIT licence](../LICENSE), the same as Blood's | Decided. We can't copy code from projects under stricter licences, such as most of Warp |
