@@ -34,8 +34,8 @@ priv const STUCK_NS: u64 = 15_000_000_000
 priv const MOVE_NS: u64 = 3_000_000_000
 
 /// Does the next step once the last one has settled. False at the end of the script.
-fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, Native, std.sys.Fs, std.sys.Clock, std.os.Libc } {
-    if app.dirty || app.more { return true }
+fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, engine.Native, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    if app.eng.dirty || app.eng.more { return true }
     if now < d.until { return true }
     if d.at >= d.lines.len() { return false }
     let line = d.lines[d.at].clone()
@@ -49,9 +49,9 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
             return false
         }
         // After Return, the old prompt stays until the prompt shell hands the line over.
-        let moving = d.entered > 0 && app.session.count == d.from && now < d.entered + MOVE_NS
-        let going = verb == "idle" && (app.first_queued() is .Some(_) || app.terms.any({ t => t.free && t.phase == .Running && t.root.is_empty() }))
-        if moving || going || !app.at_prompt() || !app.prompt_ready || app.waiting is .Some(_) {
+        let moving = d.entered > 0 && app.eng.session.count == d.from && now < d.entered + MOVE_NS
+        let going = verb == "idle" && (app.eng.first_queued() is .Some(_) || app.eng.terms.any({ t => t.free && t.phase == .Running && t.root.is_empty() }))
+        if moving || going || !app.eng.at_prompt() || !app.eng.prompt_ready || app.eng.waiting is .Some(_) {
             d.settled = 0
             return true
         }
@@ -71,9 +71,9 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
             app.event(mut input, e, "", now)
         }
     } else if verb == "enter" {
-        if app.at_prompt() {
+        if app.eng.at_prompt() {
             d.entered = now
-            d.from = app.session.count
+            d.from = app.eng.session.count
         }
         app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 13, ..ev }, "", now)
     } else if verb == "key" {
@@ -87,7 +87,7 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, a: nums[0].to_i32() * 16, b: nums[1].to_i32() * 16, ..ev }, "", now)
     } else if verb == "scroll" {
         app.up = std.f32.max(0.0, app.up + nums[0].to_f32())
-        app.dirty = true
+        app.eng.dirty = true
     } else if verb == "close" {
         app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_QUIT, ..ev }, "", now)
     } else if verb == "wait" {
@@ -101,15 +101,15 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
     } else if verb == "animate" {
         app.still = false
     } else if verb == "notice" {
-        let i: Option<u64> = if app.asker() is .Some(a) { .Some(a) } else { app.asking() }
+        let i: Option<u64> = if app.eng.asker() is .Some(a) { .Some(a) } else { app.eng.asking() }
         let (name, what) = if i is .Some(n) { app.notice_text(n) } else { ("", "nothing") }
         std.os.print("notice: $name|$what\n") ?? ()
     } else if verb == "found" {
         let said = "found: ${app.count_text()}"
-        for s in app.layout.spots { said = "$said|${app.cmds[s.ix].marks.len()}/${app.marks_shown(s.ix).len()}" }
+        for s in app.spots() { said = "$said|${app.eng.cmds[s.ix].card.marks.len()}/${app.marks_shown(s.ix).len()}" }
         std.os.print("$said\n") ?? ()
     } else if verb == "buttons" {
-        for s in app.layout.spots {
+        for s in app.spots() {
             let said = "buttons:"
             for (_, label, _, _) in app.buttons(s.ix) { said = "$said $label;" }
             std.os.print("$said\n") ?? ()
@@ -120,7 +120,7 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         for i in 0..rows.len() { std.os.print("${if rows[i].title { "#" } else if i == at { ">" } else if rows[i].on { "+" } else { "-" }} ${rows[i].label}|${if rows[i].key.is_empty() { "" } else { own_key(rows[i].key, rows[i].shift) }}\n") ?? () }
     } else if verb == "badges" {
         let said = "badges:"
-        for s in app.layout.spots { said = "$said ${"${app.badge(s.ix)}".replace("Badge.", "")}" }
+        for s in app.spots() { said = "$said ${"${app.badge(s.ix)}".replace("Badge.", "")}" }
         std.os.print("$said\n") ?? ()
     } else if verb == "copied" {
         std.os.print("copied: ${app.copy ?? "nothing"}\n") ?? ()

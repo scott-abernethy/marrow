@@ -1,7 +1,7 @@
 /// flesh's own small language: its syntax, and what a session remembers. It follows fish's documented
 /// language, and none of fish's code was used: see docs/flesh-shell.md.
 ///
-/// `caps: []` keeps it away from the machine. marrow/shell.blood is what runs things.
+/// `caps: []` keeps it away from the machine. engine/shell.blood is what runs things.
 Package {
     name: "lang"
     version: "0.1.0"

@@ -1,0 +1,290 @@
+/// The shell session. Marrow owns it, and shells come and go.
+///
+/// The *prompt shell* is the user's own zsh. It edits lines and draws the prompt, but runs nothing. Each
+/// line goes to a *runner*: a shell in a terminal of its own that already has the session's state. When
+/// the line ends, the runner writes what changed as a small file of shell code. The prompt shell and
+/// later runners load it. The shells' side is in `shell`, and docs/session.md explains the design.
+namespace engine
+
+pub struct Session {
+    /// The prompt shell's terminal.
+    home: i32 = -1
+    /// Commands started so far. The runner that is waiting has the next number.
+    count: u64 = 0
+    /// Lines that have really started, which leaves out any that are queued.
+    started: u64 = 0
+    /// Files that make the state when loaded in order.
+    log: Vec<str> = []
+    /// One file that the waiting runner is writing, to replace the first `whole_len` of them.
+    whole: str = ""
+    whole_len: u64 = 0
+    /// How the last line ended, which is what `$?` says in the next.
+    last: i64 = 0
+    /// Where the prompt shell waits for an answer.
+    answer: i32 = -1
+    /// Where it hears about changes made by lines that were let go.
+    pokes: i32 = -1
+    /// Runners started for cards that are running again.
+    extra: u64 = 0
+    /// The shell to run, and the environment that runners start with.
+    shell: str = ""
+    env: Vec<str> = []
+    /// What flesh gives a shell to do.
+    code: str = ""
+    /// Runners that died before they were used, since one last worked.
+    failures: u64 = 0
+}
+
+/// Changes to pile up before they are replaced by one file.
+priv const COMPACT: u64 = 40
+priv const TRIES: u64 = 3
+/// How long to hold keys for a prompt that isn't ready. Something in the user's setup may be asking a question.
+const KEYS_NS: u64 = 300_000_000
+
+/// Starts the runner for the next line, which loads the state while the user types.
+fn Engine.prepare<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs } {
+    if eng.flesh.on {
+        eng.flesh_fill()
+        return
+    }
+    let n = eng.session.count + 1
+    if eng.runner_for("$n") is .Some(i) { eng.terms[i].n = n } else { eng.session.failures += 1 }
+}
+
+/// Starts a runner, which waits to be given a line. Its files are named after it.
+fn Engine.runner_for<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, n: str) -> Option<u64> needs { Native, std.sys.Fs } {
+    if eng.flesh.on { return eng.flesh_take() }
+    let dir = eng.dir.clone()
+    // One that is still loading may be about to read the files that this removes.
+    let loading = eng.terms.any({ t => t.free && t.phase == .Running && !t.begun })
+    if !loading && !eng.session.whole.is_empty() && (try { std.sys.Fs.exists(eng.session.whole)? } catch { std.sys.IoError { .. } => false }) {
+        // The runner that wrote it had loaded the others, so nothing needs them now.
+        let log: Vec<str> = [eng.session.whole.clone()]
+        for i in 0..eng.session.log.len() {
+            if i < eng.session.whole_len { std.sys.Fs.remove(eng.session.log[i]) ?? () } else { log.push(eng.session.log[i].clone()) }
+        }
+        eng.session.log = log
+        eng.session.whole = ""
+    }
+    let env: Vec<str> = []
+    for e in eng.session.env { env.push(e.clone()) }
+    env.push("MARROW_RUN=$n")
+    if !loading && eng.session.log.len() > COMPACT && eng.session.whole.is_empty() {
+        eng.session.whole = "$dir/whole.$n"
+        eng.session.whole_len = eng.session.log.len()
+        env.push("MARROW_FULL=${eng.session.whole}")
+    }
+    // Each runner has a key of its own, so one command can't learn the key of a later one.
+    let key = random_key()
+    std.sys.write_text("$dir/key.$n", key) ?? ()
+    std.sys.write_text("$dir/line.$n", "") ?? () // made now, because the user's umask may be too strict
+    std.sys.write_text("$dir/state.$n", std.text.join(eng.session.log, "\n")) ?? ()
+    let go = Native.pipe(cstr("$dir/go.$n"))
+    let args = cstrs([eng.session.shell.clone(), "-il"])
+    let vars = cstrs(env)
+    let pid: i32 = -1
+    let fd = Native.spawn(mut args, mut vars, eng.rows.to_u32(), eng.cols.to_u32(), cstr(""), mut pid)
+    if fd < 0 {
+        eng.discard(n, go)
+        return .None
+    }
+    let _ = Native.watch(fd)
+    eng.terms.push(Term { fd, pid, name: n.clone(), go, marks: core.Splitter.new(key) })
+    .Some(eng.terms.len() - 1)
+}
+
+/// Gives a line to a runner that `runner_for` started, with a folder to run it in if not the session's.
+fn Engine.hand<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, id: str, input: str, cwd: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if eng.flesh.on {
+        eng.flesh_hand(i, id, input, if cwd.is_empty() { eng.here.clone() } else { cwd.clone() })
+        return
+    }
+    let name = eng.terms[i].name.clone()
+    let place = if cwd.is_empty() { "" } else { "${eng.dir}/late.$name" }
+    if !place.is_empty() { std.sys.write_text(place, "builtin cd -q -- ${quoted(cwd)}\n") ?? () }
+    std.sys.write_text("${eng.dir}/line.$name", input) ?? ()
+    let _ = Native.write(eng.terms[i].go, std.bytes.of_str("${eng.session.last} $id $place\n"))
+}
+
+fn Engine.discard<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, n: str, go: i32) needs { Native, std.sys.Fs } {
+    Native.close(go)
+    for f in ["key", "state", "go", "line", "plain", "run", "was", "now"] { std.sys.Fs.remove("${eng.dir}/$f.$n") ?? () }
+}
+
+priv fn Engine.runner<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, n: u64) -> Option<u64> {
+    for i in 0..eng.terms.len() { if eng.terms[i].n == n { return .Some(i) } }
+    .None
+}
+
+/// Tells the prompt shell how its line ended, and which file has the changes.
+priv fn Engine.answer<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, status: str, file: str) needs { Native } {
+    let _ = Native.write(eng.session.answer, std.bytes.of_str("$status $file\n"))
+}
+
+/// Keeps keys back until the terminal they are for is ready. Starts with any the last one didn't read.
+fn Engine.hold_keys<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, from: u64) needs { Native } {
+    let keys = Vec.filled<u8>(65536, 0)
+    let n = Native.take(eng.terms[from].fd, mut keys)
+    let all = std.slice.to_vec(keys[0..n])
+    all.push_bytes(eng.unsent(from))
+    if eng.waiting is .Some(w) { all.push_bytes(w) }
+    eng.waiting = .Some(all)
+    eng.release_at = 0
+}
+
+/// Sends the keys that were kept back.
+fn Engine.release<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native } {
+    eng.release_at = 0
+    if std.mem.replace(mut eng.waiting, .None) is .Some(w) { eng.keys(w) }
+}
+
+/// The prompt shell has read the user's files, so commands can start from the state it wrote down.
+fn Engine.ready<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs } {
+    if eng.session.log.len() > 0 { return }
+    eng.session.log.push("${eng.dir}/first")
+    Native.remember(eng.session.home)
+    eng.prepare()
+    eng.answer("ok", "")
+}
+
+/// The user entered a line, so gives it to the runner that is waiting.
+fn Engine.line<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, home: u64, n: u64, private: bool, changed: bool, cwd: str, input: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if n != eng.session.count + 1 { return }
+    if eng.runner(n) is .None {
+        eng.session.failures = 0
+        eng.prepare()
+    }
+    let late = if changed { "${eng.dir}/late.$n" } else { "" }
+    if changed { eng.session.log.push(late.clone()) } else { std.sys.Fs.remove("${eng.dir}/late.$n") ?? () }
+    eng.session.count = n
+    eng.hold_keys(home)
+    eng.hold(std.sys.Clock.now())
+    eng.terms[home].phase = .Away
+    eng.terms[home].pane = [eng.mold.blank(eng.rows, eng.cols)]
+    eng.prompt_ready = false
+    let leaving = input.trim() == "exit" || input.trim() == "logout"
+    let queue = !leaving && !eng.hurry && eng.holder() is .Some(_)
+    let word = eng.resume_word(input)
+    if word || queue {
+        // Nothing to run yet, so this runner isn't needed. A queued line gets a newer one.
+        if eng.runner(n) is .Some(i) {
+            eng.terms[i].n = 0
+            Native.kill(eng.terms[i].fd, eng.terms[i].pid)
+        }
+        eng.answer("0", "")
+        if word { eng.session.last = 0 } else { eng.enqueue(private, cwd, input) }
+        eng.prepare()
+        return
+    }
+    let id = "${std.time.wall_ns() / 1000}"
+    if eng.runner(n) is .Some(i) {
+        eng.start(i, id, private, cwd, input)
+        let _ = Native.write(eng.terms[i].go, std.bytes.of_str("${eng.session.last} $id $late\n"))
+    } else {
+        let rec = core.Record { id: id.clone(), input: input.clone(), cwd: cwd.clone(), source: .You, state: .Finished, exit: 127, started_ms: now_ms(), ended_ms: now_ms(), rows: eng.rows, cols: eng.cols }
+        let p = eng.mold.blank(eng.rows, eng.cols)
+        let ignored: Vec<Ask> = []
+        p.feed(std.bytes.of_str("marrow: could not start a shell, so this was not run"), 0, mut ignored)
+        p.freeze()
+        rec.lines = 1
+        eng.cmds.push(Cmd { rec, card: Card.fresh<C>(), private: true, view: [move p], face: eng.cmds.len() })
+        eng.back(127, "")
+    }
+}
+
+/// A line has ended. Gives the prompt shell its answer, and starts the next runner.
+fn Engine.ended<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, status: i64, changed: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if eng.terms[i].phase != .Running { return }
+    if eng.flesh.on {
+        eng.flesh_ended(i, status, changed)
+        return
+    }
+    if eng.terms[i].free {
+        eng.ended_free(i, status, changed)
+        return
+    }
+    eng.finish(i, status)
+    eng.terms[i].phase = .Left
+    eng.hold_keys(i)
+    let file = if changed { "${eng.dir}/delta.${eng.terms[i].name}" } else { "" }
+    if changed { eng.session.log.push(file.clone()) } else { std.sys.Fs.remove("${eng.dir}/delta.${eng.terms[i].name}") ?? () }
+    Native.remember(eng.terms[i].fd)
+    let _ = Native.write(eng.terms[i].go, std.bytes.of_str("taken\n"))
+    eng.back(status, file)
+    eng.hold(std.sys.Clock.now())
+    eng.session.failures = 0
+    eng.prepare()
+}
+
+/// Gives the prompt back while a line is still running. The line carries on in its card.
+fn Engine.let_go<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    eng.terms[i].free = true
+    eng.terms[i].shown = true
+    if eng.waiting is .None { eng.waiting = .Some(eng.unsent(i)) }
+    eng.back(0, "")
+    if !eng.flesh.on { eng.hold(std.sys.Clock.now()) }
+    eng.session.failures = 0
+    eng.prepare()
+}
+
+/// A line that was let go has ended. The prompt shell may be busy, so its changes wait there.
+priv fn Engine.ended_free<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, status: i64, changed: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let file = "${eng.dir}/delta.${eng.terms[i].name}"
+    if changed && eng.terms[i].root.is_empty() {
+        let cwd = if eng.find(eng.terms[i].cmd) is .Some(c) { eng.cmds[c].rec.cwd.clone() } else { "" }
+        // A queued line may start before the prompt shell can pass this on, so it goes in the state too.
+        // If a later line has already run, this one doesn't get to move the session: see _mw_poke.
+        if eng.latest(i) { eng.session.log.push(file.clone()) } else {
+            let kept = "${eng.dir}/kept.${eng.terms[i].name}"
+            std.sys.write_text(kept, "local _mw_at=$$PWD; _mw_load '$file'\n[[ $$_mw_at == ${quoted(cwd)} ]] || builtin cd -q -- $$_mw_at\n") ?? ()
+            eng.session.log.push(kept)
+        }
+        let _ = Native.write(eng.session.pokes, std.bytes.of_str("$file $cwd\n"))
+    } else {
+        std.sys.Fs.remove(file) ?? ()
+    }
+    eng.settle(i, status)
+    // Only now may it leave, because its terminal may have had keys that it didn't read.
+    let _ = Native.write(eng.terms[i].go, std.bytes.of_str("taken\n"))
+}
+
+fn Engine.back<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, status: i64, file: str) needs { Native } {
+    eng.session.last = status
+    if !eng.flesh.on { eng.answer("$status", file) }
+    eng.cur = eng.session.home
+    eng.dirty = true
+    if eng.flesh.on { eng.flesh_back() }
+}
+
+/// A runner's terminal has closed. False if the shell itself hasn't quite gone.
+fn Engine.gone<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    let how = Native.ended(eng.terms[i].pid)
+    if how < 0 { return false }
+    let n = eng.terms[i].n
+    eng.discard(eng.terms[i].name.clone(), eng.terms[i].go)
+    if eng.terms[i].phase == .Running && eng.terms[i].free {
+        eng.settle(i, if how >= 256 { how.to_i64() - 128 } else { how.to_i64() })
+    } else if eng.terms[i].phase == .Running {
+        // It ended without reporting. If it left by itself, the user has left the shell. If something
+        // killed it, that costs only what this line changed.
+        let status = if how >= 256 { how.to_i64() - 128 } else { how.to_i64() }
+        eng.finish(i, status)
+        eng.terms[i].phase = .Left
+        if how < 256 && !eng.flesh.on {
+            eng.answer("exit", "$status")
+        } else {
+            eng.back(status, "")
+            eng.prepare()
+            if eng.flesh.on { eng.flesh.stale = true }
+        }
+    } else if eng.terms[i].pooled {
+        // The user's startup files ended the shell. Trying again and again would do no good.
+        eng.session.failures += 1
+    } else if eng.terms[i].phase == .Empty && n == eng.session.count + 1 {
+        eng.session.failures += 1
+        eng.session.whole = ""
+        eng.terms[i].n = 0
+        if eng.session.failures < TRIES { eng.prepare() }
+    }
+    true
+}

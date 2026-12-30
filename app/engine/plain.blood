@@ -1,0 +1,60 @@
+/// A session with no window: an emulator that nobody sees. Programs still get answers from their terminal,
+/// and the engine can still tell when one takes over the screen.
+namespace engine
+
+pub struct Plain { term: vt.Terminal }
+
+pub fn Plain.new() -> Plain { Plain { term: terminal(1, 1) } }
+
+priv fn terminal(rows: u64, cols: u64) -> vt.Terminal {
+    vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(rows, cols), scrollback: vt.Scrollback.Lines(10_000), color_scheme: .Dark })
+}
+
+impl Screen for Plain {
+    fn blank(like: Plain, rows: u64, cols: u64) -> Plain { Plain { term: terminal(rows, cols) } }
+    fn feed(mut s: Plain, b: [u8], now: u64, mut asks: Vec<Ask>) {
+        s.term.feed(b)
+        let events: Vec<vt.Event> = []
+        s.term.drain_events(mut events)
+        for e in move events {
+            match move e {
+                .Reply(r) => asks.push(.Send(std.slice.to_vec(r.view_of())))
+                _ => {}
+            }
+        }
+    }
+    fn resize(mut s: Plain, rows: u64, cols: u64) { s.term.resize(rows, cols) }
+    fn freeze(mut s: Plain) {}
+    fn whole(s: Plain) -> bool { s.term.is_alt_screen() }
+    fn column(s: Plain) -> u64 { s.term.cursor().col }
+    fn lines(s: Plain) -> u64 { total_rows(s.term) }
+    fn rows_text(s: Plain) -> Vec<str> { screen_rows(s.term) }
+    fn text(s: Plain) -> str { s.term.format_plain(10_000) }
+}
+
+/// Nothing is kept beside a command when nobody looks at it.
+pub struct NoCard { priv none: u8 = 0 }
+impl Card for NoCard {
+    fn fresh() -> NoCard { NoCard {} }
+    fn again(c: NoCard) -> NoCard { NoCard {} }
+    fn restarted(mut c: NoCard) {}
+}
+
+// For any `Screen` that has one of these underneath.
+
+/// Rows that have something on them, not counting scrollback.
+pub fn used_rows(t: vt.Terminal, with_cursor: bool) -> u64 {
+    if t.is_alt_screen() { return t.rows() }
+    let least = if with_cursor { t.cursor().row + 1 } else { 0 }
+    let r = t.rows()
+    while r > least && t.row_text(r - 1).trim().is_empty() { r -= 1 }
+    r
+}
+
+pub fn total_rows(t: vt.Terminal) -> u64 { t.scrollback_len() + used_rows(t, false) }
+
+pub fn screen_rows(t: vt.Terminal) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in 0..used_rows(t, false) { out.push(t.row_text(r).trim().clone()) }
+    out
+}

@@ -53,10 +53,10 @@ test "long commands and folders are cut to fit" {
     assert wrap("a\n\nb", 9, 5) == ["a", "", "b"]
     assert wrap("héé héé", 4, 5) == ["héé ", "héé"]
     assert wrap("one\ntwo\nthree", 9, 2) == ["one", "two…"]
-    assert short_dir("/u/me", "/u/me", 40) == "~"
-    assert short_dir("/u/me/a/b", "/u/me", 40) == "~/a/b"
-    assert short_dir("/u/meow", "/u/me", 40) == "/u/meow"
-    assert short_dir("/u/me/projects", "/u/me", 6) == "…jects"
+    assert core.short_dir("/u/me", "/u/me", 40) == "~"
+    assert core.short_dir("/u/me/a/b", "/u/me", 40) == "~/a/b"
+    assert core.short_dir("/u/meow", "/u/me", 40) == "/u/meow"
+    assert core.short_dir("/u/me/projects", "/u/me", 6) == "…jects"
 }
 
 priv fn flesh(text: str) -> bool { try { settings_from(config.parse_toml_config(text, "c.toml")?, "c.toml").flesh } catch { config.Error { .. } => false } }

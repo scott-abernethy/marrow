@@ -7,7 +7,7 @@
 /// Programs get the terminal and a process group, as in any shell. Blocks, functions and builtins run in
 /// this process, so only one can run at a time. One that pipes into programs runs once they have started. One
 /// that pipes into another block runs to its end first, and what it wrote waits in a file with no name.
-namespace marrow
+namespace engine
 
 /// Where a command reads and writes. -1 is closed.
 @derive(Copy)

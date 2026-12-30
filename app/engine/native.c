@@ -26,16 +26,14 @@
 #include <sys/syscall.h>
 #else
 #include <mach-o/dyld.h>
-#include <objc/message.h>
-#include <objc/runtime.h>
 #include <sys/event.h>
 #endif
 
-extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
-
 static int kq = -1; /* the kqueue or epoll descriptor */
-static uint64_t ui_host;
-/* One wake at a time: cleared by the window before it reads, so none is lost. */
+/* Called on the thread that collects output, when there is something new. A window sets it. */
+static void (*wake)(void);
+void marrow_wake_with(void (*f)(void)) { wake = f; }
+/* One wake at a time: cleared by the engine before it reads, so none is lost. */
 static _Atomic int woken;
 
 static int cloexec(int fd) { return fd < 0 ? -1 : (fcntl(fd, F_SETFD, FD_CLOEXEC), fd); }
@@ -443,12 +441,11 @@ static void *watch(void *arg) {
         errno = 0;
         int n = wait_once();
         if (n < 0 && errno != EINTR) return NULL;
-        if (n > 0 && ui_host && !atomic_exchange(&woken, 1)) blood_ui_post_event(ui_host, 0x4d52, 0, 0, 0);
+        if (n > 0 && wake && !atomic_exchange(&woken, 1)) wake();
     }
 }
-int32_t marrow_watch_start(uint64_t host) {
+int32_t marrow_watch_start(void) {
     pthread_t t;
-    ui_host = host;
 #ifdef __linux__
     kq = epoll_create1(EPOLL_CLOEXEC);
 #else
@@ -507,34 +504,4 @@ void marrow_random(uint8_t *b, size_t n) {
     arc4random_buf(b, n);
     for (size_t i = 0; i < n; i++) b[i] = (uint8_t)"0123456789abcdef"[b[i] & 15];
     if (n) b[n - 1] = 0;
-}
-
-/* Shows the image at `path` in the Dock and the app switcher, which a program outside an .app bundle
-   can't declare any other way. Call it on the main thread, once the window is open.
-   Linux takes the icon from a .desktop file instead, so there this does nothing. */
-void marrow_icon(const uint8_t *path) {
-#ifndef __linux__
-    id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
-    id (*with)(id, SEL, const void *) = (id (*)(id, SEL, const void *))objc_msgSend;
-    id file = with((id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), path);
-    id image = file ? with(send((id)objc_getClass("NSImage"), sel_registerName("alloc")), sel_registerName("initWithContentsOfFile:"), file) : NULL;
-    if (!image) return;
-    id app = send((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
-    ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setApplicationIconImage:"), image);
-    ((void (*)(id, SEL))objc_msgSend)(image, sel_registerName("release"));
-#endif
-}
-
-/* True if nothing should move by itself: the user has turned on Reduce Motion, or no window can be seen.
-   Call it on the main thread. Linux has no one setting for this, so there it is always false. */
-int32_t marrow_still(void) {
-#ifndef __linux__
-    id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
-    id space = send((id)objc_getClass("NSWorkspace"), sel_registerName("sharedWorkspace"));
-    if (((BOOL (*)(id, SEL))objc_msgSend)(space, sel_registerName("accessibilityDisplayShouldReduceMotion"))) return 1;
-    id app = send((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
-    return !(((unsigned long (*)(id, SEL))objc_msgSend)(app, sel_registerName("occlusionState")) & 2); /* NSApplicationOcclusionStateVisible */
-#else
-    return 0;
-#endif
 }

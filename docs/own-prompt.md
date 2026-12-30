@@ -30,7 +30,7 @@ There is also a prototype that runs lines [in a shell of Marrow's own](flesh-she
 
 ## How the first version works
 
-- **The editor** is in [`line.blood`](../app/core/line.blood), and knows nothing about shells or terminals. The rest is in [`flesh.blood`](../app/marrow/flesh.blood).
+- **The editor** is in [`line.blood`](../app/core/line.blood), and knows nothing about shells or terminals. The prompt is in [`flesh.blood`](../app/marrow/flesh.blood), and running its lines in [`lines.blood`](../app/engine/lines.blood).
 - **Three fish shells wait**, with your startup files read. Each runs one line, then leaves. [`flesh.fish`](../app/shell/flesh.fish) is all the shell code: about 50 lines, against about 490 for zsh.
 - **Marrow compares the exported variables** before and after a line, and gives the changes to the next one.
 - **Completion** asks fish, with `complete -C`. Typing never waits for it.

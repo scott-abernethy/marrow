@@ -83,7 +83,7 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | Marrow runs the lines too, in a small language modelled on fish's | [On trial](flesh-shell.md) as `flesh-shell` since 31 December 2026, off by default |
 | Keep that language in this repo for now | Decided. It changes together with the window, and nothing else uses it |
 | Give that language its own package, and perhaps later its own repo | To evaluate, if it survives the trial. The package would sit beside `lang` and hold the code that runs lines, now in `app/marrow`. A repo makes sense only if another program wants it, or people want to run its scripts without Marrow |
-| Separate the session engine from the window, first in one process | In progress. See [the layers we want](architecture.md#the-layers-we-want) |
+| Separate the session engine from the window, first in one process | Done. See [the layers today](architecture.md#the-layers-today) and [the layers we want](architecture.md#the-layers-we-want) |
 | Let agents run commands through Marrow | Proposed. [Start with the history as data](agents.md#what-wed-build-in-order) |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |

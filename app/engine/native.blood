@@ -1,5 +1,5 @@
-/// Bindings for native.c, and small wrappers that keep C strings out of the rest of the app.
-namespace marrow
+/// Bindings for native.c, and small wrappers that keep C strings out of the rest of the engine.
+namespace engine
 
 pub extern service Native {
     fn spawn(mut args: [u8], mut env: [u8], rows: u32, cols: u32, dir: [u8], mut pid: i32) -> i32 = "marrow_spawn"
@@ -20,15 +20,13 @@ pub extern service Native {
     fn close(fd: i32) = "marrow_close"
     fn append(path: [u8]) -> i32 = "marrow_append"
     fn lock(path: [u8]) -> i32 = "marrow_lock"
-    fn watch_start(host: u64) -> i32 = "marrow_watch_start"
+    fn watch_start() -> i32 = "marrow_watch_start"
     fn watch(fd: i32) -> i32 = "marrow_watch"
     fn watch_file(path: [u8]) -> i32 = "marrow_watch_file"
     fn awake() = "marrow_awake"
     fn exe(mut into: [u8]) -> u64 = "marrow_exe"
     fn random(mut into: [u8]) = "marrow_random"
-    fn icon(path: [u8]) = "marrow_icon"
     fn search(path: [u8], words: [u8]) -> i32 = "marrow_search"
-    fn still() -> i32 = "marrow_still"
     // For flesh's own shell: see shell.c.
     fn sh_start(jobs: i32) -> i32 = "marrow_sh_start"
     fn sh_broke() -> i32 = "marrow_sh_broke"

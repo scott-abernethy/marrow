@@ -1,133 +1,6 @@
-/// The app's state, and what happens when terminals produce output.
-///
-/// Each command has a terminal of its own. While it runs, that terminal has a live emulator.
-/// When it ends, the emulator goes and the saved bytes are replayed if the card is looked at.
+/// The window's state. What happens in the session is the engine's: see engine/engine.blood. Here is what
+/// only someone looking at it needs, such as scrolling, searching and the replays of finished commands.
 namespace marrow
-
-/// One command in the list.
-pub struct Cmd {
-    rec: core.Record
-    /// A replay of the finished output, made when first shown.
-    view: Vec<ui.terminal.PaneState> = []
-    /// When the replay was last on screen, so the oldest can be dropped.
-    seen: u64 = 0
-    open: bool = false
-    /// Show the ordinary output even if an adapter understands it.
-    plain: bool = false
-    git: Option<core.GitStatus> = .None
-    file: i32 = -1
-    /// The last search that looked at this card, whether it has the words, and whether that took its output.
-    sought: u64 = 0
-    hit: bool = false
-    inside: bool = false
-    /// Where the words are in `view`, and the search they are for.
-    marks: Vec<vt.SearchMatch> = []
-    marked: u64 = 0
-    /// When it ran, in words. Worked out when first shown.
-    when: str = ""
-    /// Not saved, so `view` is the only copy.
-    private: bool = false
-    /// The record this card shows, which may be a later run. Meaningful for the first run only.
-    face: u64 = 0
-    /// A later run, shown in the first one's card and not in one of its own.
-    hidden: bool = false
-    /// Which run this is, and how many there are.
-    nth: u64 = 1
-    of: u64 = 1
-    /// The user went back to this run, so a newer one doesn't replace it.
-    pinned: bool = false
-    /// Rows a watch found changed, counted from the last.
-    changed: Vec<u64> = []
-    /// Why it couldn't be run, or run again.
-    trouble: str = ""
-    /// Waiting for earlier lines to end. It isn't saved until it starts.
-    queued: bool = false
-    /// It was here before this window opened.
-    old: bool = false
-}
-
-@derive(Copy, Eq, Show)
-pub enum Phase {
-    /// A runner that is getting ready, or waiting for a line.
-    Empty
-    /// The prompt shell, at its prompt.
-    Prompt
-    /// The prompt shell, while a runner has its line.
-    Away
-    Running
-    /// The line has ended. A job may still be printing here.
-    Left
-}
-
-pub struct Term {
-    fd: i32
-    phase: Phase = .Empty
-    /// For a runner: its process, its number, and where it waits to be told things.
-    pid: i32 = -1
-    n: u64 = 0
-    /// For a line that has started: how many had by then. See `App.latest`.
-    seq: u64 = 0
-    /// Later lines don't wait for this one.
-    aside: bool = false
-    go: i32 = -1
-    /// The line's own output has begun.
-    begun: bool = false
-    cmd: str = ""
-    pane: Vec<ui.terminal.PaneState> = []
-    marks: core.Splitter
-    /// Bytes the terminal wasn't ready to accept.
-    /// What is still to be sent to it. The first `sent` bytes have been.
-    tx: Vec<u8> = []
-    sent: u64 = 0
-    ended: bool = false
-    /// Names its files: its number, or a letter and a number when it is running a card again.
-    name: str = ""
-    /// The prompt is free while this runs, so it has the keys only if `cur` says so.
-    free: bool = false
-    /// The first run of the card this is running again. Empty for an ordinary line.
-    root: str = ""
-    begun_at: u64 = 0
-    output_at: u64 = 0
-    printed: bool = false
-    /// Shown in its card. A card that is running again keeps its last result for a moment.
-    shown: bool = false
-    /// Started by a watch, which only keeps a result that differs, and until then keeps it here.
-    watch: bool = false
-    out: Vec<u8> = []
-    /// What it was last seen doing with the keyboard, and when it last wanted it: see runs.blood.
-    asking: bool = false
-    /// It is waiting for a line, whether or not it has the keyboard. This is only for its icon.
-    stuck: bool = false
-    wanted_at: u64 = 0
-    /// The program that took over the screen or keyboard. It keeps them until it ends.
-    owner: i32 = 0
-    /// The user took the keys away, so it doesn't get them again unless they say so.
-    left: bool = false
-    /// Part of a line has been typed into it, and not sent.
-    typed: bool = false
-    /// Stop has been pressed once, so pressing it again ends it by force.
-    stopping: bool = false
-    /// Forget it entirely.
-    discard: bool = false
-    /// For flesh: waiting for a line, and past the user's startup files.
-    pooled: bool = false
-    ready: bool = false
-    /// The changes and folder its line started with, when, and whether what it changed has been kept.
-    given: Vec<(str, Option<str>)> = []
-    at: str = ""
-    handed_at: u64 = 0
-    absorbed: bool = false
-}
-
-/// The last card deleted. Nothing of it is on disk, so it is only here, and only for a moment.
-pub struct Deleted {
-    input: str
-    cmds: Vec<Cmd> = []
-    /// Where each was in the list, and what it had printed.
-    places: Vec<u64> = []
-    outputs: Vec<Vec<u8>> = []
-    until: u64
-}
 
 pub struct Look {
     metrics: ui.terminal.CellMetrics
@@ -138,46 +11,20 @@ pub struct Look {
 }
 
 pub struct App {
-    store: Store
-    cmds: Vec<Cmd> = []
-    terms: Vec<Term> = []
-    /// The terminal that gets the keys.
-    cur: i32 = -1
-    dir: str
-    session: Session = Session {}
-    flesh: Flesh = Flesh {}
+    eng: engine.Engine<Pane, Shown>
+    /// flesh's prompt: the line being typed, and what is offered for it.
+    edit: Edit = Edit {}
     look: Look
     win_w: f32
     win_h: f32
-    rows: u64 = 24
-    cols: u64 = 80
     /// How far the list is scrolled up from its end, in points.
     up: f32 = 0.0
     layout: Layout = Layout {}
-    selected: str = ""
-    /// The selected card is running, so it has the keys and shows them itself. The prompt stays in view.
-    inline: bool = false
-    /// A command ended while a line was being typed into it. Until this time, the rest of the line is dropped.
-    stray_until: u64 = 0
-    /// Something has been typed at this prompt.
-    touched: bool = false
-    /// The line being entered shouldn't be queued.
-    hurry: bool = false
-    /// When a command took the keys by itself.
-    taken_at: u64 = 0
-    looked_at: u64 = 0
-    watches: Vec<Watch> = []
-    /// The card to run again, once the event is dealt with.
-    wanted: str = ""
     /// Where the pointer is. Less than 0 when it is outside the window.
     mouse_x: f32 = -1.0
     mouse_y: f32 = -1.0
     /// The card whose menu is open, by its first run.
     menu: str = ""
-    /// The folder the prompt is in, the user's home folder, and the git branch if there is one.
-    here: str = ""
-    home: str = ""
-    branch: str = ""
     /// The last card from before this window opened.
     seam: Option<u64> = .None
     /// When the frame was made, and the seconds that running commands had taken by then.
@@ -196,293 +43,51 @@ pub struct App {
     seeking: bool = false
     /// The result opened from a search. Its matches stay marked while it is selected.
     kept: str = ""
-    /// Keys pressed while no terminal is ready for them, and when to stop waiting for a slow prompt.
-    waiting: Option<Vec<u8>> = .None
-    release_at: u64 = 0
-    /// The prompt is complete, not half printed.
-    prompt_ready: bool = false
     prompt_rows: u64 = 1
-    /// Nothing is drawn until this time, unless the prompt comes back first. See `App.hold`.
-    held_until: u64 = 0
     /// Frames drawn, for tests.
     frames: u64 = 0
-    saving: bool = true
+    /// Nothing had been saved when the window opened.
     welcome: bool = false
     copy: Option<str> = .None
     want_paste: bool = false
     resize_at: u64 = 0
-    index_pos: u64 = 0
-    index_inode: u64 = 0
-    dirty: bool = true
-    more: bool = false
-    quit: bool = false
     /// Asked to quit while something runs, and waiting to be told again.
     leaving: bool = false
-    deleted: Option<Deleted> = .None
     frame: u64 = 0
 }
 
-const FONT_PT: f32 = 13.0
-const BUDGET: u64 = 1_048_576
-/// Too short to notice as a delay, but longer than most commands and prompts take.
-priv const HOLD_NS: u64 = 100_000_000
-/// How long a deleted card can be brought back.
-priv const UNDO_NS: u64 = 10_000_000_000
+/// The cards in view. None are, from when the engine changes the list until it is laid out again.
+fn App.spots(app: App) -> [Spot] { app.layout.spots[0..if app.layout.order == app.eng.order { app.layout.spots.len() } else { 0 }] }
 
-fn App.new_pane(app: App, rows: u64, cols: u64) -> ui.terminal.PaneState {
-    let kind: ui.terminal.ThemeKind = if app.look.theme.light { .Light } else { .Dark }
-    let p = ui.terminal.PaneState.with_scrollback(rows, cols, kind, 10_000, ui.terminal.HostPlatform.current())
-    p.set_custom_theme(app.look.theme.terminal(), kind)
-    p.set_metrics(app.look.metrics, FONT_PT)
-    p.bold_face = app.look.bold
-    // A blinking cursor would keep an idle window drawing.
-    p.cursor_blink_enabled = false
-    p.bg_alpha = 0.0 // the card shows through
-    p
-}
-
-fn App.find(app: App, id: str) -> Option<u64> {
-    let i = app.cmds.len()
-    while i > 0 {
-        i -= 1
-        if app.cmds[i].rec.id == id { return .Some(i) }
+/// Does what the engine left for the window. Call it after anything that may have used the engine.
+fn App.pick_up(mut app: App) {
+    if app.eng.to_end {
+        app.eng.to_end = false
+        app.up = 0.0
     }
-    .None
-}
-
-fn App.term_at(app: App, fd: i32) -> Option<u64> {
-    for i in 0..app.terms.len() { if app.terms[i].fd == fd { return .Some(i) } }
-    .None
-}
-
-/// Reads what the terminals have printed, up to a limit so that typing never waits for long.
-fn App.pump(mut app: App, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
-    app.more = false
-    let left = BUDGET
-    let buf = Vec.filled<u8>(65536, 0)
-    let i: u64 = 0
-    while i < app.terms.len() {
-        loop {
-            if left == 0 {
-                app.more = true
-                break
-            }
-            if app.terms[i].fd < 0 { break }
-            let n = Native.read(app.terms[i].fd, mut buf)
-            if n == 0 { break }
-            if n < 0 {
-                app.terms[i].ended = true
-                break
-            }
-            left -= std.num.min(left, n.to_u64())
-            let pieces: Vec<core.Piece> = []
-            app.terms[i].marks.feed(buf[0..n.to_u64()], mut pieces)
-            for p in move pieces { app.piece(i, move p, now) }
-        }
-        app.flush(i)
-        i += 1
-    }
-    app.sweep()
-}
-
-/// Lets go of terminals that have ended. If it was the prompt shell's, the window closes.
-priv fn App.sweep(mut app: App) needs { Native, std.sys.Clock, std.sys.Fs } {
-    let i: u64 = 0
-    while i < app.terms.len() {
-        if app.terms[i].ended && app.terms[i].fd == app.session.home {
-            app.quit = true
-            return
-        }
-        if app.terms[i].ended && app.gone(i) {
-            if app.find(app.terms[i].cmd) is .Some(c) { app.close_file(c) }
-            Native.close(app.terms[i].fd)
-            try { let _ = app.terms.remove(i)? } catch { std.NotFound { .. } => return }
-        } else {
-            i += 1
+    let asks = std.mem.replace(mut app.eng.asks, [])
+    for a in move asks {
+        match move a {
+            .Copy(t) => { app.copy = .Some(t) }
+            .Paste => { app.want_paste = true }
+            _ => {}
         }
     }
 }
 
-fn App.close_file(mut app: App, c: u64) needs { Native } {
-    Native.close(app.cmds[c].file)
-    app.cmds[c].file = -1
-}
-
-/// Keeps the last frame on screen while the shell is between prompts. A quick command then goes
-/// straight to its result, and the prompt doesn't vanish and come back within a few frames.
-fn App.hold(mut app: App, now: u64) {
-    app.prompt_ready = false
-    app.held_until = now + HOLD_NS
-}
-
-priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
-    match move p {
-        .Output(b) => app.output(i, b, now)
-        .Mark(.Accept) => { if app.terms[i].phase == .Prompt { app.hold(now) } }
-        .Mark(.Line { n, private, changed, cwd, input }) => { if app.terms[i].fd == app.session.home { app.line(i, n, private, changed, cwd, input) } }
-        .Mark(.Typed(b)) => {
-            // It went to the prompt shell before the line did, so it goes first.
-            if app.waiting is .Some(w) {
-                b.push_bytes(w)
-                app.waiting = .Some(b)
-            } else {
-                app.keys(b)
-            }
-        }
-        .Mark(.Start { cwd }) => {
-            app.terms[i].begun = true
-            if app.flesh.on { app.terms[i].out = [] }
-            app.terms[i].begun_at = now
-            app.terms[i].wanted_at = now
-            // Keys stay held until it is known whether the line wants them: see `App.look`.
-            if app.terms[i].free && app.find(app.terms[i].cmd) is .Some(c) {
-                app.cmds[c].rec.started_ms = now_ms()
-                // An earlier line may have moved a queued one to another folder.
-                if !cwd.is_empty() { app.cmds[c].rec.cwd = cwd }
-            }
-        }
-        .Mark(.Done { status, changed }) => app.ended(i, status, changed)
-        .Mark(.Prompt) => {
-            app.terms[i].phase = .Prompt
-            app.hurry = false
-            app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
-            app.hold(now)
-            if app.waiting is .Some(_) { app.release_at = now + KEYS_NS }
-            app.dirty = true
-        }
-        .Mark(.Edit) => {
-            app.prompt_ready = true
-            app.held_until = 0
-            app.touched = false
-            if app.cur == app.session.home { app.release() }
-            app.dirty = true
-        }
-        .Mark(.Ready) => { if app.flesh.on { app.flesh_ready(i) } else { app.ready() } }
-        .Mark(.At { cwd }) => {
-            if app.terms[i].fd == app.session.home {
-                app.here = cwd
-                app.look_around()
-            }
-        }
-    }
-}
-
-fn App.output(mut app: App, i: u64, b: [u8], now: u64) needs { Native, std.sys.Clock } {
-    let phase = app.terms[i].phase
-    // Until its line starts, what a runner prints is only its own editor.
-    if phase == .Empty || (phase == .Running && !app.terms[i].begun) {
-        // Startup files that ask something have to be seen: see `flesh_tend`.
-        if app.flesh.on && app.terms[i].out.len() < 4096 { app.terms[i].out.push_bytes(b) }
-        return
-    }
-    if phase == .Running || phase == .Left {
-        if app.find(app.terms[i].cmd) is .Some(c) {
-            app.terms[i].printed = true
-            app.terms[i].output_at = now
-            if app.terms[i].watch { app.keep_watch(i, c, b) } else { app.keep(c, b) }
-            if phase == .Left && !app.cmds[c].private { app.cmds[c].view = [] }
-        }
-    }
-    let actions: Vec<ui.terminal.PaneAction> = []
-    if app.terms[i].pane.len() > 0 { app.terms[i].pane[0].feed_deferred(b, now, mut actions) }
-    app.act(i, move actions)
-    if !app.terms[i].free || app.terms[i].shown { app.dirty = true }
-}
-
-/// Saves output as it arrives, so a crash loses nothing that was on screen.
-fn App.keep(mut app: App, c: u64, b: [u8]) needs { Native } {
-    let room = core.Limits {}.per_command - std.num.min(app.cmds[c].rec.bytes, core.Limits {}.per_command)
-    let n = std.num.min(room, b.len())
-    if n < b.len() { app.cmds[c].rec.cut = true }
-    if app.cmds[c].file < 0 || n == 0 { return }
-    let _ = Native.write(app.cmds[c].file, b[0..n])
-    app.cmds[c].rec.bytes += n
-}
-
-/// Puts a new command in the list, with terminal `i` as the live one.
-fn App.start(mut app: App, i: u64, id: str, private: bool, cwd: str, input: str) needs { Native, std.sys.Fs, std.sys.Clock } {
-    let quiet = private || !app.saving
-    let c = Cmd {
-        rec: core.Record { id: id.clone(), input: input.clone(), cwd: cwd.clone(), source: .You, started_ms: now_ms(), rows: app.rows, cols: app.cols },
-        private: quiet,
-    }
-    if !quiet {
-        c.file = Native.append(cstr(app.store.out(id)))
-        app.store.save(c.rec)
-    }
-    c.face = app.cmds.len()
-    app.cmds.push(c)
-    app.welcome = false
-    app.terms[i].phase = .Running
-    app.terms[i].cmd = id.clone()
-    app.session.started += 1
-    app.terms[i].seq = app.session.started
-    app.terms[i].aside = app.hurry
-    app.hurry = false
-    app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
-    app.cur = app.terms[i].fd
-    app.inline = false
-    app.up = 0.0
-    app.selected = ""
-    app.dirty = true
-}
-
-fn App.finish(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
-    let .Some(c) = app.find(app.terms[i].cmd) else { return }
-    if app.cmds[c].rec.state != .Running { return }
-    app.cmds[c].rec.state = .Finished
-    app.cmds[c].rec.exit = status
-    app.cmds[c].rec.ended_ms = now_ms()
-    let pane = std.mem.replace(mut app.terms[i].pane, [])
-    if pane.len() > 0 {
-        app.cmds[c].rec.lines = total_rows(pane[0])
-        if app.cmds[c].private {
-            hide_cursor(mut pane[0])
-            app.cmds[c].view = move pane
-        } else {
-            app.cmds[c].view = []
-        }
-    }
-    if !app.cmds[c].private { app.store.save(app.cmds[c].rec) }
-    app.look_around() // it may have switched branches
-}
-
-/// Finds out which git branch the prompt's folder is on.
-fn App.look_around(mut app: App) needs { std.sys.Fs } {
-    let is_now = branch_of(app.here)
-    if is_now != app.branch { app.dirty = true }
-    app.branch = is_now
-}
-
-/// The branch, or the start of the commit if there is none. Empty outside a repository. This reads git's
-/// own file, because running git for every prompt would be slow.
-fn branch_of(dir: str) -> str needs { std.sys.Fs } {
-    let at = dir.clone()
-    while at.starts_with("/") {
-        let head = std.sys.Fs.read_text("$at/.git/HEAD") ?? ""
-        if head.is_empty() {
-            // In a worktree or submodule, .git is a file that says where the folder is.
-            let link = (std.sys.Fs.read_text("$at/.git") ?? "").trim().clone()
-            if link.starts_with("gitdir: ") {
-                let to = link[8..link.len()].clone()
-                head = std.sys.Fs.read_text(if to.starts_with("/") { "$to/HEAD" } else { "$at/$to/HEAD" }) ?? ""
-            }
-        }
-        let said = head.trim().clone()
-        if said.starts_with("ref: refs/heads/") { return said[16..said.len()].clone() }
-        if said.len() >= 7 { return said[0..7].clone() }
-        if at == "/" { return "" }
-        at = std.path.parent(at) ?? "/"
-    }
-    ""
+/// Brings back the card that was just deleted. True if there was one.
+fn App.undelete(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock, engine.Native } {
+    if !app.eng.undelete() { return false }
+    if app.eng.find(app.eng.selected) is .Some(c) { app.reveal(c) }
+    true
 }
 
 /// Asks for a frame each time a running command has taken another second.
 fn App.tick(mut app: App, now: u64) {
     app.now = now
     let sum: u64 = 0
-    for i in 0..app.terms.len() { sum += app.seconds(i) }
-    if sum != app.ticks { app.dirty = true }
+    for i in 0..app.eng.terms.len() { sum += app.seconds(i) }
+    if sum != app.ticks { app.eng.dirty = true }
     app.ticks = sum
 }
 
@@ -493,175 +98,36 @@ priv const BEAT_NS: u64 = 100_000_000
 /// Asks for a frame when the pulse has moved on.
 fn App.pulse(mut app: App, now: u64) {
     let beat = if app.still || !app.pulses() { 0 } else { now / BEAT_NS % PULSE }
-    if beat != app.beat { app.dirty = true }
+    if beat != app.beat { app.eng.dirty = true }
     app.beat = beat
 }
 
 /// True if a command is running, and its card is in view.
 fn App.pulses(app: App) -> bool {
-    if app.layout.full || !app.busy() { return false }
-    for i in 0..app.terms.len() {
-        let t = app.terms[i]
+    if app.layout.full || !app.eng.busy() { return false }
+    for i in 0..app.eng.terms.len() {
+        let t = app.eng.terms[i]
         if t.phase != .Running || !t.begun || t.watch { continue }
-        for s in app.layout.spots { if (app.cmds[s.ix].rec.id == t.cmd || root_of(app.cmds[s.ix].rec) == t.root) && app.badge(s.ix) == .Running { return true } }
+        for s in app.spots() { if (app.eng.cmds[s.ix].rec.id == t.cmd || engine.root_of(app.eng.cmds[s.ix].rec) == t.root) && app.badge(s.ix) == .Running { return true } }
     }
     false
 }
 
 /// How long a command has been running. A watch comes and goes too quickly for that to say anything.
 fn App.seconds(app: App, i: u64) -> u64 {
-    let t = app.terms[i]
+    let t = app.eng.terms[i]
     if t.phase != .Running || !t.begun || t.watch || app.now < t.begun_at { 0 } else { (app.now - t.begun_at) / 1_000_000_000 }
-}
-
-fn hide_cursor(mut p: ui.terminal.PaneState) {
-    let ignored: Vec<ui.terminal.PaneAction> = []
-    p.feed(std.bytes.of_str("\u{1b}[?25l"), 0, mut ignored)
-}
-
-/// Rows that have something on them, not counting scrollback.
-fn used_rows(p: ui.terminal.PaneState, with_cursor: bool) -> u64 {
-    let t = p.term
-    if t.is_alt_screen() { return t.rows() }
-    let least = if with_cursor { t.cursor().row + 1 } else { 0 }
-    let r = t.rows()
-    while r > least && t.row_text(r - 1).trim().is_empty() { r -= 1 }
-    r
-}
-
-fn total_rows(p: ui.terminal.PaneState) -> u64 { p.term.scrollback_len() + used_rows(p, false) }
-
-/// Carries out what an emulator asked for. Only live terminals may ask.
-fn App.act(mut app: App, i: u64, move actions: Vec<ui.terminal.PaneAction>) needs { Native } {
-    for a in move actions {
-        match move a {
-            .SendBytes(b) => app.send(i, b.view_of())
-            .ResizePty { size, .. } => Native.resize(app.terms[i].fd, size.rows.to_u32(), size.cols.to_u32())
-            .CopyText(t) => { app.copy = .Some(t) }
-            .RequestPaste => { app.want_paste = true }
-            _ => {}
-        }
-    }
-}
-
-/// Writes to a terminal, keeping whatever it can't take yet.
-fn App.send(mut app: App, i: u64, b: [u8]) needs { Native } {
-    app.terms[i].tx.push_bytes(b)
-    app.flush(i)
-}
-
-fn App.flush(mut app: App, i: u64) needs { Native } {
-    let len = app.terms[i].tx.len()
-    if len == 0 { return }
-    let n = Native.write(app.terms[i].fd, app.terms[i].tx[app.terms[i].sent..len])
-    if n >= 0 { app.terms[i].sent += n.to_u64() }
-    if n >= 0 && app.terms[i].sent < len {
-        // It takes about 1 KB at a time, so waiting for a set time after each would make a big paste very slow.
-        Native.room(app.terms[i].fd)
-        return
-    }
-    let _ = app.unsent(i)
-}
-
-/// Takes back what a terminal hasn't been sent yet.
-fn App.unsent(mut app: App, i: u64) -> Vec<u8> {
-    let from = std.mem.replace(mut app.terms[i].sent, 0)
-    let tx = std.mem.replace(mut app.terms[i].tx, [])
-    if from == 0 { tx } else { std.slice.to_vec(tx[from..tx.len()]) }
-}
-
-/// Sends the user's keys, unless the terminal they are for isn't ready.
-fn App.keys(mut app: App, b: [u8]) needs { Native } {
-    if app.waiting is .Some(w) {
-        let all = std.slice.to_vec(w)
-        all.push_bytes(b)
-        app.waiting = .Some(all)
-    } else if app.fleshed() {
-        if b.len() == 0 { return }
-        app.flesh.typed.push_bytes(b)
-        app.touched = true
-        app.deselect()
-        app.dirty = true
-    } else if app.live() is .Some(i) {
-        if b.len() > 0 {
-            if app.cur == app.session.home {
-                app.touched = true
-                // Someone who types at the prompt has finished with the card, so Marrow's keys are about the line.
-                app.deselect()
-            } else {
-                // Return, Ctrl-C, Ctrl-D, Ctrl-U and Ctrl-Z leave nothing waiting to be sent.
-                let z = b[b.len() - 1]
-                app.terms[i].typed = Native.clear_key(app.cur) != 0 && z != 13 && z != 10 && z != 3 && z != 4 && z != 21 && z != 26
-            }
-        }
-        app.send(i, b)
-    }
-}
-
-fn App.deselect(mut app: App) {
-    if app.selected.is_empty() { return }
-    app.selected = ""
-    app.dirty = true
-}
-
-fn App.at_prompt(app: App) -> bool {
-    if app.term_at(app.cur) is .Some(i) { app.terms[i].phase == .Prompt } else { false }
-}
-
-/// Puts text at the prompt without running it.
-fn App.insert(mut app: App, text: str, now: u64) needs { Native } {
-    if app.at_prompt() { app.keys(std.bytes.of_str("\u{1b}[200~${text}\u{1b}[201~")) }
-}
-
-/// Picks up commands saved by agents and by other Marrow windows.
-fn App.sync(mut app: App) needs { std.sys.Fs } {
-    let stat: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(app.store.index())?) } catch { std.sys.IoError { .. } => .None }
-    let .Some(st) = stat else { return }
-    if st.inode == app.index_inode && st.len == app.index_pos { return }
-    // Usually lines were only added, so read just those. A new file means some were deleted.
-    let from = if st.inode == app.index_inode && st.len > app.index_pos { app.index_pos } else { 0 }
-    let rs = app.store.load_from(from, st.len)
-    app.index_inode = st.inode
-    app.index_pos = st.len
-    let again = false
-    for r in move rs {
-        if !r.again.is_empty() { again = true }
-        if app.find(r.id) is .Some(i) {
-            if app.cmds[i].rec.source == .Agent || app.cmds[i].rec.state == .Lost {
-                if app.cmds[i].rec != r {
-                    app.cmds[i].rec = r
-                    app.cmds[i].view = []
-                    app.dirty = true
-                }
-            }
-        } else {
-            app.cmds.push(Cmd { rec: r, face: app.cmds.len() })
-            app.dirty = true
-        }
-    }
-    if again { app.regroup() }
-}
-
-/// Reads the saved list when the app opens. Anything still marked as running was interrupted,
-/// unless another window is running it, in which case that window will say when it ends.
-fn App.restore(mut app: App) needs { std.sys.Fs } {
-    app.sync()
-    for i in 0..app.cmds.len() {
-        if app.cmds[i].rec.state == .Running && app.cmds[i].rec.source == .You { app.cmds[i].rec.state = .Lost }
-        app.cmds[i].old = true
-    }
-    app.welcome = app.cmds.len() == 0
 }
 
 /// Replays a finished command so it can be drawn.
 fn App.load_view(mut app: App, c: u64, rows: u64) needs { std.sys.Fs } {
-    if app.cmds[c].view.get_view(0) is .Some(p) && p.term.rows() == std.num.max(1, std.num.min(rows, app.cmds[c].rec.lines)) { return }
-    if app.cmds[c].private { return }
-    let r = app.cmds[c].rec
-    let raw = app.store.output(r.id)
-    if core.is_git_status(r.input) { app.cmds[c].git = core.git_status(core.plain(raw)) }
-    let from = if raw.len() > 1_048_576 && !app.cmds[c].open { raw.len() - 262_144 } else { 0 }
-    let p = app.new_pane(r.rows, r.cols)
+    if app.eng.cmds[c].view.get_view(0) is .Some(p) && p.ui.term.rows() == std.num.max(1, std.num.min(rows, app.eng.cmds[c].rec.lines)) { return }
+    if app.eng.cmds[c].private { return }
+    let r = app.eng.cmds[c].rec
+    let raw = app.eng.store.output(r.id)
+    if core.is_git_status(r.input) { app.eng.cmds[c].card.git = core.git_status(core.plain(raw)) }
+    let from = if raw.len() > 1_048_576 && !app.eng.cmds[c].card.open { raw.len() - 262_144 } else { 0 }
+    let p = app.eng.mold.blank(r.rows, r.cols).ui
     let ignored: Vec<ui.terminal.PaneAction> = []
     if r.source == .Agent {
         p.feed(std.bytes.of_str(core.plain(raw).replace("\n", "\r\n")), 0, mut ignored)
@@ -669,130 +135,103 @@ fn App.load_view(mut app: App, c: u64, rows: u64) needs { std.sys.Fs } {
         p.feed(raw[from..raw.len()], 0, mut ignored)
     }
     if p.term.is_alt_screen() { p.feed(std.bytes.of_str("\u{1b}[?1049l"), 0, mut ignored) }
-    app.cmds[c].rec.lines = total_rows(p)
+    app.eng.cmds[c].rec.lines = engine.total_rows(p.term)
     // Shrinking keeps the cursor in view, so put it on the last line that has something.
-    p.feed(std.bytes.of_str("\u{1b}[r\u{1b}[?6l\u{1b}[${std.num.max(1, used_rows(p, false))};1H"), 0, mut ignored)
-    set_size(mut p, app.look.metrics, std.num.max(1, std.num.min(rows, total_rows(p))), app.cols)
+    p.feed(std.bytes.of_str("\u{1b}[r\u{1b}[?6l\u{1b}[${std.num.max(1, engine.used_rows(p.term, false))};1H"), 0, mut ignored)
+    set_size(mut p, std.num.max(1, std.num.min(rows, engine.total_rows(p.term))), app.eng.cols)
     hide_cursor(mut p)
-    app.cmds[c].view = [move p]
-    app.cmds[c].marks = []
-    app.cmds[c].marked = 0
-}
-
-/// Resizes an emulator at once, skipping the pause meant for dragging a window's edge.
-fn set_size(mut p: ui.terminal.PaneState, m: ui.terminal.CellMetrics, rows: u64, cols: u64) -> Vec<ui.terminal.PaneAction> {
-    let out: Vec<ui.terminal.PaneAction> = []
-    let w = cols.to_f32() * m.cell_w + m.pad_x * 2.0 + 0.5
-    let h = rows.to_f32() * m.cell_h + m.pad_y * 2.0 + 0.5
-    p.handle_input(.Resize { width_pt: w, height_pt: h }, 1, mut out)
-    p.tick(1_000_000_000, mut out)
-    out
-}
-
-fn App.output_text(mut app: App, c: u64) -> str needs { std.sys.Fs } {
-    if app.cmds[c].private {
-        return if app.cmds[c].view.get_view(0) is .Some(p) { p.term.format_plain(10_000) } else { "" }
-    }
-    core.plain(app.store.output(app.cmds[c].rec.id))
-}
-
-fn App.delete(mut app: App, c: u64) needs { std.sys.Fs, std.sys.Clock, Native } {
-    if app.cmds[c].rec.state == .Running && !app.cmds[c].queued { return }
-    // The whole card goes, with every run of it.
-    let root = root_of(app.cmds[c].rec)
-    app.abandon(root)
-    let kept = Deleted { input: app.cmds[c].rec.input.clone(), until: std.sys.Clock.now() + UNDO_NS }
-    let ids: Vec<str> = []
-    for i in 0..app.cmds.len() {
-        if root_of(app.cmds[i].rec) != root { continue }
-        app.close_file(i)
-        ids.push(app.cmds[i].rec.id.clone())
-        // A run in progress ends here, so there is nothing of it to bring back.
-        if app.cmds[i].rec.state == .Running && !app.cmds[i].queued { continue }
-        kept.places.push(i)
-        kept.outputs.push(if app.cmds[i].private || app.cmds[i].queued { [] } else { app.store.output(app.cmds[i].rec.id) })
-    }
-    app.store.forget(ids)
-    // From the end, so that the places stay right.
-    let n = kept.places.len()
-    while n > 0 {
-        n -= 1
-        try { kept.cmds.push(app.cmds.remove(kept.places[n])?) } catch { std.NotFound { .. } => return }
-    }
-    kept.cmds.reverse()
-    app.drop_cmds(ids)
-    app.deleted = .Some(kept)
-    app.selected = ""
-    app.dirty = true
-}
-
-/// Brings back the card that was just deleted. True if there was one.
-fn App.undelete(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock, Native } {
-    let .Some(d) = std.mem.replace(mut app.deleted, .None) else { return false }
-    let back: Vec<core.Record> = []
-    let outputs: Vec<Vec<u8>> = []
-    let at: u64 = 0
-    for c in move d.cmds {
-        if !c.private && !c.queued {
-            back.push(c.rec.clone())
-            outputs.push(d.outputs[at].clone())
-        }
-        app.selected = c.rec.id.clone()
-        app.cmds.insert(std.num.min(d.places[at], app.cmds.len()), move c) ?? ()
-        at += 1
-    }
-    if back.len() > 0 { app.store.put_back(back, outputs) }
-    app.regroup()
-    app.advance() // it may have been queued, and its turn may have come
-    if app.find(app.selected) is .Some(c) { app.reveal(c) }
-    app.dirty = true
-    true
-}
-
-/// What closing the window would end: commands that are running, paused, watched or queued.
-fn App.unfinished(app: App) -> Vec<str> {
-    let out: Vec<str> = []
-    for t in app.terms { if t.phase == .Running && t.root.is_empty() && !t.discard && !t.ended && app.find(t.cmd) is .Some(c) { out.push(app.cmds[c].rec.input.clone()) } }
-    for i in 0..app.cmds.len() {
-        let r = app.cmds[i].rec
-        let first = r.again.is_empty()
-        let more = app.cmds[i].queued || app.paused_at(r.id) is .Some(_) || (first && app.watch_of(r.id) is .Some(_))
-        let again = first && (if app.run_of(r.id) is .Some(t) { !app.terms[t].root.is_empty() } else { false })
-        if more || again { out.push(r.input.clone()) }
-    }
-    out
+    app.eng.cmds[c].view = [Pane { ui: move p, light: app.look.theme.light }]
+    app.eng.cmds[c].card.marks = []
+    app.eng.cmds[c].card.marked = 0
 }
 
 /// Quits, but asks first if that would end something. Asking twice means yes.
 fn App.leave_app(mut app: App) {
-    if app.leaving || app.unfinished().len() == 0 { app.quit = true }
+    if app.leaving || app.eng.unfinished().len() == 0 { app.eng.quit = true }
     app.leaving = true
-    app.dirty = true
+    app.eng.dirty = true
 }
 
 /// Takes back the question or the offer in the bar once it no longer applies.
 fn App.tidy_bar(mut app: App, now: u64) {
-    if app.leaving && !app.quit && app.unfinished().len() == 0 {
+    if app.leaving && !app.eng.quit && app.eng.unfinished().len() == 0 {
         app.leaving = false
-        app.dirty = true
+        app.eng.dirty = true
     }
-    if app.deleted is .Some(d) && now >= d.until {
-        app.deleted = .None
-        app.dirty = true
+    if app.eng.deleted is .Some(d) && now >= d.until {
+        app.eng.deleted = .None
+        app.eng.dirty = true
     }
 }
 
-fn App.apply_size(mut app: App) needs { Native } {
-    let rows = std.num.max(4, ((app.win_h - BAR - HEAD - 12.0) / app.look.metrics.cell_h).to_u64())
-    let cols = std.num.max(20, ((app.win_w - app.look.metrics.pad_x * 2.0) / app.look.metrics.cell_w).to_u64())
-    if rows == app.rows && cols == app.cols { return }
-    app.rows = rows
-    app.cols = cols
-    for i in 0..app.terms.len() {
-        if app.terms[i].phase == .Left { continue }
-        Native.resize(app.terms[i].fd, rows.to_u32(), cols.to_u32())
-        if app.terms[i].pane.len() > 0 { let _ = set_size(mut app.terms[i].pane[0], app.look.metrics, rows, cols) }
+/// The rows and columns that fit under a card's heading.
+fn grid(m: ui.terminal.CellMetrics, w: f32, h: f32) -> (u64, u64) {
+    (std.num.max(4, ((h - BAR - HEAD - 12.0) / m.cell_h).to_u64()), std.num.max(20, ((w - m.pad_x * 2.0) / m.cell_w).to_u64()))
+}
+
+fn App.apply_size(mut app: App) needs { engine.Native } {
+    let (rows, cols) = grid(app.look.metrics, app.win_w, app.win_h)
+    app.eng.resize(rows, cols)
+}
+
+@derive(Copy, Eq)
+pub enum Act { Rerun, Watch, Unwatch, Faster, Slower, Go, Type, Stop, Resume, Reuse, Pipe, Copy, Open, Plain, More, Delete }
+
+/// True if opening a card would show more of it.
+fn App.has_more(app: App, c: u64) -> bool {
+    let r = app.eng.cmds[c].rec
+    app.eng.cmds[c].card.open || app.is_long(c) || (app.shows_git(c) is .None && r.lines > (if r.source == .Agent { 0 } else { CLOSED_ROWS }))
+}
+
+/// The buttons on a card. The ones that are always there come last, so that they stay in one place.
+fn App.acts(app: App, c: u64) -> Vec<Act> {
+    let root = engine.root_of(app.eng.cmds[c].rec)
+    let out: Vec<Act> = if app.eng.cmds[c].queued {
+        [.Go, .Delete]
+    } else if app.eng.watch_of(root) is .Some(_) {
+        [.Copy, .Unwatch, .More]
+    } else if app.eng.run_of(root) is .Some(_) {
+        [.Type, .Stop]
+    } else if app.eng.paused_at(app.eng.cmds[c].rec.id) is .Some(_) {
+        [.Resume, .Stop]
+    } else {
+        [.Copy, .Rerun, .More]
     }
-    for i in 0..app.cmds.len() { if !app.cmds[i].private { app.cmds[i].view = [] } }
-    app.dirty = true
+    if out[out.len() - 1] == .More && app.has_more(c) {
+        let all: Vec<Act> = [.Open]
+        for a in out { all.push(a) }
+        return all
+    }
+    out
+}
+
+/// What is under More.
+fn App.more_acts(app: App, c: u64) -> Vec<Act> {
+    let out: Vec<Act> = if app.eng.watch_of(engine.root_of(app.eng.cmds[c].rec)) is .Some(_) { [.Faster, .Slower] } else { [.Watch] }
+    out.push(.Reuse)
+    if !app.eng.cmds[c].private { out.push(.Pipe) }
+    if app.eng.cmds[c].card.git is .Some(_) { out.push(.Plain) }
+    out.push(.Delete)
+    out
+}
+
+/// The control character of a key that means "stop", or 0.
+fn signal_of(ev: ui.engine.HostEvent) -> u8 {
+    let m = ui.terminal.mods_from_host(ev.mods)
+    if ev.kind != ui.engine.EV_KEY || !m.ctrl || m.shift || m.alt || m.super_key { return 0 }
+    let key = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
+    if key == 99 { 3 } else if key == 122 { 26 } else if key == 92 { 28 } else { 0 }
+}
+
+/// Publishes what the cards in progress have taken in since the last frame.
+fn App.show_runs(mut app: App) needs { std.sys.Clock, engine.Native } {
+    for i in 0..app.eng.terms.len() {
+        if !app.eng.terms[i].free || !app.eng.terms[i].shown || app.eng.terms[i].fd == app.eng.cur || app.eng.terms[i].pane.len() == 0 { continue }
+        let actions: Vec<ui.terminal.PaneAction> = []
+        app.eng.terms[i].pane[0].ui.focused = false // so its cursor is only an outline
+        app.eng.terms[i].pane[0].ui.tick(std.sys.Clock.now(), mut actions)
+        app.eng.terms[i].pane[0].ui.flush_snapshot()
+        app.eng.terms[i].pane[0].ui.dirty = false
+        app.eng.act(i, asks_of(move actions))
+    }
 }

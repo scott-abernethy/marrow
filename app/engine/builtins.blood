@@ -1,5 +1,5 @@
 /// The commands that are part of flesh's own shell. They follow what fish documents for its own.
-namespace marrow
+namespace engine
 
 @derive(Copy, Eq, Show)
 enum Scope { Usual, Local, Func, Global }
@@ -688,8 +688,8 @@ priv fn Shell.places(mut sh: Shell, name: str, args: [str], io: Io) -> i64 needs
     if name == "dirs" {
         if args.len() > 0 && args[0] == "-c" { sh.s.stack = []; return 0 }
         let home = sh.text_of("HOME")
-        let all: Vec<str> = [short_dir(here, home, 100000)]
-        for p in sh.s.stack { all.push(short_dir(p, home, 100000)) }
+        let all: Vec<str> = [core.short_dir(here, home, 100000)]
+        for p in sh.s.stack { all.push(core.short_dir(p, home, 100000)) }
         sh.say(io.o, "${lang.joined(all, " ")}\n")
         return 0
     }

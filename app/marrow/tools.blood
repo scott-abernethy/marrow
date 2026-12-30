@@ -2,8 +2,8 @@
 namespace marrow
 
 /// `marrow out [N | ID]`: prints a saved result as plain text. N counts back from the latest.
-fn tool_out(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
-    let s = Store.open(store_dir())?
+fn tool_out(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, engine.Native } fails { std.sys.IoError } {
+    let s = engine.Store.open(engine.store_dir())?
     let me = std.sys.Env.var("MARROW_ID") ?? ""
     let rs = s.load()
     let want = if args.len() > 0 { args[0].clone() } else { "1" }
@@ -69,14 +69,14 @@ fn exit_from(error: str) -> i64 {
 }
 
 /// `marrow hook`: records a command an agent ran. It never fails, so it can't hold the agent up.
-fn tool_hook() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError } {
+fn tool_hook() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, engine.Native } fails { std.sys.IoError } {
     let .Some(h) = parse_hook(std.sys.Stdio.read_all_bytes(67_108_864)?) else { return 0 }
-    if h.id.is_empty() || !load_settings(config_path()).save_output { return 0 }
-    let s = Store.open(store_dir())?
+    if h.id.is_empty() || !load_settings(engine.config_path()).save_output { return 0 }
+    let s = engine.Store.open(engine.store_dir())?
     // A command that wasn't saved is private, and so is everything an agent does in it.
     let parent = core.safe_id(std.sys.Env.var("MARROW_ID") ?? "")
     if !parent.is_empty() && !s.load().any({ x => x.id == parent }) { return 0 }
-    let now = now_ms()
+    let now = engine.now_ms()
     let r = core.Record {
         id: h.id.clone(), input: h.input.clone(), cwd: h.cwd.clone(), source: .Agent,
         parent, started_ms: now,
@@ -86,9 +86,9 @@ fn tool_hook() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
         let text = if h.error.is_empty() { h.output.clone() } else { h.error.clone() }
         let b = std.bytes.of_str(text)
         let cap = std.num.min(b.len(), core.Limits {}.per_command)
-        let fd = Native.append(cstr(s.out(h.id)))
-        if fd >= 0 { let _ = Native.write(fd, b[0..cap]) }
-        Native.close(fd)
+        let fd = engine.Native.append(engine.cstr(s.out(h.id)))
+        if fd >= 0 { let _ = engine.Native.write(fd, b[0..cap]) }
+        engine.Native.close(fd)
         r.state = .Finished
         r.ended_ms = now
         r.exit = if h.event == "PostToolUseFailure" { exit_from(h.error) } else { 0 }

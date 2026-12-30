@@ -1,0 +1,8 @@
+/// Bindings for desktop.c: what only a window needs from the system.
+namespace marrow
+
+pub extern service Desktop {
+    fn wake(host: u64) = "desktop_wake"
+    fn icon(path: [u8]) = "desktop_icon"
+    fn still() -> i32 = "desktop_still"
+}

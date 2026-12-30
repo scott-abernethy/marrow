@@ -35,7 +35,7 @@ So the advantage is lasting state, output with an address, and a shared history.
 2. **A real terminal can get in the way.** Programs add colour and progress bars, and open pagers that wait for a key. A terminal also mixes stdout with stderr. Agents need a way to run a command through pipes instead.
 3. **Saved output can hold secrets.** By default an agent should see only its own session's commands, and more only if you say so.
 4. **Many commands.** Hundreds of an agent's commands mustn't bury yours.
-5. **Marrow must run without a window.** See [the layers](architecture.md#the-layers-we-want).
+5. **Marrow must run without a window.** The engine can, but nothing lets an agent use it yet. See [the layers](architecture.md#the-layers-we-want).
 
 ## What we'd build, in order
 

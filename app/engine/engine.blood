@@ -1,0 +1,775 @@
+/// A session, with no window: its commands, the terminals they run in, and what is waiting to run.
+///
+/// Each command has a terminal of its own. While it runs, that terminal has a live emulator.
+/// When it ends, the emulator goes, and the saved bytes can be replayed.
+///
+/// Whoever uses this supplies the emulator, as a `Screen`. A window's is the one it draws, so nothing is
+/// emulated twice. With no window it is `Plain`. This package can't import `ui`, which keeps that true.
+namespace engine
+
+/// What an emulator asks for.
+pub enum Ask {
+    /// Bytes for the program, such as the answer to a question about the terminal.
+    Send(Vec<u8>)
+    Resize { rows: u64, cols: u64 }
+    Copy(str)
+    Paste
+}
+
+/// The emulator that a command prints to.
+pub trait Screen {
+    /// An empty one that looks like this one.
+    fn blank(like: Self, rows: u64, cols: u64) -> Self
+    fn feed(mut s: Self, b: [u8], now: u64, mut asks: Vec<Ask>)
+    fn resize(mut s: Self, rows: u64, cols: u64)
+    /// The command has ended, and this is kept to be looked at.
+    fn freeze(mut s: Self)
+    /// A full-screen program has it.
+    fn whole(s: Self) -> bool
+    fn column(s: Self) -> u64
+    /// How many lines have been printed.
+    fn lines(s: Self) -> u64
+    /// The lines on screen that have something on them.
+    fn rows_text(s: Self) -> Vec<str>
+    fn text(s: Self) -> str
+}
+
+/// What the user of the engine keeps beside each command, such as whether its card is open.
+pub trait Card {
+    fn fresh() -> Self
+    /// For another run of the same command.
+    fn again(c: Self) -> Self
+    /// The command starts now, and not when it was entered.
+    fn restarted(mut c: Self)
+}
+
+pub struct Engine<S, C> {
+    /// Every new emulator is made like this one.
+    mold: S
+    store: Store
+    cmds: Vec<Cmd<S, C>> = []
+    terms: Vec<Term<S>> = []
+    /// The terminal that gets the keys.
+    cur: i32 = -1
+    dir: str
+    session: Session = Session {}
+    flesh: Flesh = Flesh {}
+    rows: u64 = 24
+    cols: u64 = 80
+    /// The command the user has picked. If it is running, it gets the keys.
+    selected: str = ""
+    /// The selected command is running, so it has the keys and shows them itself. The prompt stays in view.
+    inline: bool = false
+    /// The user is typing somewhere else, such as into a search, so nothing may take the keys.
+    elsewhere: bool = false
+    /// A command ended while a line was being typed into it. Until this time, the rest of the line is dropped.
+    stray_until: u64 = 0
+    /// Something has been typed at this prompt.
+    touched: bool = false
+    /// The line being entered shouldn't be queued.
+    hurry: bool = false
+    /// When a command took the keys by itself.
+    taken_at: u64 = 0
+    looked_at: u64 = 0
+    watches: Vec<Watch> = []
+    /// The command to run again, once the event is dealt with.
+    wanted: str = ""
+    /// The folder the prompt is in, the user's home folder, and the git branch if there is one.
+    here: str = ""
+    home: str = ""
+    branch: str = ""
+    /// Keys pressed while no terminal is ready for them, and when to stop waiting for a slow prompt.
+    waiting: Option<Vec<u8>> = .None
+    release_at: u64 = 0
+    /// The prompt is complete, not half printed.
+    prompt_ready: bool = false
+    /// Nothing need be drawn until this time, unless the prompt comes back first. See `Engine.hold`.
+    held_until: u64 = 0
+    saving: bool = true
+    index_pos: u64 = 0
+    index_inode: u64 = 0
+    index_watch: i32 = -1
+    deleted: Option<Deleted<S, C>> = .None
+
+    // What the user of the engine should look at after calling it.
+
+    /// Something that can be seen may have changed.
+    dirty: bool = true
+    /// There is more output to read at once.
+    more: bool = false
+    quit: bool = false
+    /// Goes up when positions in `cmds` change.
+    order: u64 = 0
+    /// A command was added, so a list should show its end.
+    to_end: bool = false
+    /// Something the user should be told about how the session started.
+    trouble: str = ""
+    /// What programs asked for that isn't the engine's to give: the clipboard.
+    asks: Vec<Ask> = []
+}
+
+/// One command in the list.
+pub struct Cmd<S, C> {
+    rec: core.Record
+    card: C
+    /// The finished output, if it has been replayed.
+    view: Vec<S> = []
+    file: i32 = -1
+    /// Not saved, so `view` is the only copy.
+    private: bool = false
+    /// The record this card shows, which may be a later run. Meaningful for the first run only.
+    face: u64 = 0
+    /// A later run, shown in the first one's card and not in one of its own.
+    hidden: bool = false
+    /// Which run this is, and how many there are.
+    nth: u64 = 1
+    of: u64 = 1
+    /// The user went back to this run, so a newer one doesn't replace it.
+    pinned: bool = false
+    /// Rows a watch found changed, counted from the last.
+    changed: Vec<u64> = []
+    /// Why it couldn't be run, or run again.
+    trouble: str = ""
+    /// Waiting for earlier lines to end. It isn't saved until it starts.
+    queued: bool = false
+    /// It was here before this session began.
+    old: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// A runner that is getting ready, or waiting for a line.
+    Empty
+    /// The prompt shell, at its prompt.
+    Prompt
+    /// The prompt shell, while a runner has its line.
+    Away
+    Running
+    /// The line has ended. A job may still be printing here.
+    Left
+}
+
+pub struct Term<S> {
+    fd: i32
+    phase: Phase = .Empty
+    /// For a runner: its process, its number, and where it waits to be told things.
+    pid: i32 = -1
+    n: u64 = 0
+    /// For a line that has started: how many had by then. See `Engine.latest`.
+    seq: u64 = 0
+    /// Later lines don't wait for this one.
+    aside: bool = false
+    go: i32 = -1
+    /// The line's own output has begun.
+    begun: bool = false
+    cmd: str = ""
+    pane: Vec<S> = []
+    marks: core.Splitter
+    /// Bytes the terminal wasn't ready to accept.
+    /// What is still to be sent to it. The first `sent` bytes have been.
+    tx: Vec<u8> = []
+    sent: u64 = 0
+    ended: bool = false
+    /// Names its files: its number, or a letter and a number when it is running a card again.
+    name: str = ""
+    /// The prompt is free while this runs, so it has the keys only if `cur` says so.
+    free: bool = false
+    /// The first run of the card this is running again. Empty for an ordinary line.
+    root: str = ""
+    begun_at: u64 = 0
+    output_at: u64 = 0
+    printed: bool = false
+    /// Shown in its card. A card that is running again keeps its last result for a moment.
+    shown: bool = false
+    /// Started by a watch, which only keeps a result that differs, and until then keeps it here.
+    watch: bool = false
+    out: Vec<u8> = []
+    /// What it was last seen doing with the keyboard, and when it last wanted it: see runs.blood.
+    asking: bool = false
+    /// It is waiting for a line, whether or not it has the keyboard. This is only for its icon.
+    stuck: bool = false
+    wanted_at: u64 = 0
+    /// The program that took over the screen or keyboard. It keeps them until it ends.
+    owner: i32 = 0
+    /// The user took the keys away, so it doesn't get them again unless they say so.
+    left: bool = false
+    /// Part of a line has been typed into it, and not sent.
+    typed: bool = false
+    /// Stop has been pressed once, so pressing it again ends it by force.
+    stopping: bool = false
+    /// Forget it entirely.
+    discard: bool = false
+    /// For flesh: waiting for a line, and past the user's startup files.
+    pooled: bool = false
+    ready: bool = false
+    /// The changes and folder its line started with, when, and whether what it changed has been kept.
+    given: Vec<(str, Option<str>)> = []
+    at: str = ""
+    handed_at: u64 = 0
+    absorbed: bool = false
+}
+
+/// The last card deleted. Nothing of it is on disk, so it is only here, and only for a moment.
+pub struct Deleted<S, C> {
+    input: str
+    cmds: Vec<Cmd<S, C>> = []
+    /// Where each was in the list, and what it had printed.
+    places: Vec<u64> = []
+    outputs: Vec<Vec<u8>> = []
+    until: u64
+}
+
+/// Opens a session. `prompt` says what runs its lines: "shell", "flesh" or "flesh-shell". `trouble` says so
+/// if it can't be had, and the session then uses the user's shell. That shell comes back too: give it to `close`.
+pub fn open<S: Screen + std.Storable, C: Card + std.Storable>(move mold: S, prompt: str, saving: bool, rows: u64, cols: u64) -> (Engine<S, C>, Option<pty.Pty>) needs { pty.PtySys, std.os.Libc, Native, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let store = Store.open(store_dir())?
+    store.prune(now_ms())
+    let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/marrow-${random_key()}"
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    errdefer { std.sys.Fs.remove_tree(dir) ?? () }
+    let key = random_key()
+    std.sys.write_text("$dir/key.0", key)?
+    let eng: Engine<S, C> = Engine { mold, store, dir: dir.clone(), saving, rows, cols, home: std.sys.Env.var("HOME") ?? "" }
+    let _ = Native.watch_start()
+    eng.session.answer = Native.pipe(cstr("$dir/result"))
+    eng.session.pokes = Native.pipe(cstr("$dir/poke"))
+    eng.restore()
+    eng.flesh.own = prompt == "flesh-shell"
+    let fish: Option<str> = if eng.flesh.own { .Some(find_fish() ?? "") } else if prompt == "flesh" { find_fish() } else { .None }
+    if prompt == "flesh" && fish is .None { eng.trouble = "flesh needs fish, which isn't installed, so this window uses your shell's prompt" }
+    if fish is .Some(f) {
+        eng.flesh.on = true
+        eng.flesh_start(f)?
+    } else {
+        let p = start_shell(mut eng)?
+        let fd = p.wait_handle().as_raw_fd() ?? -1
+        Native.nonblock(fd)
+        let _ = Native.watch(fd)
+        eng.terms.push(Term { fd, phase: .Prompt, marks: core.Splitter.new(key), pane: [eng.mold.blank(eng.rows, eng.cols)] })
+        eng.cur = fd
+        eng.session.home = fd
+        return (move eng, .Some(move p))
+    }
+    (move eng, .None)
+}
+
+/// Ends everything that is still running, and removes the session's files.
+pub fn Engine.close<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, move shell: Option<pty.Pty>) needs { pty.PtySys, std.os.Libc, Native, std.sys.Fs, std.sys.Clock } {
+    eng.end_runs()
+    if move shell is .Some(p) { let _ = pty.Pty.close(move p) }
+    std.sys.Fs.remove_tree(eng.dir) ?? ()
+}
+
+/// Gives every terminal a new size.
+pub fn Engine.resize<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, rows: u64, cols: u64) needs { Native } {
+    if rows == eng.rows && cols == eng.cols { return }
+    eng.rows = rows
+    eng.cols = cols
+    for i in 0..eng.terms.len() {
+        if eng.terms[i].phase == .Left { continue }
+        Native.resize(eng.terms[i].fd, rows.to_u32(), cols.to_u32())
+        if eng.terms[i].pane.len() > 0 { eng.terms[i].pane[0].resize(rows, cols) }
+    }
+    for i in 0..eng.cmds.len() { if !eng.cmds[i].private { eng.cmds[i].view = [] } }
+    eng.dirty = true
+}
+
+const BUDGET: u64 = 1_048_576
+/// Too short to notice as a delay, but longer than most commands and prompts take.
+priv const HOLD_NS: u64 = 100_000_000
+/// How long a deleted card can be brought back.
+priv const UNDO_NS: u64 = 10_000_000_000
+
+fn Engine.find<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, id: str) -> Option<u64> {
+    let i = eng.cmds.len()
+    while i > 0 {
+        i -= 1
+        if eng.cmds[i].rec.id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn Engine.term_at<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, fd: i32) -> Option<u64> {
+    for i in 0..eng.terms.len() { if eng.terms[i].fd == fd { return .Some(i) } }
+    .None
+}
+
+/// Reads what the terminals have printed, up to a limit so that typing never waits for long.
+fn Engine.pump<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    eng.more = false
+    let left = BUDGET
+    let buf = Vec.filled<u8>(65536, 0)
+    let i: u64 = 0
+    while i < eng.terms.len() {
+        loop {
+            if left == 0 {
+                eng.more = true
+                break
+            }
+            if eng.terms[i].fd < 0 { break }
+            let n = Native.read(eng.terms[i].fd, mut buf)
+            if n == 0 { break }
+            if n < 0 {
+                eng.terms[i].ended = true
+                break
+            }
+            left -= std.num.min(left, n.to_u64())
+            let pieces: Vec<core.Piece> = []
+            eng.terms[i].marks.feed(buf[0..n.to_u64()], mut pieces)
+            for p in move pieces { eng.piece(i, move p, now) }
+        }
+        eng.flush(i)
+        i += 1
+    }
+    eng.sweep()
+}
+
+/// Lets go of terminals that have ended. If it was the prompt shell's, the window closes.
+priv fn Engine.sweep<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let i: u64 = 0
+    while i < eng.terms.len() {
+        if eng.terms[i].ended && eng.terms[i].fd == eng.session.home {
+            eng.quit = true
+            return
+        }
+        if eng.terms[i].ended && eng.gone(i) {
+            if eng.find(eng.terms[i].cmd) is .Some(c) { eng.close_file(c) }
+            Native.close(eng.terms[i].fd)
+            try { let _ = eng.terms.remove(i)? } catch { std.NotFound { .. } => return }
+        } else {
+            i += 1
+        }
+    }
+}
+
+fn Engine.close_file<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64) needs { Native } {
+    Native.close(eng.cmds[c].file)
+    eng.cmds[c].file = -1
+}
+
+/// Keeps the last frame on screen while the shell is between prompts. A quick command then goes
+/// straight to its result, and the prompt doesn't vanish and come back within a few frames.
+fn Engine.hold<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) {
+    eng.prompt_ready = false
+    eng.held_until = now + HOLD_NS
+}
+
+priv fn Engine.piece<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, move p: core.Piece, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    match move p {
+        .Output(b) => eng.output(i, b, now)
+        .Mark(.Accept) => { if eng.terms[i].phase == .Prompt { eng.hold(now) } }
+        .Mark(.Line { n, private, changed, cwd, input }) => { if eng.terms[i].fd == eng.session.home { eng.line(i, n, private, changed, cwd, input) } }
+        .Mark(.Typed(b)) => {
+            // It went to the prompt shell before the line did, so it goes first.
+            if eng.waiting is .Some(w) {
+                b.push_bytes(w)
+                eng.waiting = .Some(b)
+            } else {
+                eng.keys(b)
+            }
+        }
+        .Mark(.Start { cwd }) => {
+            eng.terms[i].begun = true
+            if eng.flesh.on { eng.terms[i].out = [] }
+            eng.terms[i].begun_at = now
+            eng.terms[i].wanted_at = now
+            // Keys stay held until it is known whether the line wants them: see `Engine.look`.
+            if eng.terms[i].free && eng.find(eng.terms[i].cmd) is .Some(c) {
+                eng.cmds[c].rec.started_ms = now_ms()
+                // An earlier line may have moved a queued one to another folder.
+                if !cwd.is_empty() { eng.cmds[c].rec.cwd = cwd }
+            }
+        }
+        .Mark(.Done { status, changed }) => eng.ended(i, status, changed)
+        .Mark(.Prompt) => {
+            eng.terms[i].phase = .Prompt
+            eng.hurry = false
+            eng.terms[i].pane = [eng.mold.blank(eng.rows, eng.cols)]
+            eng.hold(now)
+            if eng.waiting is .Some(_) { eng.release_at = now + KEYS_NS }
+            eng.dirty = true
+        }
+        .Mark(.Edit) => {
+            eng.prompt_ready = true
+            eng.held_until = 0
+            eng.touched = false
+            if eng.cur == eng.session.home { eng.release() }
+            eng.dirty = true
+        }
+        .Mark(.Ready) => { if eng.flesh.on { eng.flesh_ready(i) } else { eng.ready() } }
+        .Mark(.At { cwd }) => {
+            if eng.terms[i].fd == eng.session.home {
+                eng.here = cwd
+                eng.look_around()
+            }
+        }
+    }
+}
+
+fn Engine.output<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, b: [u8], now: u64) needs { Native, std.sys.Clock } {
+    let phase = eng.terms[i].phase
+    // Until its line starts, what a runner prints is only its own editor.
+    if phase == .Empty || (phase == .Running && !eng.terms[i].begun) {
+        // Startup files that ask something have to be seen: see `flesh_tend`.
+        if eng.flesh.on && eng.terms[i].out.len() < 4096 { eng.terms[i].out.push_bytes(b) }
+        return
+    }
+    if phase == .Running || phase == .Left {
+        if eng.find(eng.terms[i].cmd) is .Some(c) {
+            eng.terms[i].printed = true
+            eng.terms[i].output_at = now
+            if eng.terms[i].watch { eng.keep_watch(i, c, b) } else { eng.keep(c, b) }
+            if phase == .Left && !eng.cmds[c].private { eng.cmds[c].view = [] }
+        }
+    }
+    let asks: Vec<Ask> = []
+    if eng.terms[i].pane.len() > 0 { eng.terms[i].pane[0].feed(b, now, mut asks) }
+    eng.act(i, move asks)
+    if !eng.terms[i].free || eng.terms[i].shown { eng.dirty = true }
+}
+
+/// Saves output as it arrives, so a crash loses nothing that was on screen.
+fn Engine.keep<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64, b: [u8]) needs { Native } {
+    let room = core.Limits {}.per_command - std.num.min(eng.cmds[c].rec.bytes, core.Limits {}.per_command)
+    let n = std.num.min(room, b.len())
+    if n < b.len() { eng.cmds[c].rec.cut = true }
+    if eng.cmds[c].file < 0 || n == 0 { return }
+    let _ = Native.write(eng.cmds[c].file, b[0..n])
+    eng.cmds[c].rec.bytes += n
+}
+
+/// Puts a new command in the list, with terminal `i` as the live one.
+fn Engine.start<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, id: str, private: bool, cwd: str, input: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let quiet = private || !eng.saving
+    let c: Cmd<S, C> = Cmd {
+        card: Card.fresh<C>(),
+        rec: core.Record { id: id.clone(), input: input.clone(), cwd: cwd.clone(), source: .You, started_ms: now_ms(), rows: eng.rows, cols: eng.cols },
+        private: quiet,
+    }
+    if !quiet {
+        c.file = Native.append(cstr(eng.store.out(id)))
+        eng.store.save(c.rec)
+    }
+    c.face = eng.cmds.len()
+    eng.cmds.push(c)
+    eng.terms[i].phase = .Running
+    eng.terms[i].cmd = id.clone()
+    eng.session.started += 1
+    eng.terms[i].seq = eng.session.started
+    eng.terms[i].aside = eng.hurry
+    eng.hurry = false
+    eng.terms[i].pane = [eng.mold.blank(eng.rows, eng.cols)]
+    eng.cur = eng.terms[i].fd
+    eng.inline = false
+    eng.to_end = true
+    eng.selected = ""
+    eng.dirty = true
+}
+
+fn Engine.finish<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let .Some(c) = eng.find(eng.terms[i].cmd) else { return }
+    if eng.cmds[c].rec.state != .Running { return }
+    eng.cmds[c].rec.state = .Finished
+    eng.cmds[c].rec.exit = status
+    eng.cmds[c].rec.ended_ms = now_ms()
+    let pane = std.mem.replace(mut eng.terms[i].pane, [])
+    if pane.len() > 0 {
+        eng.cmds[c].rec.lines = pane[0].lines()
+        if eng.cmds[c].private {
+            pane[0].freeze()
+            eng.cmds[c].view = move pane
+        } else {
+            eng.cmds[c].view = []
+        }
+    }
+    if !eng.cmds[c].private { eng.store.save(eng.cmds[c].rec) }
+    eng.look_around() // it may have switched branches
+}
+
+/// Finds out which git branch the prompt's folder is on.
+fn Engine.look_around<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { std.sys.Fs } {
+    let is_now = branch_of(eng.here)
+    if is_now != eng.branch { eng.dirty = true }
+    eng.branch = is_now
+}
+
+/// The branch, or the start of the commit if there is none. Empty outside a repository. This reads git's
+/// own file, because running git for every prompt would be slow.
+fn branch_of(dir: str) -> str needs { std.sys.Fs } {
+    let at = dir.clone()
+    while at.starts_with("/") {
+        let head = std.sys.Fs.read_text("$at/.git/HEAD") ?? ""
+        if head.is_empty() {
+            // In a worktree or submodule, .git is a file that says where the folder is.
+            let link = (std.sys.Fs.read_text("$at/.git") ?? "").trim().clone()
+            if link.starts_with("gitdir: ") {
+                let to = link[8..link.len()].clone()
+                head = std.sys.Fs.read_text(if to.starts_with("/") { "$to/HEAD" } else { "$at/$to/HEAD" }) ?? ""
+            }
+        }
+        let said = head.trim().clone()
+        if said.starts_with("ref: refs/heads/") { return said[16..said.len()].clone() }
+        if said.len() >= 7 { return said[0..7].clone() }
+        if at == "/" { return "" }
+        at = std.path.parent(at) ?? "/"
+    }
+    ""
+}
+
+/// Carries out what an emulator asked for. Only live terminals may ask.
+fn Engine.act<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, move asks: Vec<Ask>) needs { Native } {
+    for a in move asks {
+        match move a {
+            .Send(b) => eng.send(i, b)
+            .Resize { rows, cols } => Native.resize(eng.terms[i].fd, rows.to_u32(), cols.to_u32())
+            other => eng.asks.push(move other)
+        }
+    }
+}
+
+/// Writes to a terminal, keeping whatever it can't take yet.
+fn Engine.send<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, b: [u8]) needs { Native } {
+    eng.terms[i].tx.push_bytes(b)
+    eng.flush(i)
+}
+
+fn Engine.flush<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) needs { Native } {
+    let len = eng.terms[i].tx.len()
+    if len == 0 { return }
+    let n = Native.write(eng.terms[i].fd, eng.terms[i].tx[eng.terms[i].sent..len])
+    if n >= 0 { eng.terms[i].sent += n.to_u64() }
+    if n >= 0 && eng.terms[i].sent < len {
+        // It takes about 1 KB at a time, so waiting for a set time after each would make a big paste very slow.
+        Native.room(eng.terms[i].fd)
+        return
+    }
+    let _ = eng.unsent(i)
+}
+
+/// Takes back what a terminal hasn't been sent yet.
+fn Engine.unsent<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) -> Vec<u8> {
+    let from = std.mem.replace(mut eng.terms[i].sent, 0)
+    let tx = std.mem.replace(mut eng.terms[i].tx, [])
+    if from == 0 { tx } else { std.slice.to_vec(tx[from..tx.len()]) }
+}
+
+/// Sends the user's keys, unless the terminal they are for isn't ready.
+fn Engine.keys<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, b: [u8]) needs { Native } {
+    if eng.waiting is .Some(w) {
+        let all = std.slice.to_vec(w)
+        all.push_bytes(b)
+        eng.waiting = .Some(all)
+    } else if eng.fleshed() {
+        if b.len() == 0 { return }
+        eng.flesh.typed.push_bytes(b)
+        eng.touched = true
+        eng.deselect()
+        eng.dirty = true
+    } else if eng.live() is .Some(i) {
+        if b.len() > 0 {
+            if eng.cur == eng.session.home {
+                eng.touched = true
+                // Someone who types at the prompt has finished with the card, so Marrow's keys are about the line.
+                eng.deselect()
+            } else {
+                // Return, Ctrl-C, Ctrl-D, Ctrl-U and Ctrl-Z leave nothing waiting to be sent.
+                let z = b[b.len() - 1]
+                eng.terms[i].typed = Native.clear_key(eng.cur) != 0 && z != 13 && z != 10 && z != 3 && z != 4 && z != 21 && z != 26
+            }
+        }
+        eng.send(i, b)
+    }
+}
+
+fn Engine.deselect<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) {
+    if eng.selected.is_empty() { return }
+    eng.selected = ""
+    eng.dirty = true
+}
+
+fn Engine.at_prompt<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> bool {
+    if eng.term_at(eng.cur) is .Some(i) { eng.terms[i].phase == .Prompt } else { false }
+}
+
+/// Puts text at the prompt without running it.
+fn Engine.insert<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, text: str, now: u64) needs { Native } {
+    if eng.at_prompt() { eng.keys(std.bytes.of_str("\u{1b}[200~${text}\u{1b}[201~")) }
+}
+
+/// Picks up commands saved by agents and by other Marrow windows.
+fn Engine.sync<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(eng.store.index())?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(st) = stat else { return }
+    if st.inode == eng.index_inode && st.len == eng.index_pos { return }
+    // Usually lines were only added, so read just those. A new file means some were deleted.
+    let from = if st.inode == eng.index_inode && st.len > eng.index_pos { eng.index_pos } else { 0 }
+    let rs = eng.store.load_from(from, st.len)
+    eng.index_inode = st.inode
+    eng.index_pos = st.len
+    let again = false
+    for r in move rs {
+        if !r.again.is_empty() { again = true }
+        if eng.find(r.id) is .Some(i) {
+            if eng.cmds[i].rec.source == .Agent || eng.cmds[i].rec.state == .Lost {
+                if eng.cmds[i].rec != r {
+                    eng.cmds[i].rec = r
+                    eng.cmds[i].view = []
+                    eng.dirty = true
+                }
+            }
+        } else {
+            eng.cmds.push(Cmd { rec: r, card: Card.fresh<C>(), face: eng.cmds.len() })
+            eng.dirty = true
+        }
+    }
+    if again { eng.regroup() }
+}
+
+/// Reads the saved list when the app opens. Anything still marked as running was interrupted,
+/// unless another window is running it, in which case that window will say when it ends.
+fn Engine.restore<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { std.sys.Fs } {
+    eng.sync()
+    for i in 0..eng.cmds.len() {
+        if eng.cmds[i].rec.state == .Running && eng.cmds[i].rec.source == .You { eng.cmds[i].rec.state = .Lost }
+        eng.cmds[i].old = true
+    }
+}
+
+fn Engine.output_text<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64) -> str needs { std.sys.Fs } {
+    if eng.cmds[c].private {
+        return if eng.cmds[c].view.len() > 0 { eng.cmds[c].view[0].text() } else { "" }
+    }
+    core.plain(eng.store.output(eng.cmds[c].rec.id))
+}
+
+fn Engine.delete<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64) needs { std.sys.Fs, std.sys.Clock, Native } {
+    if eng.cmds[c].rec.state == .Running && !eng.cmds[c].queued { return }
+    // The whole card goes, with every run of it.
+    let root = root_of(eng.cmds[c].rec)
+    eng.abandon(root)
+    let kept: Deleted<S, C> = Deleted { input: eng.cmds[c].rec.input.clone(), until: std.sys.Clock.now() + UNDO_NS }
+    let ids: Vec<str> = []
+    for i in 0..eng.cmds.len() {
+        if root_of(eng.cmds[i].rec) != root { continue }
+        eng.close_file(i)
+        ids.push(eng.cmds[i].rec.id.clone())
+        // A run in progress ends here, so there is nothing of it to bring back.
+        if eng.cmds[i].rec.state == .Running && !eng.cmds[i].queued { continue }
+        kept.places.push(i)
+        kept.outputs.push(if eng.cmds[i].private || eng.cmds[i].queued { [] } else { eng.store.output(eng.cmds[i].rec.id) })
+    }
+    eng.store.forget(ids)
+    // From the end, so that the places stay right.
+    let n = kept.places.len()
+    while n > 0 {
+        n -= 1
+        try { kept.cmds.push(eng.cmds.remove(kept.places[n])?) } catch { std.NotFound { .. } => return }
+    }
+    kept.cmds.reverse()
+    eng.drop_cmds(ids)
+    eng.deleted = .Some(kept)
+    eng.selected = ""
+    eng.dirty = true
+}
+
+/// Brings back the card that was just deleted. True if there was one.
+fn Engine.undelete<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) -> bool needs { std.sys.Fs, std.sys.Clock, Native } {
+    let .Some(d) = std.mem.replace(mut eng.deleted, .None) else { return false }
+    let back: Vec<core.Record> = []
+    let outputs: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    for c in move d.cmds {
+        if !c.private && !c.queued {
+            back.push(c.rec.clone())
+            outputs.push(d.outputs[at].clone())
+        }
+        eng.selected = c.rec.id.clone()
+        eng.cmds.insert(std.num.min(d.places[at], eng.cmds.len()), move c) ?? ()
+        at += 1
+    }
+    if back.len() > 0 { eng.store.put_back(back, outputs) }
+    eng.regroup()
+    eng.advance() // it may have been queued, and its turn may have come
+    eng.dirty = true
+    true
+}
+
+/// What closing the window would end: commands that are running, paused, watched or queued.
+fn Engine.unfinished<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in eng.terms { if t.phase == .Running && t.root.is_empty() && !t.discard && !t.ended && eng.find(t.cmd) is .Some(c) { out.push(eng.cmds[c].rec.input.clone()) } }
+    for i in 0..eng.cmds.len() {
+        let r = eng.cmds[i].rec
+        let first = r.again.is_empty()
+        let more = eng.cmds[i].queued || eng.paused_at(r.id) is .Some(_) || (first && eng.watch_of(r.id) is .Some(_))
+        let again = first && (if eng.run_of(r.id) is .Some(t) { !eng.terms[t].root.is_empty() } else { false })
+        if more || again { out.push(r.input.clone()) }
+    }
+    out
+}
+
+fn Engine.live<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Option<u64> { eng.term_at(eng.cur) }
+
+fn Engine.live_cmd<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Option<u64> {
+    let .Some(i) = eng.live() else { return .None }
+    if eng.terms[i].phase == .Running && !eng.terms[i].free { eng.find(eng.terms[i].cmd) } else { .None }
+}
+
+/// The folder holding `shell`: beside the program, or in Resources inside a Mac app.
+fn resource_dir(bin: str) -> str {
+    let dir = std.path.parent(bin) ?? "."
+    if dir.ends_with("/Contents/MacOS") { "${std.path.parent(dir) ?? "."}/Resources" } else { "${dir}" }
+}
+
+/// What another terminal may have left behind, which isn't true of this one.
+const UNSET: [str; 6] = ["MARROW_PROMPT", "TERMINFO", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "MARROW_ID"]
+
+fn user_shell() -> str needs { std.sys.Env } {
+    let user = std.sys.Env.var("SHELL") ?? ""
+    if user.ends_with("/zsh") { user } else { "/bin/zsh" }
+}
+
+fn shell_env() -> Vec<(str, str)> needs { std.sys.Env } {
+    let set: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Marrow")]
+    // An app opened from the Dock gets no language, and zsh then mishandles anything but ASCII.
+    if on_mac() && std.sys.Env.var("LANG") is .None && std.sys.Env.var("LC_ALL") is .None && std.sys.Env.var("LC_CTYPE") is .None {
+        set.push(("LANG", "en_US.UTF-8"))
+    }
+    set
+}
+
+/// Starts the user's shell in the first terminal, with Marrow's hooks and none of their files changed.
+priv fn start_shell<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) -> pty.Pty needs { pty.PtySys, std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed } {
+    let bin = exe_path()
+    let res = resource_dir(bin)
+    let shell = user_shell()
+    let here = std.sys.Env.var("PWD") ?? "/"
+    // A copy, because every command reads these, and an update must not change them under an open window.
+    let shell_dir = "${eng.dir}/shell"
+    std.sys.Fs.create_dir_mode(shell_dir, 448)?
+    std.sys.Fs.create_dir_mode("$shell_dir/zdot", 448)?
+    for f in ["marrow.zsh", "run.zsh", "state.zsh", "zdot/.zshenv"] { std.sys.write_text("$shell_dir/$f", std.sys.Fs.read_text("$res/shell/$f")?)? }
+    let set = shell_env()
+    set.push(("ZDOTDIR", "$shell_dir/zdot"))
+    set.push(("MARROW_SHELL", shell_dir.clone()))
+    set.push(("MARROW_DIR", eng.dir.clone()))
+    set.push(("MARROW_BIN", bin.clone()))
+    eng.session.shell = shell.clone()
+    for (k, v) in set { eng.session.env.push("$k=$v") }
+    // Runners get everything else from the prompt shell's state. These are for before that.
+    for k in ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "SHLVL", "LANG", "LC_ALL", "LC_CTYPE", "MARROW_STORE"] {
+        if std.sys.Env.var(k) is .Some(v) { eng.session.env.push("$k=$v") }
+    }
+    if std.sys.Env.var("ZDOTDIR") is .Some(z) { set.push(("MARROW_USER_ZDOTDIR", z)) }
+    pty.Pty.spawn(shell, ["-l"], pty.SpawnOptions {
+        cwd: if here == "/" { std.sys.Env.var("HOME") ?? "/" } else { "" },
+        env: .Overlay { set, unset: std.slice.to_vec(UNSET) },
+        size: pty.WinSize.new(eng.rows.to_u16(), eng.cols.to_u16()),
+    })?
+}
+
+/// Text is waiting because a program is slow to read it, or a shell is about to have gone.
+fn Engine.unsettled<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> bool { eng.terms.any({ t => t.tx.len() > 0 || t.ended }) }
+
+fn on_linux() -> bool { std.os.target() is .Linux }
+fn on_mac() -> bool { std.os.target() is .MacOs }

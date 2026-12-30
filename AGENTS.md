@@ -17,7 +17,8 @@ For Blood itself, use `blood guide` and `blood check`. It changes often and brea
 
 - `app/core`: commands and their results. No VT and no access to the machine: keep `caps: []`
 - `app/lang`: flesh's language, also `caps: []`. It follows fish's documentation. Never read or copy fish's source, which is GPL
-- `app/marrow`: the app
+- `app/engine`: sessions: running commands, their terminals and the saved list. No window: never add `ui` to its `deps`
+- `app/marrow`: the window
 - `spikes`: old experiments. `docs`: designs and results
 
 ## Upgrading Blood

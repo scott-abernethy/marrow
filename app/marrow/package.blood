@@ -3,13 +3,14 @@ Package {
     version: "0.1.0"
     entry: "marrow.main"
     ffi: Ffi {
-        symbols: ["marrow_*"]
-        macos: Link { c_sources: ["native.c", "shell.c"] }
-        linux: Link { c_sources: ["native.c", "shell.c"] }
+        symbols: ["desktop_*"]
+        macos: Link { c_sources: ["desktop.c"] }
+        linux: Link { c_sources: ["desktop.c"] }
     }
     deps: [
         Dep { name: "core" }
         Dep { name: "lang" }
+        Dep { name: "engine", allow_ffi: true }
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
         Dep { name: "vt", source: .Blood }
         Dep { name: "pty", source: .Blood, allow_ffi: true }

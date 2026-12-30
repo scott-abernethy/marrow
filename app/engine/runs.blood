@@ -1,0 +1,756 @@
+/// Commands that run while the prompt is free.
+///
+/// Some are lines that took a moment, and were *let go*: they carry on in their cards. If one needs an
+/// answer, it takes the input area until it has it. Others are cards running again, once or on a timer.
+///
+/// Each run of a card is an ordinary record whose `again` names the first one. The list shows one record
+/// per card: usually the latest. It runs with the session's state, in the folder the command first ran
+/// in, and what it changes is dropped.
+namespace engine
+
+pub struct Watch {
+    root: str
+    every: u64
+    next_at: u64
+    /// The last result, to compare the next with.
+    out: Vec<u8>
+    exit: i64
+    rows: Vec<str> = []
+}
+
+/// Seconds between the end of one run and the start of the next.
+priv const EVERY: [u64; 8] = [1, 2, 5, 10, 30, 60, 300, 900]
+priv const FIRST_EVERY: u64 = 2
+priv const SECOND: u64 = 1_000_000_000
+/// How long a new run may take before it replaces the old result half finished.
+priv const SWAP_NS: u64 = 300_000_000
+/// How long a program may run before the prompt comes back. Less than HOLD_NS, so the prompt never goes away.
+priv const GRACE_NS: u64 = 80_000_000
+/// The same for the shell itself, as in `x=$(slow)`: what it does next matters to the next line.
+priv const SHELL_GRACE_NS: u64 = 1_000_000_000
+/// Keys pressed this soon after a command takes the input area were meant for the prompt.
+priv const REACT_NS: u64 = 250_000_000
+/// A pause this long means that someone has seen that the command they were typing into has ended.
+priv const STRAY_NS: u64 = 1_000_000_000
+/// Said of a queued line when the one before it was stopped.
+const NOT_RUN: str = "not run"
+priv const LOOK_NS: u64 = 40_000_000
+/// Results a watch keeps. It lets twice as many build up, so the list isn't rewritten each time.
+priv const KEPT: u64 = 20
+
+fn root_of(r: core.Record) -> str { if r.again.is_empty() { r.id.clone() } else { r.again.clone() } }
+
+/// The terminal where a record is running while the prompt is free.
+fn Engine.run_at<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, id: str) -> Option<u64> {
+    for i in 0..eng.terms.len() { if eng.terms[i].free && eng.terms[i].phase == .Running && eng.terms[i].cmd == id { return .Some(i) } }
+    .None
+}
+
+fn Engine.run_of<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, root: str) -> Option<u64> {
+    for i in 0..eng.terms.len() {
+        let t = eng.terms[i]
+        if t.free && t.phase == .Running && (t.root == root || (t.root.is_empty() && t.cmd == root)) { return .Some(i) }
+    }
+    .None
+}
+
+/// Where a paused command is waiting.
+fn Engine.paused_at<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, id: str) -> Option<u64> {
+    let .Some(c) = eng.find(id) else { return .None }
+    let e = eng.cmds[c].rec.exit
+    if e != 146 && e != 148 { return .None }
+    for i in 0..eng.terms.len() { if eng.terms[i].phase == .Left && !eng.terms[i].ended && eng.terms[i].cmd == id { return .Some(i) } }
+    .None
+}
+
+fn Engine.watch_of<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, root: str) -> Option<u64> {
+    for i in 0..eng.watches.len() { if eng.watches[i].root == root { return .Some(i) } }
+    .None
+}
+
+/// The command that has the input area while the prompt waits underneath. One that is selected doesn't
+/// need it, because what is typed appears in its card.
+fn Engine.asker<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Option<u64> {
+    let .Some(i) = eng.live() else { return .None }
+    if eng.terms[i].free && eng.terms[i].phase == .Running && !eng.inline { .Some(i) } else { .None }
+}
+
+/// Gives the keys to the selected card if it is running, whether or not it seems to want them, and takes
+/// them back once it isn't selected. `chosen` means the user has just done something: otherwise, a card
+/// that starts running doesn't take the keys from someone who is typing at the prompt.
+fn Engine.follow<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, chosen: bool) needs { Native } {
+    let to: Option<u64> = if !eng.elsewhere && eng.find(eng.selected) is .Some(c) { eng.run_of(root_of(eng.cmds[c].rec)) } else { .None }
+    if to is .Some(i) && eng.terms[i].begun && !eng.terms[i].watch {
+        if eng.inline && eng.cur == eng.terms[i].fd { return }
+        let from_prompt = eng.at_prompt() && eng.prompt_ready && (chosen || !eng.touched)
+        if eng.waiting is .Some(_) || !(from_prompt || eng.inline || eng.asker() is .Some(_)) { return }
+        if eng.inline { eng.leave() }
+        eng.take(i)
+        eng.inline = true
+    } else if eng.inline {
+        eng.leave()
+    }
+}
+
+/// Goes back to the prompt from the selected card. The user decides from here on whether it has the keys.
+priv fn Engine.leave<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) {
+    if eng.live() is .Some(i) { eng.terms[i].left = true }
+    eng.go_home()
+}
+
+/// Esc clears a line that hasn't been sent. If there is none, it goes back to the prompt. True if it did
+/// either: a program that reads single keys gets Esc itself. At the prompt it lets go of the selected card.
+fn Engine.back_out<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) -> bool needs { Native } {
+    if !eng.inline {
+        if !eng.at_prompt() || eng.find(eng.selected) is .None { return false }
+        eng.deselect()
+        return true
+    }
+    let .Some(i) = eng.live() else { return false }
+    let key = Native.clear_key(eng.cur)
+    if key == 0 { return false }
+    if eng.terms[i].typed {
+        eng.terms[i].typed = false
+        eng.send(i, [key.to_u8()])
+    } else {
+        eng.selected = ""
+        eng.follow(true)
+    }
+    eng.dirty = true
+    true
+}
+
+/// A command that needs an answer and doesn't have the input area.
+fn Engine.asking<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Option<u64> {
+    for i in 0..eng.terms.len() { if eng.terms[i].asking && eng.terms[i].free && eng.terms[i].phase == .Running && eng.terms[i].fd != eng.cur { return .Some(i) } }
+    .None
+}
+
+/// True if no line has started since this one.
+fn Engine.latest<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, i: u64) -> bool { eng.terms[i].root.is_empty() && eng.terms[i].seq > 0 && eng.terms[i].seq == eng.session.started }
+
+/// The running line that new ones wait for. They don't wait for one that was started at once, or that the
+/// user stepped away from: a server would hold everything up for good.
+fn Engine.holder<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..eng.terms.len() {
+        let t = eng.terms[i]
+        if t.phase == .Running && t.root.is_empty() && !t.aside && (if best is .Some(b) { t.seq > eng.terms[b].seq } else { true }) { best = .Some(i) }
+    }
+    best
+}
+
+fn Engine.first_queued<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Option<u64> {
+    for i in 0..eng.cmds.len() { if eng.cmds[i].queued { return .Some(i) } }
+    .None
+}
+
+fn Engine.last_queued<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Option<u64> {
+    let i = eng.cmds.len()
+    while i > 0 {
+        i -= 1
+        if eng.cmds[i].queued { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds a line that will run when the ones before it have ended.
+fn Engine.enqueue<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, private: bool, cwd: str, input: str) needs { std.sys.Clock } {
+    let id = "${std.time.wall_ns() / 1000}"
+    let rec = core.Record { id, input: input.clone(), cwd: cwd.clone(), source: .You, started_ms: now_ms(), rows: eng.rows, cols: eng.cols }
+    eng.cmds.push(Cmd { rec, card: Card.fresh<C>(), private: private || !eng.saving, queued: true, face: eng.cmds.len() })
+    eng.to_end = true
+    eng.selected = ""
+    eng.regroup()
+    eng.dirty = true
+}
+
+/// Starts queued lines whose turn has come.
+fn Engine.advance<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs, std.sys.Clock } {
+    while eng.holder() is .None {
+        let .Some(c) = eng.first_queued() else { return }
+        eng.begin(c, false)
+    }
+}
+
+/// Starts a queued line, in a runner with the state that earlier lines left.
+fn Engine.begin<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64, aside: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let id = eng.cmds[c].rec.id.clone()
+    eng.cmds[c].queued = false
+    eng.cmds[c].card.restarted()
+    eng.cmds[c].rec.started_ms = now_ms()
+    eng.cmds[c].rec.rows = eng.rows
+    eng.cmds[c].rec.cols = eng.cols
+    eng.session.extra += 1
+    let name = "q${eng.session.extra}"
+    eng.dirty = true
+    let .Some(i) = eng.runner_for(name) else {
+        eng.never_ran(c, 127, "couldn't start a shell")
+        return
+    }
+    if !eng.cmds[c].private {
+        eng.cmds[c].file = Native.append(cstr(eng.store.out(id)))
+        eng.store.save(eng.cmds[c].rec)
+    }
+    eng.session.started += 1
+    eng.terms[i].seq = eng.session.started
+    eng.terms[i].aside = aside
+    eng.terms[i].phase = .Running
+    eng.terms[i].free = true
+    eng.terms[i].shown = true
+    eng.terms[i].cmd = id.clone()
+    eng.terms[i].pane = [eng.mold.blank(eng.rows, eng.cols)]
+    eng.hand(i, id, eng.cmds[c].rec.input.clone(), "")
+    if eng.flesh.on {
+        eng.cmds[c].rec.cwd = eng.here.clone()
+        eng.prepare()
+    }
+    eng.regroup()
+}
+
+fn Engine.never_ran<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64, status: i64, why: str) needs { Native, std.sys.Clock } {
+    eng.cmds[c].queued = false
+    eng.cmds[c].trouble = why.clone()
+    eng.cmds[c].rec.state = .Finished
+    eng.cmds[c].rec.exit = status
+    eng.cmds[c].rec.started_ms = now_ms()
+    eng.cmds[c].rec.ended_ms = eng.cmds[c].rec.started_ms
+    eng.store.save_if(eng.cmds[c].rec, !eng.cmds[c].private)
+}
+
+/// The key that runs something now: the line being typed, or else the last one queued.
+fn Engine.go_now<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    if !eng.at_prompt() || !eng.prompt_ready || eng.waiting is .Some(_) { return false }
+    if eng.touched {
+        eng.hurry = true
+        eng.keys([13u8])
+        return true
+    }
+    let .Some(c) = eng.last_queued() else { return false }
+    eng.begin(c, true)
+    true
+}
+
+/// Works out which record each card shows. Call it whenever `cmds` changes.
+fn Engine.regroup<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) {
+    eng.order += 1
+    let first = Map.new<str, u64>()
+    let counts = Map.new<u64, u64>()
+    for i in 0..eng.cmds.len() {
+        eng.cmds[i].face = i
+        eng.cmds[i].hidden = false
+        eng.cmds[i].nth = 1
+        eng.cmds[i].of = 1
+    }
+    let any = false
+    for c in eng.cmds { if !c.rec.again.is_empty() { any = true } }
+    if !any { return }
+    for i in 0..eng.cmds.len() {
+        let root = root_of(eng.cmds[i].rec)
+        let waiting = if eng.run_at(eng.cmds[i].rec.id) is .Some(r) { !eng.terms[r].shown } else { false }
+        if first.lookup(root) is .Some(f) {
+            eng.cmds[i].hidden = true
+            if waiting { continue }
+            let n = (counts.lookup(f) ?? 1) + 1
+            counts.insert(f, n)
+            eng.cmds[i].nth = n
+            if eng.cmds[i].pinned || !eng.cmds[eng.cmds[f].face].pinned { eng.cmds[f].face = i }
+        } else {
+            first.insert(root, i)
+        }
+    }
+    for i in 0..eng.cmds.len() {
+        if eng.cmds[i].hidden { continue }
+        let n = counts.lookup(i) ?? 1
+        let f = eng.cmds[i].face
+        eng.cmds[f].of = n
+    }
+    // The selection follows the card, not the run.
+    if eng.find(eng.selected) is .Some(s) {
+        if first.lookup(root_of(eng.cmds[s].rec)) is .Some(f) { eng.selected = eng.cmds[eng.cmds[f].face].rec.id.clone() }
+    }
+}
+
+/// Shows an earlier or later run of the same command.
+fn Engine.turn<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64, by: i64) {
+    let root = root_of(eng.cmds[c].rec)
+    let all: Vec<u64> = []
+    let at: i64 = 0
+    for i in 0..eng.cmds.len() {
+        if root_of(eng.cmds[i].rec) != root { continue }
+        if eng.run_at(eng.cmds[i].rec.id) is .Some(r) && !eng.terms[r].shown { continue }
+        if i == c { at = all.len().to_i64() }
+        all.push(i)
+        eng.cmds[i].pinned = false
+    }
+    let to = std.num.max(0, std.num.min(at + by, all.len().to_i64() - 1)).to_u64()
+    // The latest isn't pinned, so that the next run replaces it.
+    if to + 1 < all.len() { eng.cmds[all[to]].pinned = true }
+    eng.regroup()
+    eng.dirty = true
+}
+
+fn Engine.watching<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, c: u64) -> Option<u64> {
+    if eng.watch_of(root_of(eng.cmds[c].rec)) is .Some(w) { .Some(eng.watches[w].every) } else { .None }
+}
+
+fn Engine.watch<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64) needs { std.sys.Fs } {
+    let r = eng.cmds[c].rec
+    if r.state == .Running || eng.watch_of(root_of(r)) is .Some(_) { return }
+    let out: Vec<u8> = if eng.cmds[c].private { [] } else { eng.store.output(r.id) }
+    eng.watches.push(Watch { root: root_of(r), every: EVERY[FIRST_EVERY], next_at: 0, out, exit: r.exit })
+    eng.dirty = true
+}
+
+fn Engine.unwatch<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, root: str) {
+    if eng.watch_of(root) is .Some(w) { try { let _ = eng.watches.remove(w)? } catch { std.NotFound { .. } => return } }
+    if eng.run_of(root) is .Some(r) && eng.terms[r].watch { eng.terms[r].discard = true }
+    eng.dirty = true
+}
+
+/// Moves a watch to the next shorter or longer time.
+fn Engine.pace<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64, longer: bool, now: u64) {
+    let .Some(w) = eng.watch_of(root_of(eng.cmds[c].rec)) else { return }
+    let was = eng.watches[w].every
+    let to = was
+    if longer {
+        for e in EVERY { if e > was { to = e; break } }
+    } else {
+        for e in EVERY { if e < was { to = e } }
+    }
+    eng.watches[w].every = to
+    eng.watches[w].next_at = std.num.min(eng.watches[w].next_at, now + to * SECOND)
+    eng.dirty = true
+}
+
+/// The first press is Ctrl-C, as if typed. The second doesn't ask.
+fn Engine.stop<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64) needs { Native } {
+    if eng.paused_at(eng.cmds[c].rec.id) is .Some(p) {
+        Native.kill(eng.terms[p].fd, eng.terms[p].pid)
+        eng.cmds[c].rec.exit = 137
+        eng.store.save_if(eng.cmds[c].rec, !eng.cmds[c].private)
+        eng.dirty = true
+        return
+    }
+    let .Some(r) = eng.run_of(root_of(eng.cmds[c].rec)) else { return }
+    if eng.terms[r].stopping { Native.kill(eng.terms[r].fd, eng.terms[r].pid) } else { eng.send(r, [3u8]) }
+    eng.terms[r].stopping = true
+}
+
+/// Ends whatever a deleted card was doing.
+fn Engine.abandon<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, root: str) {
+    eng.unwatch(root)
+    if eng.run_of(root) is .Some(r) { eng.terms[r].discard = true }
+}
+
+/// Starts what was asked for, and moves along whatever is running.
+priv fn Engine.move_along<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    eng.flesh_tend(now)
+    if eng.session.log.len() == 0 && !eng.flesh.on { return } // no state to run with yet
+    let root = std.mem.replace(mut eng.wanted, "")
+    if !root.is_empty() { eng.launch(root, false) }
+    for i in 0..eng.watches.len() {
+        if now >= eng.watches[i].next_at && eng.run_of(eng.watches[i].root) is .None {
+            eng.watches[i].next_at = std.u64.MAX // set again when it ends
+            eng.launch(eng.watches[i].root.clone(), true)
+        }
+    }
+    let i: u64 = 0
+    while i < eng.terms.len() {
+        if eng.terms[i].discard && eng.terms[i].phase == .Running {
+            Native.kill(eng.terms[i].fd, eng.terms[i].pid)
+            eng.settle(i, 137)
+        } else if eng.terms[i].free && !eng.terms[i].shown && eng.terms[i].printed && now > eng.terms[i].begun_at + SWAP_NS {
+            eng.terms[i].shown = true
+            eng.regroup()
+            eng.dirty = true
+        }
+        i += 1
+    }
+    eng.look_all(now)
+    eng.follow(false)
+}
+
+/// Reads what has arrived. Call it, and then `tend`, whenever something may have happened.
+pub fn Engine.read<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    // Cleared before reading: anything that arrives from here on posts another wake.
+    Native.awake()
+    eng.pump(now)
+    eng.sync()
+    if eng.index_watch < 0 { eng.index_watch = Native.watch_file(cstr(eng.store.index())) }
+}
+
+/// Starts and ends whatever is due.
+pub fn Engine.tend<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    eng.move_along(now)
+    if eng.release_at > 0 && now >= eng.release_at { eng.release() }
+}
+
+/// True until every line that was entered has ended, and the prompt is back.
+pub fn Engine.running<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> bool {
+    eng.holder() is .Some(_) || eng.first_queued() is .Some(_) || !eng.at_prompt() || !eng.prompt_ready
+}
+
+/// How long the engine can be left alone if nothing arrives, in milliseconds.
+pub fn Engine.wait<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> u64 {
+    if eng.more { return 0 }
+    let wait = eng.flesh_wait()
+    if eng.release_at > 0 { wait = std.num.min(wait, 20) }
+    if eng.unsettled() { wait = std.num.min(wait, 5) }
+    // Programs don't say when they want the keyboard, and a watch is due at a set time.
+    if eng.busy() { wait = std.num.min(wait, if eng.waiting is .Some(_) { 10 } else { 50 }) }
+    if eng.watches.len() > 0 { wait = std.num.min(wait, 250) }
+    wait
+}
+
+/// True while something runs that has to be looked at now and then.
+fn Engine.busy<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> bool { eng.terms.any({ t => t.phase == .Running && t.begun }) }
+
+priv fn Engine.is_whole<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, i: u64) -> bool { eng.terms[i].pane.len() > 0 && eng.terms[i].pane[0].whole() }
+
+/// Finds out which running commands want the keyboard, and decides who has it.
+priv fn Engine.look_all<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if eng.waiting is .Some(w) && eng.live() is .Some(i) && eng.terms[i].phase == .Running && eng.terms[i].begun {
+        // Ctrl-C, Ctrl-Z and Ctrl-\ are for whatever is running, whether or not it reads.
+        if w.any({ b => b == 3 || b == 26 || b == 28 }) { eng.release() }
+    }
+    if now < eng.looked_at + LOOK_NS && eng.waiting is .None { return }
+    // Marrow was busy or asleep, so nobody knows whether a program wanted the keys in that time.
+    let missed = now > eng.looked_at + GRACE_NS
+    eng.looked_at = now
+    let i: u64 = 0
+    while i < eng.terms.len() {
+        if missed && eng.terms[i].phase == .Running { eng.terms[i].wanted_at = now }
+        if eng.terms[i].phase == .Running && eng.terms[i].begun { eng.look(i, now) }
+        i += 1
+    }
+}
+
+priv fn Engine.look<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let group: i32 = 0
+    let bits = Native.asks(eng.terms[i].fd, eng.terms[i].pid, mut group)
+    let alt = eng.is_whole(i)
+    let whole = alt || bits % 2 == 1
+    let line = (bits / 2) % 4 != 0 || ((!on_linux() || (bits / 16) % 2 == 1) && eng.seems_to_ask(i, now))
+    if whole { eng.terms[i].owner = group } else if eng.terms[i].owner != group { eng.terms[i].owner = 0 }
+    if (line && !whole) != eng.terms[i].stuck {
+        eng.terms[i].stuck = !eng.terms[i].stuck
+        eng.dirty = true
+    }
+    let wants = whole || line
+    if wants { eng.terms[i].wanted_at = now }
+    let has_keys = eng.terms[i].fd == eng.cur
+    if has_keys {
+        if wants && eng.waiting is .Some(_) { eng.release() }
+        if eng.inline { return }
+        let grace = if (bits / 8) % 2 == 1 { GRACE_NS } else { SHELL_GRACE_NS }
+        if wants || eng.terms[i].owner != 0 || eng.terms[i].left || now < eng.terms[i].wanted_at + grace { return }
+        // It has what it needed.
+        if !eng.terms[i].free { eng.let_go(i) } else if eng.terms[i].root.is_empty() { eng.go_home() }
+        return
+    }
+    if !eng.terms[i].free { return }
+    let asks = if eng.terms[i].left { line } else { wants }
+    if asks && !eng.terms[i].left && eng.latest(i) && !eng.touched && eng.at_prompt() && eng.prompt_ready && eng.waiting is .None && !eng.elsewhere {
+        eng.take(i)
+        eng.taken_at = now
+    } else if asks != eng.terms[i].asking {
+        eng.terms[i].asking = asks
+        eng.dirty = true
+    }
+}
+
+/// macOS doesn't say whether a program is waiting for a line, and Linux doesn't for another user's.
+/// One that has stopped part way along a line probably is.
+priv fn Engine.seems_to_ask<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, i: u64, now: u64) -> bool {
+    if now < eng.terms[i].output_at + 400_000_000 { return false }
+    eng.terms[i].pane.len() > 0 && eng.terms[i].pane[0].column() > 0
+}
+
+/// Gives a command the input area.
+fn Engine.take<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) {
+    eng.cur = eng.terms[i].fd
+    eng.inline = false
+    eng.terms[i].asking = false
+    eng.terms[i].shown = true
+    eng.taken_at = 0
+    eng.regroup()
+    eng.dirty = true
+}
+
+fn Engine.go_home<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) {
+    eng.cur = eng.session.home
+    eng.inline = false
+    eng.dirty = true
+}
+
+/// The key that moves between the prompt and whatever is running. True if there was something to do.
+fn Engine.swap<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, chosen: Option<u64>) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    if eng.inline && chosen is .Some(_) {
+        let .Some(i) = eng.live() else { return false }
+        eng.selected = ""
+        // A full-screen program gets the whole window. From anything else, this goes back to the prompt.
+        let whole = eng.is_whole(i)
+        if whole { eng.take(i) } else { eng.follow(true) }
+        return true
+    }
+    let to = if chosen is .Some(c) { eng.run_of(root_of(eng.cmds[c].rec)) } else { eng.asking() }
+    if to is .Some(i) && eng.terms[i].fd != eng.cur {
+        // `left` also means the user decides from here on.
+        eng.terms[i].left = true
+        eng.selected = ""
+        eng.take(i)
+        return true
+    }
+    let .Some(i) = eng.live() else { return false }
+    if eng.terms[i].phase != .Running || !eng.terms[i].begun { return false }
+    // It took the keys by itself just now, so the key was pressed to answer it.
+    if eng.taken_at > 0 && std.sys.Clock.now() < eng.taken_at + REACT_NS { return true }
+    eng.terms[i].left = true
+    eng.terms[i].aside = true
+    if eng.terms[i].free { eng.go_home() } else { eng.let_go(i) }
+    eng.advance()
+    true
+}
+
+/// Text typed at a command that has ended mustn't run as a command. True for the rest of such a line.
+fn Engine.stray<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, enter: bool, now: u64) -> bool {
+    if eng.stray_until == 0 { return false }
+    let on = now < eng.stray_until
+    eng.stray_until = if on && !enter { now + STRAY_NS } else { 0 }
+    on
+}
+
+/// Keys that mean "stop" go to the command just started, if nothing has been typed since. `signal` is the
+/// control character, or 0 for any other key.
+/// Keys pressed just as a command took the input area go to the prompt instead.
+fn Engine.redirect<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, signal: u8, now: u64) -> bool needs { Native } {
+    if signal != 0 && eng.cur == eng.session.home && !eng.touched {
+        for i in 0..eng.terms.len() {
+            if eng.terms[i].free && eng.terms[i].phase == .Running && eng.latest(i) {
+                if signal == 3 { eng.terms[i].stopping = true }
+                eng.send(i, [signal])
+                return true
+            }
+        }
+    }
+    if eng.taken_at > 0 && signal == 0 {
+        if now < eng.taken_at + REACT_NS && eng.asker() is .Some(i) {
+            eng.go_home()
+            eng.touched = true
+            eng.terms[i].asking = true
+        }
+        eng.taken_at = 0
+    }
+    false
+}
+
+/// `fg` and `bg` on their own act on Marrow's list. True if there was something for them to do.
+fn Engine.resume_word<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, input: str) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    let word = input.trim()
+    if word != "fg" && word != "bg" { return false }
+    let i = eng.cmds.len()
+    while i > 0 {
+        i -= 1
+        let id = eng.cmds[i].rec.id.clone()
+        if eng.paused_at(id) is .Some(t) {
+            eng.resume(t, word == "fg")
+            return true
+        }
+        if word == "fg" && eng.run_at(id) is .Some(t) {
+            eng.terms[t].left = true
+            eng.take(t)
+            return true
+        }
+        if word == "bg" && eng.run_at(id) is .Some(t) && eng.terms[t].root.is_empty() && !eng.terms[t].aside {
+            eng.terms[t].aside = true
+            eng.advance()
+            return true
+        }
+    }
+    false
+}
+
+/// Lets a paused command go on, in the same card.
+fn Engine.resume<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, keys: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let .Some(c) = eng.find(eng.terms[i].cmd) else { return }
+    let p = eng.mold.blank(eng.rows, eng.cols)
+    let ignored: Vec<Ask> = []
+    if !eng.cmds[c].private { p.feed(eng.store.output(eng.cmds[c].rec.id), 0, mut ignored) }
+    eng.terms[i].pane = [move p]
+    eng.cmds[c].rec.state = .Running
+    eng.cmds[c].view = []
+    eng.terms[i].phase = .Running
+    eng.terms[i].free = true
+    eng.terms[i].stopping = false
+    eng.terms[i].left = keys
+    eng.terms[i].aside = !keys
+    eng.terms[i].wanted_at = std.sys.Clock.now()
+    let _ = Native.write(eng.terms[i].go, std.bytes.of_str("on\n"))
+    if keys { eng.take(i) } else { eng.go_home() }
+    eng.regroup()
+    eng.dirty = true
+}
+
+/// Quoted for the shell.
+fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// Runs a card again, in a runner of its own.
+priv fn Engine.launch<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, root: str, watch: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let .Some(first) = eng.find(root) else { return }
+    let old = eng.cmds[first].face
+    let from = eng.cmds[old].rec
+    let there = try { std.sys.Fs.exists(from.cwd)? } catch { std.sys.IoError { .. } => false }
+    eng.session.extra += 1
+    let name = "r${eng.session.extra}"
+    let runner: Option<u64> = if there { eng.runner_for(name) } else { .None }
+    let .Some(i) = runner else {
+        eng.unwatch(root)
+        eng.cmds[old].trouble = if there { "couldn't start a shell" } else { "${from.cwd} is gone" }
+        eng.dirty = true
+        return
+    }
+    eng.cmds[old].trouble = ""
+    let id = "${std.time.wall_ns() / 1000}"
+    let quiet = eng.cmds[old].private || !eng.saving
+    let rec = core.Record { id: id.clone(), input: from.input.clone(), cwd: from.cwd.clone(), source: .You, again: root.clone(), started_ms: now_ms(), rows: eng.rows, cols: eng.cols }
+    let input = rec.input.clone()
+    let cwd = rec.cwd.clone()
+    let cmd: Cmd<S, C> = Cmd { rec, private: quiet, card: eng.cmds[old].card.again() }
+    if !quiet && !watch {
+        cmd.file = Native.append(cstr(eng.store.out(id)))
+        eng.store.save(cmd.rec)
+    }
+    for k in 0..eng.cmds.len() { if eng.cmds[k].pinned && root_of(eng.cmds[k].rec) == root { eng.cmds[k].pinned = watch } }
+    eng.cmds.push(cmd)
+    eng.terms[i].phase = .Running
+    eng.terms[i].free = true
+    eng.terms[i].root = root.clone()
+    eng.terms[i].cmd = id.clone()
+    eng.terms[i].watch = watch
+    eng.terms[i].pane = [eng.mold.blank(eng.rows, eng.cols)]
+    eng.hand(i, id, input, cwd)
+    if eng.flesh.on { eng.prepare() }
+    eng.regroup()
+    eng.dirty = true
+}
+
+fn Engine.keep_watch<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, c: u64, b: [u8]) {
+    let cap = core.Limits {}.per_command
+    let room = cap - std.num.min(eng.terms[i].out.len(), cap)
+    let n = std.num.min(room, b.len())
+    eng.terms[i].out.push_bytes(b[0..n])
+    if n < b.len() { eng.cmds[c].rec.cut = true }
+}
+
+/// Something that ran while the prompt was free has ended. Starts what was waiting for it.
+fn Engine.settle<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let stopped = status == 130 || eng.terms[i].stopping || eng.terms[i].discard
+    eng.wind_up(i, status)
+    if !eng.terms[i].root.is_empty() || eng.holder() is .Some(_) { return }
+    // Someone who stops a command doesn't want the next one to start, as when a terminal drops what
+    // was typed ahead.
+    if stopped {
+        while eng.first_queued() is .Some(c) { eng.never_ran(c, 130, NOT_RUN) }
+    }
+    eng.advance()
+}
+
+/// Keeps or drops what it printed.
+priv fn Engine.wind_up<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let id = eng.terms[i].cmd.clone()
+    let root = eng.terms[i].root.clone()
+    let watch = eng.terms[i].watch
+    eng.terms[i].phase = .Left
+    eng.terms[i].asking = false
+    // What it didn't read was typed for the prompt. That isn't so if the user has begun another line there,
+    // typed into its card, or stepped away from it. It may have lost the keys to the prompt a moment ago.
+    let has_keys = eng.cur == eng.terms[i].fd
+    let ahead = !eng.touched && !eng.terms[i].discard && root.is_empty() && (if has_keys { !eng.inline } else { !eng.terms[i].left && eng.latest(i) })
+    if has_keys {
+        if eng.inline && eng.terms[i].typed { eng.stray_until = std.sys.Clock.now() + STRAY_NS }
+        eng.go_home()
+    }
+    if ahead {
+        let at = eng.release_at
+        eng.hold_keys(i)
+        eng.release_at = at
+        if eng.at_prompt() && eng.prompt_ready { eng.release() }
+    }
+    // `$?` is about the last line, even if the prompt came back before it ended.
+    if eng.latest(i) { eng.session.last = status }
+    eng.dirty = true
+    let .Some(c) = eng.find(id) else { return }
+    if !watch && !eng.terms[i].discard {
+        eng.finish(i, status)
+        eng.regroup()
+        return
+    }
+    let w = eng.watch_of(root)
+    if w is .Some(k) { eng.watches[k].next_at = std.sys.Clock.now() + eng.watches[k].every * SECOND }
+    let same = if w is .Some(k) { eng.watches[k].out == eng.terms[i].out && eng.watches[k].exit == status } else { false }
+    if eng.terms[i].discard || same {
+        eng.close_file(c)
+        try { let _ = eng.cmds.remove(c)? } catch { std.NotFound { .. } => {} }
+        eng.regroup()
+        return
+    }
+    let out = std.mem.replace(mut eng.terms[i].out, [])
+    if w is .Some(k) && eng.terms[i].pane.len() > 0 {
+        let rows = eng.terms[i].pane[0].rows_text()
+        eng.cmds[c].changed = changed_rows(eng.watches[k].rows, rows)
+        eng.watches[k].rows = move rows
+    }
+    if !eng.cmds[c].private {
+        eng.cmds[c].rec.bytes = out.len()
+        let f = Native.append(cstr(eng.store.out(id)))
+        if f >= 0 { let _ = Native.write(f, out) }
+        Native.close(f)
+    }
+    if w is .Some(k) {
+        eng.watches[k].out = move out
+        eng.watches[k].exit = status
+    }
+    eng.finish(i, status)
+    eng.thin(root)
+    eng.regroup()
+}
+
+/// Rows that differ from the last result, counted from the end because a card shows the end.
+priv fn changed_rows(was: [str], now: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if was.len() == 0 { return out }
+    for i in 0..now.len() { if i >= was.len() || was[i] != now[i] { out.push(now.len() - 1 - i) } }
+    out
+}
+
+/// Drops a watch's oldest results, but never the first run or one being looked at.
+priv fn Engine.thin<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, root: str) needs { std.sys.Fs, Native } {
+    let mine: Vec<str> = []
+    for c in eng.cmds { if c.rec.again == root && c.rec.state == .Finished && !c.pinned { mine.push(c.rec.id.clone()) } }
+    if mine.len() < KEPT * 2 { return }
+    let gone = std.slice.to_vec(mine[0..mine.len() - KEPT])
+    eng.store.forget(gone)
+    eng.drop_cmds(gone)
+}
+
+fn Engine.drop_cmds<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, ids: [str]) {
+    let i = eng.cmds.len()
+    while i > 0 {
+        i -= 1
+        if ids.any({ d => d == eng.cmds[i].rec.id }) { try { let _ = eng.cmds.remove(i)? } catch { std.NotFound { .. } => {} } }
+    }
+    eng.regroup()
+}
+
+/// Ends everything still running when the window closes.
+fn Engine.end_runs<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs, std.sys.Clock } {
+    eng.watches = []
+    for i in 0..eng.cmds.len() { eng.cmds[i].queued = false } // or ending one would start the next
+    for i in 0..eng.terms.len() {
+        if !eng.terms[i].free || eng.terms[i].phase != .Running { continue }
+        if eng.terms[i].watch { eng.terms[i].discard = true }
+        Native.kill(eng.terms[i].fd, eng.terms[i].pid)
+        eng.settle(i, 137)
+    }
+}

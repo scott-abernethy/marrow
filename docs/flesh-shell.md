@@ -65,9 +65,9 @@ From Return to the result of `/usr/bin/true`, on one Mac with almost empty start
 |---|---|
 | [`syntax.blood`](../app/lang/syntax.blood) | Reads a line into statements, or says what is wrong |
 | [`session.blood`](../app/lang/session.blood) | The session, and working out what changed |
-| [`shell.blood`](../app/marrow/shell.blood) | Expands words, and runs pipes, blocks and functions |
-| [`builtins.blood`](../app/marrow/builtins.blood) | `set`, `string`, `math`, `read`, `cd` and the rest |
-| [`shell.c`](../app/marrow/shell.c) | Starting programs, and job control |
+| [`shell.blood`](../app/engine/shell.blood) | Expands words, and runs pipes, blocks and functions |
+| [`builtins.blood`](../app/engine/builtins.blood) | `set`, `string`, `math`, `read`, `cd` and the rest |
+| [`shell.c`](../app/engine/shell.c) | Starting programs, and job control |
 
 The first two are in a package that can't touch files or start programs.
 

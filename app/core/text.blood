@@ -81,3 +81,22 @@ priv fn skip_escape(b: [u8], from: u64) -> u64 {
     }
     i
 }
+
+pub fn length(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+/// A folder as people write it, keeping the end if there isn't room for all of it.
+pub fn short_dir(dir: str, home: str, chars: u64) -> str {
+    let s = if home.len() > 1 && (dir == home || dir.starts_with("$home/")) { "~${dir[home.len()..dir.len()]}" } else { dir.clone() }
+    let n = length(s)
+    if n <= chars { return s }
+    let at: u64 = 0
+    for _i in 0..n + 1 - std.num.max(1, chars) {
+        at += 1
+        while at < s.len() && !s.is_char_boundary(at) { at += 1 }
+    }
+    "…${s[at..s.len()]}"
+}

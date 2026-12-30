@@ -1,0 +1,24 @@
+/// Runs a session with no window, from a file of lines, and prints what became of each. It is how the tests
+/// know that the engine works without one. `drive` is different: it tests the window, without showing it.
+///
+/// Each line runs in flesh's own shell once the one before has ended. One that waits for an answer waits for good.
+namespace marrow
+
+fn headless(lines: str) -> u8 needs { pty.PtySys, std.os.Libc, engine.Native, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let (eng, shell) = engine.open<engine.Plain, engine.NoCard>(engine.Plain.new(), "flesh-shell", load_settings(engine.config_path()).save_output, 24, 80)?
+    for l in lines.lines() {
+        if l.trim().is_empty() { continue }
+        let before = eng.cmds.len()
+        eng.submit(l)
+        while !eng.quit && eng.running() {
+            std.sys.Clock.sleep(std.time.millis(3))
+            let now = std.sys.Clock.now()
+            eng.read(now)
+            eng.tend(now)
+        }
+        // An agent's commands, or another window's, may have been added too.
+        for i in before..eng.cmds.len() { if !eng.cmds[i].old && eng.cmds[i].rec.input == l { std.os.print(core.encode(eng.cmds[i].rec)) ?? () } }
+    }
+    eng.close(move shell)
+    0
+}

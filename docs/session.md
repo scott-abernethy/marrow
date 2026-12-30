@@ -66,7 +66,7 @@ With a small setup, a command starts about 4 ms after Enter in zsh, 12 ms in bas
 
 ## In the app
 
-The code is in [`session.blood`](../app/marrow/session.blood) and [`app/shell`](../app/shell/marrow.zsh). It differs from the prototype in these ways:
+The code is in [`session.blood`](../app/engine/session.blood) and [`app/shell`](../app/shell/marrow.zsh). It differs from the prototype in these ways:
 
 - **The runner is an ordinary interactive zsh.** Marrow's code puts the line in its editor and accepts it, so error messages, Ctrl-C and Ctrl-Z are zsh's own.
 - **Shells report to Marrow through marks in the terminal**, each with a secret key. Every runner has a new key. Marrow answers through named pipes.

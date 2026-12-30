@@ -1,0 +1,18 @@
+/// Sessions: commands, the terminals they run in, the shells that run them, and the saved list.
+///
+/// `ui` is missing from `deps` on purpose. A session must work with no window: see docs/architecture.md.
+Package {
+    name: "engine"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["marrow_*"]
+        macos: Link { c_sources: ["native.c", "shell.c"] }
+        linux: Link { c_sources: ["native.c", "shell.c"] }
+    }
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "lang" }
+        Dep { name: "vt", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+}

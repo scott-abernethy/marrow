@@ -2,7 +2,7 @@
 ///
 /// `commands.jsonl` has a line per command, and `out/<id>` holds its output exactly as it arrived.
 /// Several Marrow windows and agent hooks write here, so every change takes the lock.
-namespace marrow
+namespace engine
 
 @derive(Eq)
 pub struct Store { dir: str }
@@ -121,3 +121,13 @@ fn Store.prune(s: Store, now_ms: i64) needs { std.sys.Fs, Native } {
 }
 
 fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }
+
+/// `$XDG_CONFIG_HOME/marrow/config.toml`, or the same under `~/.config`.
+fn config_path() -> str needs { std.sys.Env } { "${xdg_dir("XDG_CONFIG_HOME", ".config")}/marrow/config.toml" }
+
+/// The folder named by an XDG variable, or its usual place under the home folder.
+fn xdg_dir(name: str, usual: str) -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var(name) ?? ""
+    // The XDG rules say to ignore a relative path.
+    if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? "/tmp"}/${usual}" }
+}

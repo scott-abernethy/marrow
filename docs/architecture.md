@@ -7,10 +7,9 @@ How the app is built today, and the shape we want. The [roadmap](roadmap.md) exp
 ```
 ┌─────────────────────── app/marrow ───────────────────────┐
 │  Window:     input · command list · search · palette     │
-│  Session:    state · queue · running lines · saved list  │
-│  Terminals:  one PTY and one VT emulator per command     │
-│              (all three share one struct, `App`)         │
-├──────────────────────────────────────────────────────────┤
+├─────────────────────── app/engine ───────────────────────┤
+│  Session:    queue · running lines · saved list          │
+│  Terminals:  one PTY and one emulator per command        │
 │  Shells:     your zsh  ·  fish  ·  flesh-shell           │
 │              (each line runs in a process of its own)    │
 ├────────────────────────────┬─────────────────────────────┤
@@ -20,11 +19,15 @@ How the app is built today, and the shape we want. The [roadmap](roadmap.md) exp
 └────────────────────────────┴─────────────────────────────┘
 ```
 
-Only `core` and `lang` are kept apart by the build: neither can touch the machine, a window or VT. The [native channel](#the-native-protocol) isn't built.
+The build keeps these apart. `core` and `lang` can't touch the machine, a window or VT. `engine` can't use the UI, because its [`package.blood`](../app/engine/package.blood) doesn't list it.
+
+The engine doesn't choose an emulator. Whoever opens a session supplies one: the window gives the emulator it draws, so nothing is emulated twice, and a session with no window uses [a plain one](../app/engine/plain.blood). `marrow headless FILE` runs a file of lines that way and prints each command's record. It is there for the tests, and isn't the session API below.
+
+The [native channel](#the-native-protocol) isn't built.
 
 ## The layers we want
 
-**Status:** proposed. The session should work without a window, so that it can outlive one, and so that something else, such as [an agent](agents.md), can use it.
+**Status:** the engine is separate from the window, in one process. The session API is proposed. The session should work without a window, so that it can outlive one, and so that something else, such as [an agent](agents.md), can use it.
 
 ```
    Window         Command line        Agent
@@ -45,7 +48,7 @@ Only `core` and `lang` are kept apart by the build: neither can touch the machin
 └──────────────────────────────────────────────────────────┘
 ```
 
-- **The engine can't import the UI.** As with the core and VT, the build should enforce it.
+- **The engine can't import the UI.** The build enforces it.
 - **The emulator belongs to the engine.** Programs ask their terminal questions and wait for the answers, and the engine has to notice when one takes over the screen. Both must work with no window.
 - **The window owns only what you see:** scrolling, selection, the mouse, search marks and the theme.
 - **First in one process.** Whether a background process should own sessions, so that they survive the window, is a later decision: see [open questions](#open-questions).
@@ -72,7 +75,7 @@ Commands and results go into a **store** that outlives the window, so that yeste
 
 The program gets a real PTY and its own emulator. The core sees a surface that has a size, accepts input, and shows either flowing lines or a full screen. When a program switches to the alternate screen, as `vim` does, its view grows to fill the space.
 
-We use Blood's `pkg/vt` and `pkg/pty`, plus [our own function](../app/marrow/native.c) to open an empty terminal for each command. Command boundaries arrive as private marks that carry a secret key. Shell hooks send them for zsh and fish, and `flesh-shell` sends its own.
+We use Blood's `pkg/vt` and `pkg/pty`, plus [our own function](../app/engine/native.c) to open an empty terminal for each command. Command boundaries arrive as private marks that carry a secret key. Shell hooks send them for zsh and fish, and `flesh-shell` sends its own.
 
 ### Adapter: structure for existing tools
 

@@ -28,7 +28,7 @@ run = "./install.sh remove"
 description = "Run every test: unit and end to end"
 dir = "app"
 depends = ["build"]
-run = ["blood test core lang marrow", "python3 test.py"]
+run = ["blood test core lang engine marrow", "python3 test.py"]
 
 [tasks.speed]
 description = "Time Marrow against Ghostty and bterm, in real windows. See docs/speed.md"

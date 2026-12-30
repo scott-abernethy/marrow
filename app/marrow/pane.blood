@@ -1,0 +1,95 @@
+/// The emulator that the engine runs commands in, when there is a window to draw it.
+namespace marrow
+
+const FONT_PT: f32 = 13.0
+
+pub struct Pane { ui: ui.terminal.PaneState, light: bool }
+
+/// What the window keeps beside each command.
+pub struct Shown {
+    /// When the replay was last on screen, so the oldest can be dropped.
+    seen: u64 = 0
+    open: bool = false
+    /// Show the ordinary output even if an adapter understands it.
+    plain: bool = false
+    git: Option<core.GitStatus> = .None
+    /// The last search that looked at this card, whether it has the words, and whether that took its output.
+    sought: u64 = 0
+    hit: bool = false
+    inside: bool = false
+    /// Where the words are in the replay, and the search they are for.
+    marks: Vec<vt.SearchMatch> = []
+    marked: u64 = 0
+    /// When it ran, in words. Worked out when first shown.
+    when: str = ""
+}
+
+impl engine.Card for Shown {
+    fn fresh() -> Shown { Shown {} }
+    fn again(c: Shown) -> Shown { Shown { open: c.open, plain: c.plain } }
+    fn restarted(mut c: Shown) { c.when = "" }
+}
+
+/// An empty one, which every other is made like.
+fn first_pane(look: Look) -> Pane { new_pane(1, 1, look.theme.light, look.theme.terminal(), look.metrics, look.bold) }
+
+priv fn new_pane(rows: u64, cols: u64, light: bool, move theme: ui.terminal.Theme, m: ui.terminal.CellMetrics, bold: u8) -> Pane {
+    let kind: ui.terminal.ThemeKind = if light { .Light } else { .Dark }
+    let p = ui.terminal.PaneState.with_scrollback(rows, cols, kind, 10_000, ui.terminal.HostPlatform.current())
+    p.set_custom_theme(move theme, kind)
+    p.set_metrics(m, FONT_PT)
+    p.bold_face = bold
+    // A blinking cursor would keep an idle window drawing.
+    p.cursor_blink_enabled = false
+    p.bg_alpha = 0.0 // the card shows through
+    Pane { ui: move p, light }
+}
+
+impl engine.Screen for Pane {
+    fn blank(like: Pane, rows: u64, cols: u64) -> Pane { new_pane(rows, cols, like.light, like.ui.theme.clone(), like.ui.metrics, like.ui.bold_face) }
+    fn feed(mut s: Pane, b: [u8], now: u64, mut asks: Vec<engine.Ask>) {
+        let actions: Vec<ui.terminal.PaneAction> = []
+        s.ui.feed_deferred(b, now, mut actions)
+        let all = asks_of(move actions)
+        for a in move all { asks.push(move a) }
+    }
+    fn resize(mut s: Pane, rows: u64, cols: u64) { let _ = set_size(mut s.ui, rows, cols) }
+    fn freeze(mut s: Pane) { hide_cursor(mut s.ui) }
+    fn whole(s: Pane) -> bool { s.ui.term.is_alt_screen() }
+    fn column(s: Pane) -> u64 { s.ui.term.cursor().col }
+    fn lines(s: Pane) -> u64 { engine.total_rows(s.ui.term) }
+    fn rows_text(s: Pane) -> Vec<str> { engine.screen_rows(s.ui.term) }
+    fn text(s: Pane) -> str { s.ui.term.format_plain(10_000) }
+}
+
+fn asks_of(move actions: Vec<ui.terminal.PaneAction>) -> Vec<engine.Ask> {
+    let out: Vec<engine.Ask> = []
+    for a in move actions {
+        match move a {
+            .SendBytes(b) => out.push(.Send(std.slice.to_vec(b.view_of())))
+            .ResizePty { size, .. } => out.push(.Resize { rows: size.rows, cols: size.cols })
+            .CopyText(t) => out.push(.Copy(t))
+            .RequestPaste => out.push(.Paste)
+            _ => {}
+        }
+    }
+    out
+}
+
+fn hide_cursor(mut p: ui.terminal.PaneState) {
+    let ignored: Vec<ui.terminal.PaneAction> = []
+    p.feed(std.bytes.of_str("\u{1b}[?25l"), 0, mut ignored)
+}
+
+fn used_rows(p: Pane, with_cursor: bool) -> u64 { engine.used_rows(p.ui.term, with_cursor) }
+
+/// Resizes an emulator at once, skipping the pause meant for dragging a window's edge.
+fn set_size(mut p: ui.terminal.PaneState, rows: u64, cols: u64) -> Vec<ui.terminal.PaneAction> {
+    let m = p.metrics
+    let out: Vec<ui.terminal.PaneAction> = []
+    let w = cols.to_f32() * m.cell_w + m.pad_x * 2.0 + 0.5
+    let h = rows.to_f32() * m.cell_h + m.pad_y * 2.0 + 0.5
+    p.handle_input(.Resize { width_pt: w, height_pt: h }, 1, mut out)
+    p.tick(1_000_000_000, mut out)
+    out
+}

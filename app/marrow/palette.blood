@@ -36,7 +36,7 @@ pub struct Row {
 
 /// The name of one of Marrow's own keys.
 fn own_key(name: str, shift: bool = false) -> str {
-    if on_mac() { if shift { "Cmd-Shift-$name" } else { "Cmd-$name" } } else { "Ctrl-Shift-$name" }
+    if engine.on_mac() { if shift { "Cmd-Shift-$name" } else { "Cmd-$name" } } else { "Ctrl-Shift-$name" }
 }
 
 priv fn Row.keys(r: Row) -> str { if r.key.is_empty() { "" } else { own_key(r.key, r.shift) } }
@@ -44,8 +44,8 @@ priv fn Row.keys(r: Row) -> str { if r.key.is_empty() { "" } else { own_key(r.ke
 /// What can be done to the selected command, or all that could be done to one.
 priv fn App.card_rows(app: App) -> Vec<Row> {
     let enter = ui.engine.HOST_KEY_ENTER
-    let gone = if on_mac() { "Delete" } else { "Backspace" }
-    let .Some(c) = app.find(app.selected) else {
+    let gone = if engine.on_mac() { "Delete" } else { "Backspace" }
+    let .Some(c) = app.eng.find(app.eng.selected) else {
         return [
             Row { label: "Run it again", key: "Return", code: enter, also: "re-run rerun repeat", on: false },
             Row { label: "Expand or collapse it", key: "O", code: 111, also: "open close", on: false },
@@ -57,53 +57,53 @@ priv fn App.card_rows(app: App) -> Vec<Row> {
             Row { label: "Delete it and its output", key: gone, code: ui.engine.HOST_KEY_BACKSPACE, also: "remove", on: false },
         ]
     }
-    let r = app.cmds[c].rec
-    let root = root_of(r)
+    let r = app.eng.cmds[c].rec
+    let root = engine.root_of(r)
     let out: Vec<Row> = []
-    let watched = app.watch_of(root) is .Some(_)
-    let paused = app.paused_at(r.id) is .Some(_)
-    let running = !watched && app.run_of(root) is .Some(_)
-    if app.cmds[c].queued { out.push(Row { label: "Run it now", key: "Return", code: enter }) }
-    else if running { out.push(Row { label: if app.inline { if app.live_whole() { "Give it the whole window" } else { "Go back to the prompt" } } else { "Type into it" }, key: "Return", code: enter, also: "leave answer" }) }
+    let watched = app.eng.watch_of(root) is .Some(_)
+    let paused = app.eng.paused_at(r.id) is .Some(_)
+    let running = !watched && app.eng.run_of(root) is .Some(_)
+    if app.eng.cmds[c].queued { out.push(Row { label: "Run it now", key: "Return", code: enter }) }
+    else if running { out.push(Row { label: if app.eng.inline { if app.live_whole() { "Give it the whole window" } else { "Go back to the prompt" } } else { "Type into it" }, key: "Return", code: enter, also: "leave answer" }) }
     else if paused { out.push(Row { label: "Resume it", key: "Return", code: enter, also: "continue" }) }
     else { out.push(Row { label: "Run it again", key: "Return", code: enter, also: "re-run rerun repeat" }) }
     if running || paused { out.push(Row { label: "Stop it", act: .Some(.Stop), also: "kill end" }) }
-    if !app.cmds[c].queued && !running && !paused {
-        if app.has_more(c) { out.push(Row { label: if app.cmds[c].open { "Collapse it" } else { "Expand it" }, key: "O", code: 111, also: "open close" }) }
+    if !app.eng.cmds[c].queued && !running && !paused {
+        if app.has_more(c) { out.push(Row { label: if app.eng.cmds[c].card.open { "Collapse it" } else { "Expand it" }, key: "O", code: 111, also: "open close" }) }
         out.push(Row { label: "Copy its output", key: "C", code: 99 })
         out.push(Row { label: "Edit it in the prompt", key: "R", code: 114, also: "reuse" })
-        if !app.cmds[c].private { out.push(Row { label: "Pipe its output into a command", key: "P", code: 112 }) }
+        if !app.eng.cmds[c].private { out.push(Row { label: "Pipe its output into a command", key: "P", code: 112 }) }
         out.push(Row { label: if watched { "Stop watching it" } else { "Watch it for changes" }, key: "E", code: 101, also: "repeat every" })
         if watched {
             out.push(Row { label: "Run it more often", key: "Minus", code: 45, also: "faster" })
             out.push(Row { label: "Run it less often", key: "Plus", code: 43, also: "slower" })
         }
-        if app.cmds[c].nth > 1 { out.push(Row { label: "Show the run before", key: "Left", code: ui.engine.HOST_KEY_LEFT, also: "previous earlier" }) }
-        if app.cmds[c].nth < app.cmds[c].of { out.push(Row { label: "Show the run after", key: "Right", code: ui.engine.HOST_KEY_RIGHT, also: "next later" }) }
-        if app.cmds[c].git is .Some(_) { out.push(Row { label: if app.cmds[c].plain { "Show it formatted" } else { "Show it as plain text" }, key: "T", code: 116 }) }
+        if app.eng.cmds[c].nth > 1 { out.push(Row { label: "Show the run before", key: "Left", code: ui.engine.HOST_KEY_LEFT, also: "previous earlier" }) }
+        if app.eng.cmds[c].nth < app.eng.cmds[c].of { out.push(Row { label: "Show the run after", key: "Right", code: ui.engine.HOST_KEY_RIGHT, also: "next later" }) }
+        if app.eng.cmds[c].card.git is .Some(_) { out.push(Row { label: if app.eng.cmds[c].card.plain { "Show it formatted" } else { "Show it as plain text" }, key: "T", code: 116 }) }
     }
-    if app.cmds[c].queued || r.state != .Running { out.push(Row { label: "Delete it and its output", key: gone, code: ui.engine.HOST_KEY_BACKSPACE, also: "remove" }) }
+    if app.eng.cmds[c].queued || r.state != .Running { out.push(Row { label: "Delete it and its output", key: gone, code: ui.engine.HOST_KEY_BACKSPACE, also: "remove" }) }
     out
 }
 
 priv fn App.live_whole(app: App) -> bool {
-    if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { p.term.is_alt_screen() } else { false }
+    if app.eng.live() is .Some(i) && app.eng.terms[i].pane.get_view(0) is .Some(p) { p.ui.term.is_alt_screen() } else { false }
 }
 
 /// What can be done whether or not a command is selected.
 priv fn App.window_rows(app: App) -> Vec<Row> {
-    let none = app.find(app.selected) is .None
+    let none = app.eng.find(app.eng.selected) is .None
     let out: Vec<Row> = [
         Row { label: "Search commands, folders and output", key: "F", code: 102, also: "find history" },
-        Row { label: if none { "Select the last command" } else { "Select the command before" }, key: "Up", code: ui.engine.HOST_KEY_UP, also: "previous", on: !app.order(app.live_cmd()).is_empty() },
+        Row { label: if none { "Select the last command" } else { "Select the command before" }, key: "Up", code: ui.engine.HOST_KEY_UP, also: "previous", on: !app.order(app.eng.live_cmd()).is_empty() },
     ]
     if !none { out.push(Row { label: "Select the command after", key: "Down", code: ui.engine.HOST_KEY_DOWN, also: "next" }) }
     // The same key does something else when a command is selected.
-    if none && app.asking() is .Some(_) { out.push(Row { label: "Answer the command that is waiting", key: "Return", code: ui.engine.HOST_KEY_ENTER }) }
-    else if none && app.can_go() { out.push(Row { label: if app.touched { "Run this line now, without waiting" } else { "Run the last queued line now" }, key: "Return", code: ui.engine.HOST_KEY_ENTER }) }
-    if on_mac() && none && app.touched && app.query is .None && app.at_prompt() { out.push(Row { label: "Clear the line you are typing", key: "Delete", code: ui.engine.HOST_KEY_BACKSPACE }) }
-    if app.deleted is .Some(_) { out.push(Row { label: "Bring back what was deleted", key: "Z", code: 122, also: "undo" }) }
-    out.push(Row { label: if app.saving { "Stop saving output" } else { "Start saving output" }, key: "S", code: 115, shift: true, also: "pause resume privacy record" })
+    if none && app.eng.asking() is .Some(_) { out.push(Row { label: "Answer the command that is waiting", key: "Return", code: ui.engine.HOST_KEY_ENTER }) }
+    else if none && app.can_go() { out.push(Row { label: if app.eng.touched { "Run this line now, without waiting" } else { "Run the last queued line now" }, key: "Return", code: ui.engine.HOST_KEY_ENTER }) }
+    if engine.on_mac() && none && app.eng.touched && app.query is .None && app.eng.at_prompt() { out.push(Row { label: "Clear the line you are typing", key: "Delete", code: ui.engine.HOST_KEY_BACKSPACE }) }
+    if app.eng.deleted is .Some(_) { out.push(Row { label: "Bring back what was deleted", key: "Z", code: 122, also: "undo" }) }
+    out.push(Row { label: if app.eng.saving { "Stop saving output" } else { "Start saving output" }, key: "S", code: 115, shift: true, also: "pause resume privacy record" })
     out.push(Row { label: "Quit Marrow", key: "W", code: 119, also: "close exit window" })
     out
 }
@@ -112,8 +112,8 @@ priv fn App.window_rows(app: App) -> Vec<Row> {
 fn App.palette_rows(app: App) -> Vec<Row> {
     let .Some(p) = app.palette.clone() else { return [] }
     let words = core.words(p.text)
-    let picked = app.find(app.selected)
-    let title = if picked is .Some(c) { "Selected: ${fit(app.cmds[c].rec.input, 44)}" } else { "For a selected command. ${own_key("Up")} selects one" }
+    let picked = app.eng.find(app.eng.selected)
+    let title = if picked is .Some(c) { "Selected: ${fit(app.eng.cmds[c].rec.input, 44)}" } else { "For a selected command. ${own_key("Up")} selects one" }
     let card = app.card_rows()
     let rest = app.window_rows()
     let out: Vec<Row> = []
@@ -156,7 +156,7 @@ priv fn App.pick_from(mut app: App, at: i64, by: i64) {
             if r < p.top + 1 { p.top = r.saturating_sub(1) } // with the title above it
             if r >= p.top + fits { p.top = r + 1 - fits }
             app.palette = .Some(p)
-            app.dirty = true
+            app.eng.dirty = true
             return
         }
         i += by
@@ -165,7 +165,7 @@ priv fn App.pick_from(mut app: App, at: i64, by: i64) {
     let .Some(p) = app.palette.clone() else { return }
     p.top = if by > 0 && at > 0 { rows.len() - fits } else { 0 }
     app.palette = .Some(p)
-    app.dirty = true
+    app.eng.dirty = true
 }
 
 priv fn App.palette_text(mut app: App, text: str) {
@@ -177,23 +177,23 @@ priv fn App.palette_text(mut app: App, text: str) {
 fn App.palette_add(mut app: App, text: str) { if app.palette is .Some(p) { app.palette_text("${p.text}$text") } }
 
 /// A key press or text while the list is open. True if it was used: Marrow's own keys still work.
-fn App.palette_key(mut app: App, ev: ui.engine.HostEvent, text: str, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+fn App.palette_key(mut app: App, ev: ui.engine.HostEvent, text: str, now: u64) -> bool needs { engine.Native, std.sys.Fs, std.sys.Clock } {
     let .Some(p) = app.palette.clone() else { return false }
     if ev.kind != ui.engine.EV_KEY {
         app.palette_add(if ev.kind == ui.engine.EV_TEXT { char_text(ev.b) } else { text.clone() })
         return true
     }
     let mods = ui.terminal.mods_from_host(ev.mods)
-    let own = if on_mac() { mods.super_key && !mods.ctrl } else { mods.ctrl && mods.shift && !mods.super_key }
+    let own = if engine.on_mac() { mods.super_key && !mods.ctrl } else { mods.ctrl && mods.shift && !mods.super_key }
     if own {
         let key = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
         if key == 118 { app.want_paste = true; return true } // V
         if key == ui.engine.HOST_KEY_BACKSPACE && !p.text.is_empty() { app.palette_text(""); return true }
         app.palette = .None
-        app.dirty = true
+        app.eng.dirty = true
         return key == 107 // K closes it again
     }
-    if ev.a == ui.engine.HOST_KEY_ESCAPE { app.palette = .None; app.dirty = true }
+    if ev.a == ui.engine.HOST_KEY_ESCAPE { app.palette = .None; app.eng.dirty = true }
     else if ev.a == ui.engine.HOST_KEY_UP { app.pick_from(p.pick.to_i64() - 1, -1) }
     else if ev.a == ui.engine.HOST_KEY_DOWN { app.pick_from(p.pick.to_i64() + 1, 1) }
     else if ev.a == ui.engine.HOST_KEY_ENTER { app.palette_do(p.pick, now) }
@@ -205,18 +205,18 @@ fn App.palette_key(mut app: App, ev: ui.engine.HostEvent, text: str, now: u64) -
 }
 
 /// Does what a row says, and closes the list.
-priv fn App.palette_do(mut app: App, i: u64, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+priv fn App.palette_do(mut app: App, i: u64, now: u64) needs { engine.Native, std.sys.Fs, std.sys.Clock } {
     let rows = app.palette_rows()
     if i >= rows.len() || rows[i].title || !rows[i].on { return }
     app.palette = .None
-    app.dirty = true
+    app.eng.dirty = true
     if rows[i].find is .Some(q) { app.search(.Some(q.clone())) }
-    else if rows[i].act is .Some(a) { if app.find(app.selected) is .Some(c) { app.action(c, a, now) } }
+    else if rows[i].act is .Some(a) { if app.eng.find(app.eng.selected) is .Some(c) { app.action(c, a, now) } }
     else {
-        let mods: u32 = if !on_mac() || rows[i].shift { 3 } else { 1 } // Ctrl-Shift, Cmd-Shift or Cmd
+        let mods: u32 = if !engine.on_mac() || rows[i].shift { 3 } else { 1 } // Ctrl-Shift, Cmd-Shift or Cmd
         let _ = app.shortcut(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: rows[i].code, b: 0, t_ns: now }, now)
     }
-    app.follow(true)
+    app.eng.follow(true)
 }
 
 /// How many rows fit in the window.
@@ -239,19 +239,19 @@ priv fn App.palette_at(app: App, x: f32, y: f32) -> Option<u64> {
 }
 
 /// The pointer moved, or was pressed, while the list is open.
-fn App.palette_pointer(mut app: App, x: f32, y: f32, down: bool, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+fn App.palette_pointer(mut app: App, x: f32, y: f32, down: bool, now: u64) needs { engine.Native, std.sys.Fs, std.sys.Clock } {
     let .Some(p) = app.palette.clone() else { return }
     let at = app.palette_at(x, y)
     if down {
         let b = app.palette_box()
         if at is .Some(i) { app.palette_do(i, now) }
-        else if x < b.x || x >= b.x + b.w || y < b.y || y >= b.y + b.h { app.palette = .None; app.dirty = true }
+        else if x < b.x || x >= b.x + b.w || y < b.y || y >= b.y + b.h { app.palette = .None; app.eng.dirty = true }
     } else if at is .Some(i) && i != p.pick {
         let rows = app.palette_rows()
         if i < rows.len() && rows[i].on && !rows[i].title {
             p.pick = i
             app.palette = .Some(p)
-            app.dirty = true
+            app.eng.dirty = true
         }
     }
 }
@@ -265,7 +265,7 @@ fn App.palette_wheel(mut app: App, dy: f32) {
     p.top = to.to_u64()
     p.slack = to - p.top.to_f32()
     app.palette = .Some(p)
-    app.dirty = true
+    app.eng.dirty = true
 }
 
 fn draw_palette(app: App, mut v: ui.View<u8>) {

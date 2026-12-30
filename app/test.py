@@ -467,7 +467,7 @@ def flesh(test):
     return run
 OWN_CONFIG = 'set -gx PATH /usr/bin /bin\nalias hi "echo hello"\nfunction greet; echo "hi $argv"; end\n'
 def own(test, name=None):
-    """The same prompt, where lines run in Marrow's own shell: see marrow/shell.blood."""
+    """The same prompt, where lines run in Marrow's own shell: see engine/shell.blood."""
     def run(r):
         r.config('prompt = "flesh-shell"\n'); r.fish = r.home + '/.config/marrow/config.flesh'; open(r.fish, 'w').write(OWN_CONFIG)
         for what, got, want in test(r):
@@ -641,6 +641,21 @@ def own_like_fish(r):
 def rc(r, text): open(r.home + '/.zshrc', 'a').write(text + '\n')
 def last(r): return r.out(r.cmds()[-1]).replace('\r', '')
 
+def no_window(r):
+    # The question is where the cursor is. Only an emulator can answer it.
+    asks = r"stty raw -echo; printf 'ab\033[6n'; dd bs=1 count=6 2>/dev/null | cat -v; stty sane"
+    lines = ['echo hi', 'cd /tmp', 'pwd', 'false', "sh -c '" + asks.replace("'", '"') + "'"]
+    open(r.d + '/lines', 'w').write('\n'.join(lines) + '\n')
+    p = subprocess.run([BIN, 'headless', r.d + '/lines'], env=r.env, cwd=r.home, capture_output=True, text=True, timeout=30)
+    said = [json.loads(l) for l in p.stdout.splitlines()]
+    yield 'no window: it ends well', (p.returncode, p.stderr), (0, '')
+    yield 'no window: each line has a record', [c['input'] for c in said], lines
+    yield 'no window: exit codes', [c['exit'] for c in said], [0, 0, 0, 1, 0]
+    yield 'no window: a folder change lasts', said[2]['cwd'], '/tmp'
+    yield 'no window: output is saved', r.out(said[0]).replace('\r', ''), 'hi\n'
+    yield 'no window: a program can question its terminal', '^[[1;3R' in r.out(said[4]), True
+    yield 'no window: nothing is left behind', [f for f in os.listdir(r.d) if f.startswith('marrow-')], []
+
 def shell(r):
     rc(r, 'alias hi="echo hello"')
     r.drive(typed('hi', "print -r -- 'a;b%c'", 'echo é', 'printf abc', 'nosuchcmd', 'cd /nope', 'echo $((1/0)); echo no', 'tty', 'tty', 'env', '(exit 7)', 'echo $?', 'echo {1..3} |', 'cat'))
@@ -693,7 +708,7 @@ def skipped_late(r):
     yield 'late changes survive lines that skip the comparison', last(r), 'g late\n1 /usr\n'
 
 def many(r):
-    # More than enough for the saved changes to be replaced by one file: see session.blood.
+    # More than enough for the saved changes to be replaced by one file: see engine/session.blood.
     r.drive(typed('n=0; keep=yes') + ''.join('type n=$((n+1))\nenter\n' for _ in range(95)) + 'wait 3000\n' + typed('echo $n $keep', f'ls {r.d}/marrow-*/ | wc -l'))
     c = r.cmds(); yield 'state lasts through many commands', r.out(c[-2]), '95 yes\r\n'
     yield 'and old files are cleared away', int(r.out(c[-1])) < 70, True
@@ -761,7 +776,7 @@ fleshed = [flesh_lines, flesh_state, flesh_unfinished, flesh_slow, flesh_jobs, f
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH: print('skipped: flesh in fish, which needs fish')
 owned = [own_state, own_together, own_terminals, own_long_input, own_typing, own(leaves, 'own_leaves')] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
-tests = fleshed + owned + [unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+tests = fleshed + owned + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:
