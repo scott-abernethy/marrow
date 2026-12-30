@@ -13,6 +13,17 @@ dir = "app"
 depends = ["build"]
 run = "build/marrow"
 
+[tasks.install]
+description = "Build Marrow and install it as an app, replacing any earlier install"
+dir = "app"
+depends = ["build"]
+run = "./install.sh"
+
+[tasks.uninstall]
+description = "Remove the installed app, but not settings or saved commands"
+dir = "app"
+run = "./install.sh remove"
+
 [tasks.test]
 description = "Run every test: unit, shell and end to end"
 dir = "app"

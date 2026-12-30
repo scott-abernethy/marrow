@@ -52,14 +52,14 @@ To keep a command out, start it with a space or pause saving. To save nothing by
 
 ## Show Claude Code's commands
 
-Add this to `~/.claude/settings.json`, with the full path to your build. Merge it with any hooks you already have.
+Add this to `~/.claude/settings.json`, with the full path to Marrow. If you [installed it](install.md#install-it-as-an-app), that is `~/.local/lib/marrow/marrow` on Linux or `~/Applications/Marrow.app/Contents/MacOS/marrow` on a Mac, with `~` written out. Merge it with any hooks you already have.
 
 ```json
 {
   "hooks": {
-    "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/marrow/app/build/marrow hook" }] }],
-    "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/marrow/app/build/marrow hook" }] }],
-    "PostToolUseFailure": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/marrow/app/build/marrow hook" }] }]
+    "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/marrow hook" }] }],
+    "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/marrow hook" }] }],
+    "PostToolUseFailure": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/marrow hook" }] }]
   }
 }
 ```

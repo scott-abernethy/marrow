@@ -34,17 +34,31 @@ mise run start
 
 `mise install` downloads Blood, the language Marrow is written in, and `tmux`, which only our experiments use. The first build is slower than later ones.
 
-## Open it later
+## Install it as an app
 
-Run `mise run start` in the `marrow` folder. To open it from any folder, link it once into a folder on your `PATH`, such as Homebrew's:
+When you have a build you're happy with:
 
 ```bash
-ln -s "$PWD/app/build/marrow" "$(brew --prefix)/bin/marrow"
+mise run install
 ```
 
-On Linux, use a folder such as `~/.local/bin` instead of `$(brew --prefix)/bin`.
+Then open Marrow like any other app: from Spotlight or the Dock on a Mac, or from your app launcher on Linux.
 
-Then run `marrow`. Keep the terminal you started it from open, because there is no Dock app or menu entry yet.
+The installed app is a copy. `mise run start` still builds and opens the version you're working on, and doesn't change the installed one. To replace the installed one, run `mise run install` again. A Marrow that is already open stays on the old version until you quit it.
+
+| | Mac | Linux |
+|---|---|---|
+| App | `~/Applications/Marrow.app` | `~/.local/lib/marrow` |
+| Launcher entry | the app itself | `~/.local/share/applications/marrow.desktop` |
+| `marrow` command | not added, see below | `~/.local/bin/marrow` |
+
+On a Mac, link the `marrow` command yourself if you want it:
+
+```bash
+ln -sf ~/Applications/Marrow.app/Contents/MacOS/marrow "$(brew --prefix)/bin/marrow"
+```
+
+macOS may ask again for access to folders such as Documents after you reinstall, because each build is signed only for your own computer.
 
 The [step 2 page](step-2.md#use-it) lists the keyboard shortcuts, and how to show [Claude Code's commands](step-2.md#show-claude-codes-commands).
 
@@ -63,7 +77,8 @@ Your shell still keeps its own history as usual.
 ```bash
 git pull
 mise install
-mise run start
+mise run start    # try it
+mise run install  # replace the installed app
 ```
 
 Earlier versions saved commands in `~/Library/Application Support/Marrow`. Marrow no longer reads that folder or clears old output from it. To keep your history, quit Marrow and run this before you open the new version:
@@ -77,10 +92,11 @@ If you don't want it, delete the old folder.
 
 ## If something goes wrong
 
+- Start Marrow from another terminal to see its messages, such as a mistake in `config.toml`. An app launcher hides them.
 - Run `mise run test`. It needs Python 3.
 - Go back to your usual terminal. Marrow doesn't change your shell's files.
 - Note what you ran and what happened. Remove anything private before you share it, because this repository is public.
 
 ## Remove it
 
-Delete the `marrow` folder, the link if you made one, any Claude Code hooks you added, `~/.config/marrow` if you made it, and `~/.local/share/marrow`. Blood also keeps a cache in `~/.cache/blood`.
+Run `mise run uninstall`. Then delete the `marrow` folder, the link if you made one, any Claude Code hooks you added, `~/.config/marrow` if you made it, and `~/.local/share/marrow`. Blood also keeps a cache in `~/.cache/blood`.

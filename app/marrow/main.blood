@@ -53,18 +53,29 @@ priv fn scale_of(sh: ui.Window) -> f32 needs { ui.WindowHost } {
     if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale } else { 2.0 }
 }
 
+/// The folder holding `shell` and `mod`: beside the program, or in Resources inside a Mac app.
+priv fn resource_dir(bin: str) -> str {
+    let dir = std.path.parent(bin) ?? "."
+    if dir.ends_with("/Contents/MacOS") { "${std.path.parent(dir) ?? "."}/Resources" } else { "${dir}" }
+}
+
 /// Starts the user's shell in the first terminal, with Marrow's hooks and none of their files changed.
 priv fn start_shell(mut app: App) -> pty.Pty needs { pty.PtySys, std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError } {
     let bin = exe_path()
+    let res = resource_dir(bin)
     let user = std.sys.Env.var("SHELL") ?? ""
     let shell = if user.ends_with("/zsh") { user } else { "/bin/zsh" }
     let here = std.sys.Env.var("PWD") ?? "/"
     let set: Vec<(str, str)> = [
         ("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Marrow"),
-        ("ZDOTDIR", "${std.path.parent(bin) ?? "."}/shell/zdot"), ("MARROW_SHELL", "${std.path.parent(bin) ?? "."}/shell"),
+        ("ZDOTDIR", "${res}/shell/zdot"), ("MARROW_SHELL", "${res}/shell"),
         ("MARROW_DIR", app.dir.clone()), ("MARROW_BIN", bin.clone()),
     ]
     if std.sys.Env.var("ZDOTDIR") is .Some(z) { set.push(("MARROW_USER_ZDOTDIR", z)) }
+    // An app opened from the Dock gets no language, and zsh then mishandles anything but ASCII.
+    if on_mac() && std.sys.Env.var("LANG") is .None && std.sys.Env.var("LC_ALL") is .None && std.sys.Env.var("LC_CTYPE") is .None {
+        set.push(("LANG", "en_US.UTF-8"))
+    }
     app.prepare_next()
     pty.Pty.spawn(shell, ["-l"], pty.SpawnOptions {
         cwd: if here == "/" { std.sys.Env.var("HOME") ?? "/" } else { "" },
