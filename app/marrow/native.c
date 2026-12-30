@@ -215,9 +215,10 @@ int32_t marrow_pipe(const uint8_t *path, size_t n) {
 /* macOS hands over terminal output about 1 KB at a time, and the program waits while we aren't
    reading. So the watching thread collects it here, and the window takes it in large pieces. */
 enum { FDS = 4096, FULL = 4 << 20, CHUNK = 65536, READS = 64, RETRIES = 8 };
-struct inbox { uint8_t *b; size_t at, len; int full, ended; };
+struct inbox { uint8_t *b; size_t at, len; int full, ended, reading, closing; };
 static struct inbox *boxes[FDS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t idle = PTHREAD_COND_INITIALIZER; /* a terminal is no longer being read */
 
 #ifdef __linux__
 /* A terminal that hangs up is reported even when no events are asked for, so pausing removes it. */
@@ -248,19 +249,34 @@ void marrow_room(int32_t fd) {
 #endif
 /* Reads what is waiting, up to a limit so that the window hears about it soon; the watch reports the
    rest at once. After a full piece the program is usually about to write more, and sleeping costs
-   more than checking again. When the inbox is full the program is made to wait, as it should be. */
+   more than checking again. When the inbox is full the program is made to wait, as it should be.
+   A read can take 0.1 ms on Linux, so the lock isn't held for it, or the window would wait for most of
+   them. Only this thread adds to an inbox, and marrow_close waits until it isn't reading. */
 static void collect(int fd) {
-    int reads = 0, retries = RETRIES;
+    static uint8_t got[CHUNK];
+    int reads = 0, retries = RETRIES, more = 1;
     pthread_mutex_lock(&lock);
     struct inbox *x = fd < FDS ? boxes[fd] : NULL;
-    while (x && !x->full && !x->ended && reads < READS) {
-        if (x->at && x->at + x->len + CHUNK > FULL) { memmove(x->b, x->b + x->at, x->len); x->at = 0; }
-        if (x->len + CHUNK > FULL) { x->full = 1; change(fd, PAUSE); break; }
-        ssize_t r = read(fd, x->b + x->at + x->len, CHUNK);
-        if (r > 0) { x->len += (size_t)r; reads++; retries = r >= 1024 ? 0 : RETRIES; }
-        else if (r < 0 && errno == EINTR) continue;
-        else if (r < 0 && errno == EAGAIN) { if (retries++ >= RETRIES) break; }
-        else { x->ended = 1; change(fd, STOP); }
+    while (more && x && !x->full && !x->ended && !x->closing && reads < READS) {
+        x->reading = 1;
+        pthread_mutex_unlock(&lock);
+        size_t n = 0;
+        int ended = 0;
+        while (n < CHUNK && reads < READS) {
+            ssize_t r = read(fd, got + n, CHUNK - n);
+            if (r > 0) { n += (size_t)r; reads++; retries = r >= 1024 ? 0 : RETRIES; }
+            else if (r < 0 && errno == EINTR) continue;
+            else if (r < 0 && errno == EAGAIN) { if (retries++ >= RETRIES) { more = 0; break; } }
+            else { ended = 1; break; }
+        }
+        pthread_mutex_lock(&lock);
+        x->reading = 0;
+        if (x->closing) { pthread_cond_broadcast(&idle); break; }
+        if (x->at && x->at + x->len + n > FULL) { memmove(x->b, x->b + x->at, x->len); x->at = 0; }
+        memcpy(x->b + x->at + x->len, got, n);
+        x->len += n;
+        if (ended) { x->ended = 1; change(fd, STOP); }
+        else if (x->len + CHUNK > FULL) { x->full = 1; change(fd, PAUSE); }
     }
     pthread_mutex_unlock(&lock);
 }
@@ -303,7 +319,13 @@ void marrow_nonblock(int32_t fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NON
 void marrow_close(int32_t fd) {
     if (fd < 0) return;
     pthread_mutex_lock(&lock);
-    if (fd < FDS && boxes[fd]) { free(boxes[fd]->b); free(boxes[fd]); boxes[fd] = NULL; }
+    if (fd < FDS && boxes[fd]) {
+        boxes[fd]->closing = 1;
+        while (boxes[fd]->reading) pthread_cond_wait(&idle, &lock);
+        free(boxes[fd]->b);
+        free(boxes[fd]);
+        boxes[fd] = NULL;
+    }
     close(fd);
     pthread_mutex_unlock(&lock);
 }

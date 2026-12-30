@@ -170,7 +170,7 @@ Your settings, history, saved commands and clipboard aren't used: each window ge
 
 **Worse, and worth fixing:**
 
-1. **Printing is slow:** coloured text prints at a fifth of `bterm`'s speed, and `bterm` uses the same engine. Unicode text and cursor movement are about a quarter of `bterm`'s. On the Mac, Marrow kept up with both.
+1. **Printing was slow. Now fixed.** Coloured text printed at a fifth of `bterm`'s speed, though `bterm` uses the same engine. The thread that reads output held a lock through up to 64 reads, and a read here takes about 0.1 ms, so the window spent much of its time waiting for its turn. Now the lock is held only to hand the output over. In one round after the fix: plain text 105 MB/s, coloured 161, unicode 256 and cursor movement 143. The Mac hasn't been measured with this change.
 2. **It uses more memory:** 131 MB, against 92 and 60.
 ## What it says about Marrow on a Mac
 
