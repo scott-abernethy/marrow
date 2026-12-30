@@ -81,7 +81,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     let h: f32 = 680.0
     let settings = load_settings(config_path())
     if !settings.problem.is_empty() { std.sys.Stdio.eprintln("marrow: ${settings.problem}") }
-    let sh = ui.Window.open(w, h, "Marrow", settings.theme, if headless {
+    let sh = ui.Window.open(w, h, "Marrow", if settings.theme.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }, if headless {
         ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
     } else {
         ui.SurfaceMode.Standard { tabbed: true, min_w_pt: 420.0, min_h_pt: 260.0 }

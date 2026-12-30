@@ -6,7 +6,7 @@
 namespace marrow
 
 struct Settings {
-    theme: ui.tokens.Theme = .Dark
+    theme: Palette = MOCHA
     /// Whether a new window saves commands and output, and whether hooks do.
     save_output: bool = true
     /// What was wrong with the file, in words. Empty if nothing was.
@@ -32,8 +32,8 @@ fn settings_from(s: config.Snapshot, path: str) -> Settings {
     let known: u64 = 0
     if s.get_str("theme") is .Some(t) {
         known += 1
-        if t == "light" { out.theme = .Light }
-        else if t != "dark" { out.problem = "theme should be \"dark\" or \"light\", not \"${t}\" (in ${path})" }
+        if find_theme(t) is .Some(p) { out.theme = p }
+        else { out.problem = "theme should be ${THEMES}, not \"${t}\" (in ${path})" }
     }
     if s.get_str("save_output") is .Some(t) {
         known += 1

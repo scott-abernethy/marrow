@@ -3,7 +3,7 @@ namespace marrow
 /// "light save", "dark off problem" and so on.
 priv fn parsed(text: str) -> str {
     let s = try { settings_from(config.parse_toml_config(text, "c.toml")?, "c.toml") } catch { config.Error { .. } => Settings { problem: "syntax", save_output: false } }
-    "${if s.theme is .Light { "light" } else { "dark" }} ${if s.save_output { "save" } else { "off" }}${if s.problem.is_empty() { "" } else { " problem" }}"
+    "${if s.theme.light { "light" } else { "dark" }} ${if s.save_output { "save" } else { "off" }}${if s.problem.is_empty() { "" } else { " problem" }}"
 }
 
 test "settings are read from the config file" {
@@ -11,6 +11,16 @@ test "settings are read from the config file" {
     assert parsed("# a comment\ntheme = \"light\"\n") == "light save"
     assert parsed("theme = \"dark\"\nsave_output = true\n") == "dark save"
     assert parsed("theme = \"light\"\nsave_output = false\n") == "light off"
+}
+
+test "themes can be chosen by name" {
+    assert parsed("theme = \"catppuccin-latte\"") == "light save"
+    let want: Vec<(str, u32)> = [("dark", 0x1E1E2E), ("catppuccin-mocha", 0x1E1E2E), ("catppuccin-macchiato", 0x24273A), ("catppuccin-frappe", 0x303446), ("light", 0xEFF1F5)]
+    for (name, base) in want {
+        let .Some(p) = find_theme(name) else { assert false; return }
+        assert p.base == base
+    }
+    assert find_theme("catppuccin") is .None
 }
 
 test "a wrong theme falls back to dark" {

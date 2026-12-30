@@ -1,0 +1,78 @@
+/// The colour themes: Catppuccin's four flavours, using its own names for the colours.
+///
+/// Everything Marrow draws and the 16 colours that programs ask for by name come from one palette,
+/// so adding a theme means adding a table here and a line to `find_theme`.
+/// Values are from https://github.com/catppuccin/catppuccin (MIT licence).
+namespace marrow
+
+@derive(Copy)
+struct Palette {
+    light: bool = false
+    text: u32, subtext1: u32, subtext0: u32
+    surface2: u32, surface1: u32, surface0: u32, base: u32, mantle: u32
+    rosewater: u32, red: u32, green: u32, yellow: u32, blue: u32, pink: u32, teal: u32
+}
+
+const LATTE: Palette = Palette {
+    light: true,
+    text: 0x4C4F69, subtext1: 0x5C5F77, subtext0: 0x6C6F85,
+    surface2: 0xACB0BE, surface1: 0xBCC0CC, surface0: 0xCCD0DA, base: 0xEFF1F5, mantle: 0xE6E9EF,
+    rosewater: 0xDC8A78, red: 0xD20F39, green: 0x40A02B, yellow: 0xDF8E1D,
+    blue: 0x1E66F5, pink: 0xEA76CB, teal: 0x179299,
+}
+const FRAPPE: Palette = Palette {
+    text: 0xC6D0F5, subtext1: 0xB5BFE2, subtext0: 0xA5ADCE,
+    surface2: 0x626880, surface1: 0x51576D, surface0: 0x414559, base: 0x303446, mantle: 0x292C3C,
+    rosewater: 0xF2D5CF, red: 0xE78284, green: 0xA6D189, yellow: 0xE5C890,
+    blue: 0x8CAAEE, pink: 0xF4B8E4, teal: 0x81C8BE,
+}
+const MACCHIATO: Palette = Palette {
+    text: 0xCAD3F5, subtext1: 0xB8C0E0, subtext0: 0xA5ADCB,
+    surface2: 0x5B6078, surface1: 0x494D64, surface0: 0x363A4F, base: 0x24273A, mantle: 0x1E2030,
+    rosewater: 0xF4DBD6, red: 0xED8796, green: 0xA6DA95, yellow: 0xEED49F,
+    blue: 0x8AADF4, pink: 0xF5BDE6, teal: 0x8BD5CA,
+}
+const MOCHA: Palette = Palette {
+    text: 0xCDD6F4, subtext1: 0xBAC2DE, subtext0: 0xA6ADC8,
+    surface2: 0x585B70, surface1: 0x45475A, surface0: 0x313244, base: 0x1E1E2E, mantle: 0x181825,
+    rosewater: 0xF5E0DC, red: 0xF38BA8, green: 0xA6E3A1, yellow: 0xF9E2AF,
+    blue: 0x89B4FA, pink: 0xF5C2E7, teal: 0x94E2D5,
+}
+
+/// What `theme` may be in the config file.
+const THEMES: str = "dark, light, catppuccin-latte, catppuccin-frappe, catppuccin-macchiato or catppuccin-mocha"
+
+fn find_theme(name: str) -> Option<Palette> {
+    if name == "dark" || name == "catppuccin-mocha" { return .Some(MOCHA) }
+    if name == "light" || name == "catppuccin-latte" { return .Some(LATTE) }
+    if name == "catppuccin-frappe" { return .Some(FRAPPE) }
+    if name == "catppuccin-macchiato" { return .Some(MACCHIATO) }
+    .None
+}
+
+/// Marrow's own colours. Quiet by default: only the state of a command and the selection stand out.
+struct Colors { ink: u32, dim: u32, line: u32, ground: u32, raised: u32, red: u32, green: u32, blue: u32, amber: u32 }
+
+fn Palette.colors(p: Palette) -> Colors {
+    Colors {
+        ink: p.text, dim: p.subtext0, line: p.surface0, ground: p.base, raised: if p.light { p.mantle } else { p.surface0 },
+        red: p.red, green: p.green, blue: p.blue, amber: p.yellow,
+    }
+}
+
+priv fn cell(c: u32) -> vt.Rgb { vt.Rgb { r: ((c >> 16) & 255).to_u8(), g: ((c >> 8) & 255).to_u8(), b: (c & 255).to_u8() } }
+
+/// The colours programs see. Black and white swap ends in a light theme, so both stay readable
+/// in the places programs use them.
+fn Palette.terminal(p: Palette) -> ui.terminal.Theme {
+    let (black, white) = if p.light { (cell(p.subtext1), cell(p.surface2)) } else { (cell(p.surface1), cell(p.subtext0)) }
+    let (gray, bright) = if p.light { (cell(p.subtext0), cell(p.surface1)) } else { (cell(p.surface2), cell(p.subtext1)) }
+    let (red, green, yellow) = (cell(p.red), cell(p.green), cell(p.yellow))
+    let (blue, pink, teal) = (cell(p.blue), cell(p.pink), cell(p.teal))
+    ui.terminal.Theme {
+        fg: cell(p.text), bg: cell(p.base), cursor: cell(p.rosewater), cursor_text: cell(p.base),
+        selection_bg: cell(p.surface2), selection_alpha: 0.55,
+        match_bg: cell(p.surface2), active_match_bg: yellow, link_color: blue,
+        ansi: [black, red, green, yellow, blue, pink, teal, white, gray, red, green, yellow, blue, pink, teal, bright],
+    }
+}

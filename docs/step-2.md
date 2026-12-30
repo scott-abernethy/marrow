@@ -32,11 +32,13 @@ See [setup](install.md) for a new Mac. Marrow needs macOS and zsh, and uses your
 Marrow reads `~/.config/marrow/config.toml` if it exists, or `$XDG_CONFIG_HOME/marrow/config.toml`. Create it yourself; everything in it is optional.
 
 ```toml
-theme = "light"      # "dark" (the default) or "light"
-save_output = false  # true (the default) or false
+theme = "light"      # "dark" is the default
+save_output = false  # true is the default
 ```
 
 Changes apply to the next window you open.
+
+The themes are [Catppuccin](https://catppuccin.com)'s four flavours. `light` is `catppuccin-latte` and `dark` is `catppuccin-mocha`. You can also use those names, `catppuccin-macchiato` or `catppuccin-frappe`. A theme sets Marrow's own colours and the 16 colours programs ask for by name. It can't change exact colours that a program picks itself.
 
 `save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S still turns it on for one window. It also stops `marrow hook` saving an agent's commands. Anything already saved stays until it expires or you delete it.
 

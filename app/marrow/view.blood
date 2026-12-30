@@ -187,20 +187,7 @@ fn App.step(mut app: App, by: i64) {
     app.dirty = true
 }
 
-/// Colours. Quiet by default: only the state of a command and the selection stand out.
-/// `ground` matches the emulator's own background in each theme.
-struct Colors { ink: u32, dim: u32, line: u32, ground: u32, raised: u32, red: u32, green: u32, blue: u32, amber: u32 }
-
-priv const DARK: Colors = Colors {
-    ink: 0xE0E4EB, dim: 0x8A909C, line: 0x23272F, ground: 0x0F1116, raised: 0x181B22,
-    red: 0xF46E73, green: 0x7DCFA1, blue: 0x84B0F0, amber: 0xEDC478,
-}
-priv const LIGHT: Colors = Colors {
-    ink: 0x1F2328, dim: 0x5F6570, line: 0xDDE1E8, ground: 0xFAFBFD, raised: 0xECEFF4,
-    red: 0xB32035, green: 0x227549, blue: 0x2D60B4, amber: 0x8C5E1A,
-}
-
-priv fn App.colors(app: App) -> Colors { if app.look.theme is .Light { LIGHT } else { DARK } }
+priv fn App.colors(app: App) -> Colors { app.look.theme.colors() }
 
 priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 
