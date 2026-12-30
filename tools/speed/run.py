@@ -49,7 +49,7 @@ def prepare(envs):
 def prepare_bterm():
     """bterm isn't released as an app, so it is built from Blood's source, with none of our patches."""
     if os.path.exists(KEEP + '/bterm-' + BLOOD_TAG): return
-    src = KEEP + '/blood'
+    src = KEEP + '/blood-' + BLOOD_TAG # one for each version, or a new bterm would be built from old source
     if not os.path.exists(src):
         out('Getting Blood\'s source, once...')
         sh('git', '-c', 'advice.detachedHead=false', 'clone', '-q', '--depth', '1', '--branch', BLOOD_TAG, os.environ.get('BLOOD_SOURCE', 'https://github.com/anomalyco/blood'), src)
