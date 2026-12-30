@@ -2,7 +2,11 @@
 namespace marrow
 
 pub extern service Native {
-    fn pty_open(rows: u32, cols: u32, mut name: [u8], mut held: i32) -> i32 = "marrow_pty_open"
+    fn spawn(mut args: [u8], mut env: [u8], rows: u32, cols: u32, mut pid: i32) -> i32 = "marrow_spawn"
+    fn ended(pid: i32) -> i32 = "marrow_ended"
+    fn take(fd: i32, mut into: [u8]) -> u64 = "marrow_take"
+    fn remember(fd: i32) = "marrow_remember"
+    fn pipe(path: [u8]) -> i32 = "marrow_pipe"
     fn read(fd: i32, mut into: [u8]) -> i64 = "marrow_read"
     fn write(fd: i32, bytes: [u8]) -> i64 = "marrow_write"
     fn resize(fd: i32, rows: u32, cols: u32) = "marrow_resize"
@@ -25,14 +29,11 @@ fn cstr(s: str) -> Vec<u8> {
     v
 }
 
-struct Opened { fd: i32, held: i32, path: str }
-
-fn open_terminal(rows: u64, cols: u64) -> Option<Opened> needs { Native } {
-    let name = Vec.filled<u8>(256, 0)
-    let held: i32 = -1
-    let fd = Native.pty_open(rows.to_u32(), cols.to_u32(), mut name, mut held)
-    if fd < 0 { return .None }
-    .Some(Opened { fd, held, path: c_text(name) })
+/// Strings that each end in NUL.
+fn cstrs(all: [str]) -> Vec<u8> {
+    let v = Vec.new<u8>()
+    for s in all { v.push_bytes(cstr(s)) }
+    v
 }
 
 fn exe_path() -> str needs { Native } {

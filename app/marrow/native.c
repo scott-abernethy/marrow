@@ -1,5 +1,5 @@
-/* What Blood's packages don't offer yet: a terminal with no program in it (the shell moves itself
-   there, see shell/fork.c), and one thread that sleeps until any terminal has output.
+/* What Blood's packages don't offer yet: control of the terminals that commands run in, and one thread
+   that sleeps until any of them has output.
    macOS waits with kqueue, Linux with epoll and inotify. */
 #ifdef __linux__
 #define _GNU_SOURCE /* ptsname_r */
@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -15,6 +16,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -36,21 +38,86 @@ static _Atomic int woken;
 
 static int cloexec(int fd) { return fd < 0 ? -1 : (fcntl(fd, F_SETFD, FD_CLOEXEC), fd); }
 
-/* Opens an empty terminal. Returns the controlling side, and the other side in *held: while that
-   stays open the terminal survives having no program in it. `name` gets its path. */
-int32_t marrow_pty_open(uint32_t rows, uint32_t cols, uint8_t *name, size_t cap, int32_t *held) {
+enum { MAX_WORDS = 256 };
+/* Splits "a\0b\0" into pointers, ending with NULL. */
+static int words(uint8_t *b, size_t n, char **out) {
+    int k = 0;
+    for (size_t at = 0; at < n && k < MAX_WORDS - 1; at += strlen((char *)b + at) + 1) out[k++] = (char *)b + at;
+    out[k] = NULL;
+    return k;
+}
+/* The session's terminal settings (stty), which every new terminal starts with. */
+static struct termios settings;
+static int have_settings;
+/* Takes them from a terminal. Only do this while its shell is waiting for us: zsh's editor changes them
+   while it is at the prompt. */
+void marrow_remember(int32_t fd) { if (tcgetattr(fd, &settings) == 0) have_settings = 1; }
+
+/* Starts a program in a new terminal, with the session's settings. They are in place before it
+   starts, which is why this isn't Blood's pty package. `args` and `env` are strings
+   that each end in NUL. Returns the controlling side of the terminal, or -1. */
+int32_t marrow_spawn(uint8_t *args, size_t an, uint8_t *env, size_t en, uint32_t rows, uint32_t cols, int32_t *pid) {
+    char name[256], *argv[MAX_WORDS], *envp[MAX_WORDS];
+    if (!words(args, an, argv)) return -1;
+    words(env, en, envp);
     int m = cloexec(posix_openpt(O_RDWR | O_NOCTTY));
     if (m < 0) return -1;
     struct winsize ws = { .ws_row = (unsigned short)rows, .ws_col = (unsigned short)cols };
-    if (grantpt(m) || unlockpt(m) || ptsname_r(m, (char *)name, cap)) { close(m); return -1; }
-    int s = cloexec(open((char *)name, O_RDWR | O_NOCTTY));
+    int s = grantpt(m) || unlockpt(m) || ptsname_r(m, name, sizeof name) ? -1 : cloexec(open(name, O_RDWR | O_NOCTTY));
     if (s < 0 || ioctl(s, TIOCSWINSZ, &ws) < 0 || fcntl(m, F_SETFL, O_NONBLOCK) < 0) {
         if (s >= 0) close(s);
         close(m);
         return -1;
     }
-    *held = s;
+    if (have_settings) tcsetattr(s, TCSANOW, &settings);
+    pid_t p = fork();
+    if (p == 0) {
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
+        for (int i = 1; i < 32; i++) signal(i, SIG_DFL);
+        if (setsid() < 0 || ioctl(s, TIOCSCTTY, 0) < 0) _exit(127);
+        for (int i = 0; i < 3; i++) dup2(s, i);
+        execve(argv[0], argv, envp);
+        _exit(127);
+    }
+    close(s);
+    if (p < 0) { close(m); return -1; }
+    *pid = p;
     return m;
+}
+/* How a program ended: its exit code, or 256 plus the signal that killed it. -1 while it runs. */
+int32_t marrow_ended(int32_t pid) {
+    int st;
+    pid_t r;
+    do r = waitpid(pid, &st, WNOHANG); while (r < 0 && errno == EINTR);
+    if (r == 0) return -1;
+    return r < 0 ? 0 : WIFSIGNALED(st) ? 256 + WTERMSIG(st) : WEXITSTATUS(st);
+}
+/* Takes back keys that were sent to a terminal and not read by anything there. */
+uint64_t marrow_take(int32_t m, uint8_t *b, size_t n) {
+    char name[256];
+    struct termios was, raw;
+    size_t got = 0;
+    int s = ptsname_r(m, name, sizeof name) ? -1 : cloexec(open(name, O_RDWR | O_NOCTTY | O_NONBLOCK));
+    if (s < 0) return 0;
+    if (tcgetattr(s, &was) == 0) {
+        raw = was;
+        raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO); /* or an unfinished line can't be read */
+        raw.c_cc[VMIN] = raw.c_cc[VTIME] = 0;
+        tcsetattr(s, TCSANOW, &raw);
+        for (ssize_t r; got < n && (r = read(s, b + got, n - got)) > 0;) got += (size_t)r;
+        tcsetattr(s, TCSANOW, &was);
+        /* The terminal has turned Return into a new line. It will do so again where the keys go next. */
+        if (was.c_iflag & ICRNL) for (size_t i = 0; i < got; i++) if (b[i] == '\n') b[i] = '\r';
+    }
+    close(s);
+    return got;
+}
+/* Makes a pipe with a name, for answering a shell. It is held open at both ends, so neither side waits
+   for the other to open it. */
+int32_t marrow_pipe(const uint8_t *path, size_t n) {
+    return mkfifo((const char *)path, 0600) ? -1 : cloexec(open((const char *)path, O_RDWR | O_NONBLOCK));
 }
 
 /* macOS hands over terminal output about 1 KB at a time, and the program waits while we aren't

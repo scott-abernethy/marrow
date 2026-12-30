@@ -27,7 +27,7 @@ Yes, with one limit: Marrow can replace VT as its own foundation, but it can't r
 - **We can break** the single grid, the scrollback, line editing, and the protocol between Marrow and new programs.
 - **We must keep** a very good VT emulator for everything else, from the first day.
 
-The biggest unknown was the shell, not `vim`. Aliases, `cd`, variables and job control all live in the shell process, and that makes it hard to contain each command separately. [Our prototype](docs/step-1.md) does it with an unmodified zsh on macOS. Whether people will want the result is now the bigger question. See [feasibility](docs/feasibility.md).
+The biggest unknown was the shell, not `vim`. Aliases, `cd`, variables and job control all live in the shell process, and that makes it hard to contain each command separately. [Marrow owns the session](docs/session.md) instead, and does it with an unmodified zsh on macOS. Whether people will want the result is now the bigger question. See [feasibility](docs/feasibility.md).
 
 ## Goals
 

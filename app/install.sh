@@ -30,7 +30,7 @@ install_mac() {
     mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
     cp build/marrow "$new/Contents/MacOS/"
     # Signing allows only programs in MacOS, so main.blood looks for these in Resources.
-    cp -R build/shell build/mod build/marrow.icns "$new/Contents/Resources/"
+    cp -R build/shell build/marrow.icns "$new/Contents/Resources/"
     cat > "$new/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -61,9 +61,9 @@ install_linux() {
         echo "$link is not a link, so it was not made by Marrow. Move it, then try again." >&2
         exit 1
     fi
-    put build/shell/marrow.zsh "$lib/shell/marrow.zsh"
+    for f in marrow run state; do put "build/shell/$f.zsh" "$lib/shell/$f.zsh"; done
     put build/shell/zdot/.zshenv "$lib/shell/zdot/.zshenv"
-    put build/mod/marrow/fork.so "$lib/mod/marrow/fork.so"
+    rm -rf "$lib/mod" # from before Marrow owned the session
     put build/marrow "$lib/marrow"
     put ../brand/icon.svg "$icon"
     mkdir -p "$(dirname "$link")" "$(dirname "$entry")"

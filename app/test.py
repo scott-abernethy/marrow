@@ -175,13 +175,94 @@ def places(r):
     shutil.rmtree(usual); r.env['XDG_DATA_HOME'] = r.d + '/data'; r.tool('out')
     yield 'or in XDG_DATA_HOME', (os.path.isdir(r.d + '/data/marrow'), os.path.exists(usual)), (True, False)
 
+def rc(r, text): open(r.home + '/.zshrc', 'a').write(text + '\n')
+def last(r): return r.out(r.cmds()[-1]).replace('\r', '')
+
+def shell(r):
+    rc(r, 'alias hi="echo hello"')
+    r.drive(typed('hi', "print -r -- 'a;b%c'", 'echo é', 'printf abc', 'nosuchcmd', 'cd /nope', 'echo $((1/0)); echo no', 'tty', 'tty', 'env', '(exit 7)', 'echo $?', 'echo {1..3} |', 'cat'))
+    c = r.cmds(); o = [r.out(x).replace('\r', '') for x in c]
+    yield 'aliases work', o[0], 'hello\n'
+    yield 'command text survives', (c[1]['input'], o[1], c[2]['input'], o[2]), ("print -r -- 'a;b%c'", 'a;b%c\n', 'echo é', 'é\n')
+    yield 'no newline leaves no marker', o[3], 'abc'
+    yield 'errors are worded as usual', o[4:7], ['zsh: command not found: nosuchcmd\n', 'cd: no such file or directory: /nope\n', 'zsh: division by zero\n']
+    yield 'a new terminal each time', (o[7] != o[8], o[7].startswith('/dev/')), (True, True)
+    yield 'secrets are not passed to programs', [l for l in o[9].splitlines() if l.startswith(('MARROW_DIR', 'MARROW_SHELL', 'MARROW_RUN', 'ZDOTDIR', '_mw'))], []
+    yield 'the last status is known', (c[10]['exit'], o[11]), (7, '7\n')
+    yield 'a line can continue on the next', (c[12]['input'], o[12]), ('echo {1..3} |\ncat', '1 2 3\n')
+
+def state(r):
+    r.drive(typed('X=5; export E=out; cd /usr; f() { echo "fn $1" }; alias g="echo aliased"; setopt extended_glob; IFS=:; a=("" "x y")', 'umask 027; ulimit -n 200; pushd /tmp >/dev/null', 'unset nothing; false',
+        'echo "$? $X $PWD ${#a} ${(q)IFS} $(umask) $(ulimit -n) ${options[extendedglob]}"; f x; g y; sh -c "echo \\$E"; dirs', 'unset X; unalias g; unfunction f', 'echo "${X-gone} $+functions[f] $+aliases[g]"', 'stty -ixon intr "^X"', 'stty -a', 'stty intr "^C"'))
+    c = r.cmds(); yield 'state carries over', r.out(c[3]).replace('\r', ''), '1 5 /tmp 2 : 027 200 on\nfn x\naliased y\nout\n/tmp /usr\n'
+    yield 'and so does removing it', r.out(c[5]), 'gone 0 0\r\n'
+    yield 'stty settings carry over', ('intr = ^X' in r.out(c[7]), '-ixon' in r.out(c[7])), (True, True)
+
+def many(r):
+    # More than enough for the saved changes to be replaced by one file: see session.blood.
+    r.drive(typed('n=0; keep=yes') + ''.join('type n=$((n+1))\nenter\n' for _ in range(95)) + 'wait 3000\n' + typed('echo $n $keep', f'ls {r.d}/marrow-*/ | wc -l'))
+    c = r.cmds(); yield 'state lasts through many commands', r.out(c[-2]), '95 yes\r\n'
+    yield 'and old files are cleared away', int(r.out(c[-1])) < 70, True
+
+def crash(r):
+    r.drive(typed('x=before', 'x=lost; kill -KILL $$', 'echo $x $?', 'exec sh -c "kill -SEGV \\$$"', 'echo $x'))
+    c = r.cmds(); yield 'a crash costs one command', ([x['exit'] for x in c], r.out(c[2]), r.out(c[4])), ([0, 137, 0, 139, 0], 'before 137\r\n', 'before\r\n')
+
+def early(r):
+    r.drive('idle\ntype sleep 20\nenter\nkey 99 CTRL\nidle\n' * 4 + 'type cat\nenter\ntype typed\nenter\nwait 400\nkey 100 CTRL\nidle\n' + 'type sleep 0.3\nenter\ntype echo half\nwait 700\ntype -way\nenter\nidle\n')
+    c = r.cmds(); yield 'Ctrl-C straight after Return still works', [x['exit'] for x in c[:4]], [130] * 4
+    yield 'keys typed early reach the command', 'typed\ntyped' in r.out(c[4]).replace('\r', ''), True
+    yield 'or wait for the prompt', c[6]['input'], 'echo half-way'
+
+def paused(r):
+    r.drive('idle\ntype sleep 30\nenter\nwait 300\nkey 122 CTRL\nidle\n' + typed('echo after'))
+    c = r.cmds(); yield 'Ctrl-Z gives the prompt back', (c[0]['exit'] in (146, 148), r.out(c[1])), (True, 'after\r\n')
+
+def hooks(r):
+    log = r.d + '/log'
+    rc(r, f'HISTFILE={r.home}/hist HISTSIZE=99 SAVEHIST=99\nsetopt inc_append_history\npreexec() {{ echo "pre $1" >> {log} }}\nprecmd() {{ echo "post $?" >> {log} }}\nzshexit() {{ echo "bye $v" >> {log} }}\nchpwd() {{ export AT=$PWD }}')
+    r.drive('idle\ntype v=1; false\nenter\nidle\ntype cd /usr\nenter\nidle\ntype echo $AT\nenter\nidle\ntype v=2; exit 3\nenter\nwait 3000\n')
+    yield 'the user\'s hooks run once for each line', open(log).read(), 'post 0\npre v=1; false\npost 1\npre cd /usr\npost 0\npre echo $AT\npost 0\npre v=2; exit 3\nbye 2\n'
+    c = r.cmds(); yield 'and can change what commands see', r.out(c[2]), '/usr\r\n'
+    yield 'exit reports its code', (c[3]['exit'], c[3]['state']), (3, 'Finished')
+    yield 'history has just what was typed', open(r.home + '/hist').read().splitlines(), ['v=1; false', 'cd /usr', 'echo $AT', 'v=2; exit 3']
+
+def widgets(r):
+    log = r.d + '/log'
+    rc(r, f'zle-line-init() {{ echo "mine $WIDGET" >> {log} }}; zle -N zle-line-init\nlater() {{ autoload -Uz add-zle-hook-widget; other() {{ echo other >> {log} }}; add-zle-hook-widget line-init other; zle -K main }}; zle -N later; bindkey "^G" later')
+    r.drive('idle\nkey 103 CTRL\n' + typed('echo a', 'zle -lL zle-line-init | cat', 'echo b'))
+    c = r.cmds(); yield "the user's line-init widget still runs, even if a plugin wraps it late", open(log).read().split('\n')[:7], ['mine zle-line-init', 'mine zle-line-init', 'other', 'mine zle-line-init', 'other', 'mine zle-line-init', 'other']
+    yield 'and commands see no wrapper of ours', r.out(c[1]), 'zle -N zle-line-init azhw:zle-line-init\r\n'
+
+def asks(r):
+    rc(r, 'read -k1 "?update? " a; print; ask() { read -k1 "?again? " b; print; precmd_functions=(${precmd_functions:#ask}) }; ask2() { precmd_functions+=(ask) }')
+    r.drive('wait 500\ntype y\nidle\n' + typed('echo $a') + 'type ask2\nenter\nwait 200\ntype z\nidle\n' + typed('echo $b'))
+    c = r.cmds(); yield 'the user\'s setup can ask questions', (r.out(c[0]), r.out(c[2])), ('y\r\n', 'z\r\n')
+
+# Marrow's own code in the shell has to work whatever the user sets. Above all, the prompt shell must
+# never run a line itself, so each line also says which shell ran it.
+def odd(name, *sets):
+    def options(r):
+        for x in sets:
+            shutil.rmtree(r.store, ignore_errors=True)
+            r.drive(typed(x, 'echo a >&2', 'cd /usr', 'false', 'echo $? $PWD ${MARROW_ID:+runner}'), 20)
+            c = r.cmds(); trace = '+/bin/zsh:1> ' if x == 'set -x' else None
+            want = ['a\n', '1 /usr runner\n']
+            if trace: want = [f'{trace}echo {w}{w}' for w in want]
+            yield f'works after: {x}', [r.out(c[i]).replace('\r', '') for i in (1, 4)] if len(c) == 5 else c, want
+    options.__name__ = name
+    return options
+odd1 = odd('odd1', 'setopt noclobber no_unset err_return', 'setopt ksh_arrays sh_word_split glob_subst', 'setopt local_traps local_options', 'emulate ksh')
+odd2 = odd('odd2', 'emulate sh', 'set -x', 'umask 777', 'setopt ignore_close_braces ignore_braces')
+odd3 = odd('odd3', 'setopt correct_all vi no_aliases csh_junkie_quotes', 'IFS=";d0"', 'print() { echo mine }; read() { echo mine }; kill() { echo mine }', 'alias print=nope read=nope setopt=nope return=nope')
+
 def go(t):
     r = Run()
     try: return t.__name__, list(t(r))
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, big, restart, agent, ends, resize, grows, settings, places]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, big, restart, agent, ends, resize, grows, settings, places, shell, state, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

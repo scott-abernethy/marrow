@@ -47,9 +47,9 @@ Putting each command in its own container, Docker-style, needs Marrow to start e
 
 **A is ruled out.** Output that lands in the wrong result breaks [a goal we don't trade away](../README.md#goals), so A isn't a fallback either. The one place commands share a terminal is inside a program Marrow can't see into, such as an `ssh` session, which counts as one command.
 
-**B is what the app does today**, and [step 1](step-1.md) showed that it works. We want to replace it, because it is fragile by design: the user's only live shell has to survive being forked at every command, using code that depends on zsh's internals. If the module can't load, Marrow closes at the first command.
+**B is what the app did at first**, and [step 1](step-1.md) showed that it works. We replaced it with [a session that Marrow owns](session.md), because it was fragile by design: the user's only live shell had to survive being forked at every command, using code that depended on zsh's internals. If the module couldn't load, Marrow closed at the first command.
 
-**Proposed: C, without giving up the user's shell.** See [below](#proposal-marrow-owns-the-session).
+**Chosen: C, without giving up the user's shell.** See [below](#proposal-marrow-owns-the-session).
 
 **C is a real option, not a last resort.** We choose it if either is true:
 

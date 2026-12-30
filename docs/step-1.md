@@ -1,5 +1,7 @@
 # Step 1: can each command have its own terminal?
 
+> **Replaced.** The app no longer forks the shell. It uses [a session that Marrow owns](session.md). This page is kept as a record of the test.
+
 **Yes, with your existing zsh on macOS.** Every command ran in its own terminal, while `cd`, variables, aliases, functions and options carried on as normal. We don't need to replace the shell to make Marrow work.
 
 Tested on 30 December 2026 with Apple's `/bin/zsh` 5.9 on macOS 27.0. The prototype is throwaway code in [`spikes/shell`](../spikes/shell/marrow.zsh).

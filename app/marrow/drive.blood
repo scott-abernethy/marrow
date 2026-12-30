@@ -13,7 +13,7 @@
 ///     frames              print how many frames have been drawn
 namespace marrow
 
-struct Drive { lines: Vec<str>, at: u64 = 0, until: u64 = 0, settled: u64 = 0, started: u64 = 0, entered: u64 = 0, from: i32 = -1 }
+struct Drive { lines: Vec<str>, at: u64 = 0, until: u64 = 0, settled: u64 = 0, started: u64 = 0, entered: u64 = 0, from: u64 = 0 }
 
 fn Drive.new(script: str) -> Drive {
     let lines: Vec<str> = []
@@ -39,8 +39,8 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
             std.os.print("stuck at step ${d.at + 1}\n") ?? ()
             return false
         }
-        // After Return, the old prompt stays until the shell moves, which is slow on a first launch.
-        let moving = d.entered > 0 && app.cur == d.from && now < d.entered + MOVE_NS
+        // After Return, the old prompt stays until the prompt shell hands the line over.
+        let moving = d.entered > 0 && app.session.count == d.from && now < d.entered + MOVE_NS
         if moving || !app.at_prompt() || !app.prompt_ready || app.waiting is .Some(_) {
             d.settled = 0
             return true
@@ -63,7 +63,7 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
     } else if verb == "enter" {
         if app.at_prompt() {
             d.entered = now
-            d.from = app.cur
+            d.from = app.session.count
         }
         app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 13, ..ev }, "", now)
     } else if verb == "key" {

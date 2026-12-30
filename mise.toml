@@ -25,7 +25,7 @@ dir = "app"
 run = "./install.sh remove"
 
 [tasks.test]
-description = "Run every test: unit, shell and end to end"
+description = "Run every test: unit and end to end"
 dir = "app"
 depends = ["build"]
-run = ["blood test core marrow", "python3 -I shell/link_test.py", "python3 test.py"]
+run = ["blood test core marrow", "python3 test.py"]

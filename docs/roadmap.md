@@ -76,8 +76,8 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | Reuse Blood's `vt`, `pty` and `ui` packages | Supported by step 0 |
 | Every command has its own terminal. Never split a shared one, even as a fallback | Decided. It is [a goal](../README.md#goals) |
 | Keep the user's shell if possible, replace it if needed or clearly better | Decided. Step 1 shows we can keep zsh |
-| Fork the shell onto a new PTY for each command | In use, but too fragile to keep |
-| Marrow owns the session, and runs each command in a fresh copy of the user's shell | [Proposed](feasibility.md#proposal-marrow-owns-the-session), to replace forking. [The prototype](session.md) works for zsh, bash and fish |
+| Fork the shell onto a new PTY for each command | Rejected, because it is too fragile. The app used it at first |
+| Marrow owns the session, and runs each command in a fresh copy of the user's shell | Decided. [In use for zsh](session.md#in-the-app). The prototype also works for bash and fish |
 | If that fails, write a Marrow shell | Decided |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |

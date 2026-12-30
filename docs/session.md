@@ -1,8 +1,10 @@
-# Session prototype: can Marrow own the session?
+# Marrow owns the session
 
 **Yes, for zsh, bash and fish on macOS.** Commands ran in disposable shells, and the user's own shell edited the line and drew the prompt. It needs no fork and no C module. With a heavy setup it adds 12 to 30 ms per command, depending on the shell.
 
-Tested on 30 December 2026 with Apple's `/bin/zsh` 5.9 and `/bin/bash` 3.2, and Homebrew's bash 5.3 and fish 4.10, on macOS 27.0. This is throwaway code in [`spikes/session`](../spikes/session/run.zsh), and the app still forks. The idea is described in [feasibility](feasibility.md#proposal-marrow-owns-the-session).
+Tested on 30 December 2026 with Apple's `/bin/zsh` 5.9 and `/bin/bash` 3.2, and Homebrew's bash 5.3 and fish 4.10, on macOS 27.0. The prototype is throwaway code in [`spikes/session`](../spikes/session/run.zsh). The idea is described in [feasibility](feasibility.md#proposal-marrow-owns-the-session).
+
+**The app now works this way for zsh**, and no longer forks: see [In the app](#in-the-app). Bash and fish are still only in the prototype.
 
 ## How it works
 
@@ -22,7 +24,7 @@ The shells differ in two places:
 | bash 4 and later | Enter swaps the line for a command of ours, using `bind -x` | The same |
 | fish | Enter swaps the line for a command of ours, using `commandline` | The same, but fish draws what is typed, so Marrow drops everything before a marker |
 
-The interactive runner is the better design. Ctrl-C and Ctrl-Z work without special care, because nothing unusual is happening. zsh should probably move to it.
+The interactive runner is the better design. Ctrl-C and Ctrl-Z work without special care, because nothing unusual is happening. In the app, zsh uses it too.
 
 `bind -x` was tested only in 5.3. The code uses it from version 4.
 
@@ -60,6 +62,20 @@ zsh added 59 ms at first. Three changes brought it down:
 
 With a small setup, a command starts about 4 ms after Enter in zsh, 12 ms in bash 3.2 and 9 ms in fish. Fish's next runner takes about 67 ms to get ready, so commands entered faster than that have to wait.
 
+## In the app
+
+The code is in [`session.blood`](../app/marrow/session.blood) and [`app/shell`](../app/shell/marrow.zsh). It differs from the prototype in these ways:
+
+- **The runner is an ordinary interactive zsh.** Marrow's code puts the line in its editor and accepts it, so error messages, Ctrl-C and Ctrl-Z are zsh's own.
+- **Shells report to Marrow through marks in the terminal**, each with a secret key. Every runner has a new key. Marrow answers through named pipes.
+- **The user's options can't break it.** Marrow's shell code runs under its own options. This matters most for the trap that stops the prompt shell from running a line: under `emulate sh` it failed to parse, and the line would have run twice. The tests now check which shell ran each line.
+- **Each window uses its own copy of the shell files**, so updating Marrow doesn't affect open windows.
+- **If a runner crashes**, only that command's changes are lost. If runners can't start, the line is not run, and Marrow says so.
+
+**Speed:** with the user's full setup, a command takes 32 to 40 ms longer from start to next prompt than it did with forking (medians of 25 commands, run three times). We haven't tried to reduce it yet.
+
+**State files** hold the values of shell variables, including any secrets in them. They are in a private folder that is deleted when the window closes. If Marrow itself crashes, the folder stays until the system clears its temporary files.
+
 ## Limits
 
 | What | Why, and what we could do |
@@ -67,24 +83,25 @@ With a small setup, a command starts about 4 ms after Enter in zsh, 12 ms in bas
 | `jobs`, `fg` and `wait` don't see earlier jobs | As in step 1, the shell that started a job owns it. Marrow must handle these |
 | `history` and `fc` find nothing | History is in the prompt shell. Marrow could supply it |
 | Files opened with `exec` close after each command | This worked with forking. We see no fix |
+| `set -e` has no effect on later commands | The prompt shell uses that option to skip lines |
 | `$$` changes with each command | As in step 1 |
 | A user's own `DEBUG` trap is replaced (zsh) | The prompt shell needs it |
 | Key bindings set with `bind` at the prompt are lost (bash) | They work from `.bashrc`. We could run `bind` in the prompt shell |
 | Handing over a line leaves our command on the screen (bash and fish) | Marrow would hide it, because it shows the command itself |
-| A command that redefines something like `print` could break the hooks | Call the built-in versions explicitly |
+| A command that redefines something like `print` could break the hooks | Fixed in the app for `print`, `read` and `kill`. Turning them off with `disable` still breaks it |
 
 **Not tested:** Linux, bash 4 to 5.2, `direnv` itself, a full fish setup with plugins, and long real use.
 
 ## Lessons for the app
 
-- Run the line with `eval` at the top level of the runner. Inside a block, Ctrl-Z makes zsh copy the shell to finish it later.
+- If a runner uses `eval`, do it at the top level. Inside a block, Ctrl-Z makes zsh copy the shell to finish it later. The app avoids `eval`.
 - Tell `fg` which job to resume. After a second Ctrl-Z, zsh forgets which one is current.
 - Take unread keys before the runner leaves, because they vanish with it.
 - On macOS, closing a terminal waits until its output has been read, so keep reading while a shell leaves.
 
 ## Decision
 
-Replace forking with this design in the app. Fish and a newer bash were the most likely to break it, and they didn't.
+Replace forking with this design in the app. Fish and a newer bash were the most likely to break it, and they didn't. This is done for zsh on macOS. Linux still has to be checked.
 
 **If it doesn't work out, the next choice is our own shell**, not forking and not one shared terminal. Little would be wasted, because a Marrow shell would need the same parts: Marrow owning the session, a terminal for each command, and jobs and history handled by Marrow. It would also still run existing scripts in the shell they were written for.
 

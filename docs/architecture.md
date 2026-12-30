@@ -169,7 +169,7 @@ Platform code stays below the core. A Linux build of the core and its tests, wit
 
 ## Open questions
 
-1. Does [step 1's design](step-1.md), one PTY per command with the user's own shell, also work on Linux and with bash and fish? What replaces it on Windows?
+1. Does [the session design](session.md) also work on Linux, and in the app with bash and fish? What replaces it on Windows?
 2. Who owns line editing? If Marrow does, how do existing shell completions still work?
 3. How do interactive prompts, such as `sudo` or `[y/N]`, fit in a list of commands?
 4. What happens when `tmux` runs inside Marrow, with its own windows and history?

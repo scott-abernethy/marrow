@@ -53,22 +53,27 @@ priv fn scale_of(sh: ui.Window) -> f32 needs { ui.WindowHost } {
     if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale } else { 2.0 }
 }
 
-/// The folder holding `shell` and `mod`: beside the program, or in Resources inside a Mac app.
+/// The folder holding `shell`: beside the program, or in Resources inside a Mac app.
 priv fn resource_dir(bin: str) -> str {
     let dir = std.path.parent(bin) ?? "."
     if dir.ends_with("/Contents/MacOS") { "${std.path.parent(dir) ?? "."}/Resources" } else { "${dir}" }
 }
 
 /// Starts the user's shell in the first terminal, with Marrow's hooks and none of their files changed.
-priv fn start_shell(mut app: App) -> pty.Pty needs { pty.PtySys, std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError } {
+priv fn start_shell(mut app: App) -> pty.Pty needs { pty.PtySys, std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed } {
     let bin = exe_path()
     let res = resource_dir(bin)
     let user = std.sys.Env.var("SHELL") ?? ""
     let shell = if user.ends_with("/zsh") { user } else { "/bin/zsh" }
     let here = std.sys.Env.var("PWD") ?? "/"
+    // A copy, because every command reads these, and an update must not change them under an open window.
+    let shell_dir = "${app.dir}/shell"
+    std.sys.Fs.create_dir_mode(shell_dir, 448)?
+    std.sys.Fs.create_dir_mode("$shell_dir/zdot", 448)?
+    for f in ["marrow.zsh", "run.zsh", "state.zsh", "zdot/.zshenv"] { std.sys.write_text("$shell_dir/$f", std.sys.Fs.read_text("$res/shell/$f")?)? }
     let set: Vec<(str, str)> = [
         ("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Marrow"),
-        ("ZDOTDIR", "${res}/shell/zdot"), ("MARROW_SHELL", "${res}/shell"),
+        ("ZDOTDIR", "$shell_dir/zdot"), ("MARROW_SHELL", shell_dir.clone()),
         ("MARROW_DIR", app.dir.clone()), ("MARROW_BIN", bin.clone()),
     ]
     if std.sys.Env.var("ZDOTDIR") is .Some(z) { set.push(("MARROW_USER_ZDOTDIR", z)) }
@@ -76,7 +81,16 @@ priv fn start_shell(mut app: App) -> pty.Pty needs { pty.PtySys, std.sys.Env, st
     if on_mac() && std.sys.Env.var("LANG") is .None && std.sys.Env.var("LC_ALL") is .None && std.sys.Env.var("LC_CTYPE") is .None {
         set.push(("LANG", "en_US.UTF-8"))
     }
-    app.prepare_next()
+    app.session.shell = shell.clone()
+    app.session.env = [
+        "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Marrow",
+        "ZDOTDIR=$shell_dir/zdot", "MARROW_SHELL=$shell_dir", "MARROW_DIR=${app.dir}", "MARROW_BIN=$bin",
+    ]
+    for (k, v) in set { if k == "LANG" { app.session.env.push("$k=$v") } }
+    // Runners get everything else from the prompt shell's state. These are for before that.
+    for k in ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "SHLVL", "LANG", "LC_ALL", "LC_CTYPE", "MARROW_STORE"] {
+        if std.sys.Env.var(k) is .Some(v) { app.session.env.push("$k=$v") }
+    }
     pty.Pty.spawn(shell, ["-l"], pty.SpawnOptions {
         cwd: if here == "/" { std.sys.Env.var("HOME") ?? "/" } else { "" },
         env: .Overlay { set, unset: ["TERMINFO", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "MARROW_ID"] },
@@ -85,7 +99,7 @@ priv fn start_shell(mut app: App) -> pty.Pty needs { pty.PtySys, std.sys.Env, st
 }
 
 /// Runs the window. With a script, runs without one and follows the script: see drive.blood.
-priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os.Libc, Native, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os.Libc, Native, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let scripted = script is .Some(_)
     let headless = scripted && std.sys.Env.var("MARROW_SHOW") is .None
     let w: f32 = 980.0
@@ -106,10 +120,11 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     std.sys.Fs.create_dir_mode(dir, 448)?
     defer { std.sys.Fs.remove_tree(dir) ?? () }
     let key = random_key()
-    std.sys.write_text("$dir/key", key)?
+    std.sys.write_text("$dir/key.0", key)?
     let bold = if sh.font(ui.FACE_USER, "SF Mono", 2) { ui.FACE_USER } else if sh.font(ui.FACE_USER, "Menlo", 3) { ui.FACE_USER } else if !on_mac() && sh.font(ui.FACE_USER, "monospace", 3) { ui.FACE_USER } else { ui.FACE_MONO }
-    let app = App { store, dir: dir.clone(), key, look: Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, theme: settings.theme }, saving: settings.save_output, win_w: w, win_h: h }
+    let app = App { store, dir: dir.clone(), look: Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, theme: settings.theme }, saving: settings.save_output, win_w: w, win_h: h }
     let _ = Native.watch_start(if headless { 0 } else { sh.host_handle() })
+    app.session.answer = Native.pipe(cstr("$dir/result"))
     app.apply_size()
     app.restore()
     let watched: i32 = -1
@@ -118,8 +133,9 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     let fd = first.wait_handle().as_raw_fd() ?? -1
     Native.nonblock(fd)
     let _ = Native.watch(fd)
-    app.terms.push(Term { fd, held: -1, phase: .Prompt, marks: core.Splitter.new(app.key), pane: [app.new_pane(app.rows, app.cols)] })
+    app.terms.push(Term { fd, phase: .Prompt, marks: core.Splitter.new(key), pane: [app.new_pane(app.rows, app.cols)] })
     app.cur = fd
+    app.session.home = fd
     let scene = ui.Scene.open<u8>(2048, w, h)
     defer scene.close()
     scene.prefer(.Instant)
@@ -135,6 +151,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
         app.pump(now)
         app.sync()
         if watched < 0 { watched = Native.watch_file(cstr(app.store.index())) }
+        if app.release_at > 0 && now >= app.release_at { app.release() }
         if app.resize_at > 0 && now >= app.resize_at {
             app.resize_at = 0
             app.apply_size()
@@ -166,7 +183,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
             std.sys.Clock.sleep(std.time.millis(3))
             continue
         }
-        let wait: u64 = if app.more { 0 } else if app.dirty { frame_wait(due, std.sys.Clock.now()) } else if app.resize_at > 0 { 20 } else if app.sending() { 5 } else { 60_000 }
+        let wait: u64 = if app.more { 0 } else if app.dirty { frame_wait(due, std.sys.Clock.now()) } else if app.resize_at > 0 || app.release_at > 0 { 20 } else if app.unsettled() { 5 } else { 60_000 }
         if scripted { wait = std.num.min(wait, 5) }
         let n = {
             let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 256)
@@ -186,8 +203,8 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
 /// Marrow handles its own input, so its views never send anything.
 priv fn no_messages(mut _app: App, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> { cmds }
 
-/// Text waiting because a program is slow to read it.
-priv fn App.sending(app: App) -> bool { app.terms.any({ t => t.tx.len() > 0 }) }
+/// Text is waiting because a program is slow to read it, or a shell is about to have gone.
+priv fn App.unsettled(app: App) -> bool { app.terms.any({ t => t.tx.len() > 0 || t.ended }) }
 
 /// Publishes what the live emulator has taken in since the last frame.
 fn App.show_live(mut app: App) needs { std.sys.Clock, Native } {

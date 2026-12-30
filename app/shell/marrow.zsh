@@ -1,71 +1,125 @@
-# Marrow's link with zsh. Just before a command runs, the shell forks (see fork.c). The copy moves
-# to a fresh terminal, runs the command and carries on as the user's shell. The original never runs
-# another command line: it stays with any jobs it owns and leaves when they end.
-#
-# Marrow learns what happens from marks printed into the terminal: see core/marks.blood.
-# zsh/zle: add-zle-hook-widget does nothing unless it is loaded, and a short .zshrc may not have done so.
-zmodload zsh/zle zsh/system zsh/parameter zsh/zselect zsh/datetime
-typeset -g +x _marrow_dir=$MARROW_DIR _marrow_key="$(<$MARROW_DIR/key)" _marrow_typed=
-module_path=($MARROW_SHELL:h/mod $module_path)
-command rm -f $MARROW_DIR/key
+# The prompt shell: the user's own interactive zsh. It edits lines and draws the prompt as usual, but
+# hands each line to Marrow and never runs it. A runner does that (see run.zsh), and this shell then
+# loads what the line changed.
+source $MARROW_SHELL/state.zsh
 unset MARROW_DIR MARROW_SHELL
+typeset -g _mw_gen=0 _mw_ret=0 _mw_f= _mw_begun= _mw_s=0
 
-_marrow_mark() { print -rn -- $'\e]7133;'"$_marrow_key;$1"$'\a' }
-# Percent-encodes what would break a mark: control characters, ";" and "%".
-_marrow_escape() {
-  emulate -L zsh -o extendedglob
-  local LC_ALL=C
-  REPLY=${1//(#m)[[:cntrl:];%]/%${(l:2::0:)$(( [##16] #MATCH ))}}
-}
-
-_marrow_preexec() {
-  local before=${sysparams[pid]} REPLY cwd id=${EPOCHREALTIME/./} private=0
-  _marrow_typed=
-  if zmodload marrow/fork 2>/dev/null; then
-    zmodload -u marrow/fork
-    # zsh has just undone the 2>/dev/null above by restoring the old terminal's error output.
-    [[ ${sysparams[pid]} == $before ]] || exec 2>&1
-    # An unchanged pid means there was no fork, so the command runs in the same terminal.
-    [[ $1 == ' '* ]] && private=1
-    export MARROW_ID=$id
-    _marrow_escape $PWD; cwd=$REPLY
-    _marrow_escape "$1"
-    _marrow_mark "start;$id;$private;$cwd;$REPLY"
-    return
-  fi
-  # Whatever happens in here, including Ctrl-C, this shell must not go back to its prompt:
-  # the copy is running the command, so there would be two shells acting on one line.
-  # Without the trap, a job killed by Ctrl-C also breaks the loop that looks after the others.
-  TRAPINT() { return 0 }
+# Error output is hidden in these so that "set -x" doesn't show them.
+_mw_preexec() {
   {
-    _marrow_mark "typed;$_marrow_typed"
-    while (( ${#jobstates} )); do
-      { zselect -t 20 } always { TRY_BLOCK_ERROR=0 TRY_BLOCK_INTERRUPT=0 }
-    done
+    _mw_ret=1 _mw_f=
+    _mw_opts
+    unsetopt local_options
+    _mw_hand_over "$1" "$3"
+    _mw_set; _mw_opts
+    _mw_loaded
   } always {
+    # Whatever went wrong above, this shell must not run the line.
     TRY_BLOCK_ERROR=0 TRY_BLOCK_INTERRUPT=0
-    kill -KILL ${sysparams[pid]} # skip exit hooks: the copy is the user's shell now
+    [[ "$_mw_ret" != exit ]] || exit "$_mw_f"
+    _mw_skip
   }
+} 2>/dev/null
+# Documented in zshmisc: setting ERR_EXIT in a DEBUG trap skips the command that follows. The "return"
+# gives the prompt its status. It must stay a string: a TRAPDEBUG function can't return 0. It is parsed
+# here, under these options, because under the user's it might not parse, and then the line would run.
+_mw_skip() {
+  emulate -L zsh -o no_aliases; unsetopt local_traps # or the trap would go when this returns
+  builtin trap '(( ${#funcstack[@]} )) || { setopt err_exit; return "$_mw_ret"; }' DEBUG
 }
-_marrow_precmd() {
-  local s=$? REPLY
-  _marrow_escape $PWD
-  _marrow_mark "done;$s;$REPLY"
-  return s
+_mw_unskip() { emulate -L zsh; unsetopt local_traps; builtin trap - DEBUG }
+_mw_hand_over() {
+  emulate -L zsh
+  local REPLY _mw_cwd _mw_int= _mw_private=0 _mw_text=${1:-$2} # $1 is empty if the user has turned history off
+  _mw_unwrap
+  (( _mw_gen++ ))
+  builtin print -rn -- $_mw_text >| $_mw_dir/line.prompt
+  _mw_diff $_mw_dir/late.$_mw_gen # what the user's hooks and key bindings changed since the last line
+  [[ $_mw_text == ' '* ]] && _mw_private=1
+  _mw_escape $PWD; _mw_cwd=$REPLY; _mw_escape $_mw_text
+  # A Ctrl-C from here on is meant for the line, which is about to run somewhere else.
+  trap '_mw_int=1; _mw_mark "typed;03"' INT
+  _mw_mark "line;$_mw_gen;$_mw_private;$_mw_count;$_mw_cwd;$REPLY"
+  until IFS=' ' builtin read -r _mw_ret _mw_f < $_mw_dir/result; do
+    [[ -n $_mw_int ]] || { _mw_ret=exit _mw_f=1; return } # Marrow has gone
+    _mw_int=
+  done
+  if [[ $_mw_ret == exit ]]; then
+    # The line left the shell. Its runner has run the user's exit hooks, with everything the line did.
+    unset zshexit_functions; (( $+functions[zshexit] )) && unfunction zshexit
+  elif [[ -n $_mw_f ]]; then
+    _mw_load $_mw_f
+  fi
 }
-_marrow_edit() { _marrow_mark edit }
-# Printed before the newline that Return adds, so Marrow can wait for the result and not draw it.
-_marrow_accept() { _marrow_mark accept }
+_mw_loaded() { emulate -L zsh; [[ -z $_mw_f && $_mw_count == 0 ]] || _mw_resnap }
+_mw_first() { # before the user's own hooks, which may print part of the prompt
+  _mw_s=$?
+  _mw_unskip
+  _mw_mark prompt
+  return "$_mw_s"
+} 2>/dev/null
+_mw_last() {
+  _mw_s=$?
+  _mw_opts
+  _mw_check
+  _mw_wrap
+  return "$_mw_s"
+} 2>/dev/null
+_mw_check() {
+  emulate -L zsh
+  [[ $precmd_functions[-1] == _mw_last ]] || precmd_functions=(${precmd_functions:#_mw_last} _mw_last)
+  [[ $preexec_functions[-1] == _mw_preexec ]] || preexec_functions=(${preexec_functions:#_mw_preexec} _mw_preexec)
+  [[ -z $_mw_begun ]] || return 0 # a failure would end the caller, if the user has set err_return
+  _mw_begun=1
+  local _mw_k; for _mw_k in $_mw_fixed; do _mw_own[$_mw_k]=$_mw_o1[$_mw_k]; done
+  _mw_diff $_mw_dir/first; _mw_snap
+  _mw_mark ready
+  local _mw_x; builtin read -r _mw_x < $_mw_dir/result # the terminal has to stay as it is until Marrow has read its settings
+}
+# zsh runs the zle-line-init widget when the prompt is ready for keys, and zle-line-finish when Return is
+# pressed, just before it draws the new line. Ours go around the user's, and are only in place while
+# they edit, so they aren't taken for part of the session. (zsh's own way to share these widgets,
+# add-zle-hook-widget, fails under options such as sh_glob.) If a plugin replaces one meanwhile with
+# one that calls it, there are two layers from then on, which is why they are numbered.
+typeset -gA _mw_layer=(init 0 finish 0)
+_mw_wrap() {
+  emulate -L zsh
+  local _mw_w _mw_n
+  for _mw_w in init finish; do
+    [[ $widgets[zle-line-$_mw_w] == user:_mw_on_$_mw_w ]] && continue
+    _mw_n=$(( _mw_layer[$_mw_w] + 1 )); _mw_layer[$_mw_w]=$_mw_n
+    (( $+widgets[zle-line-$_mw_w] )) && zle -A zle-line-$_mw_w _mw_${_mw_w}_$_mw_n
+    zle -N zle-line-$_mw_w _mw_on_$_mw_w
+  done
+}
+_mw_unwrap() {
+  emulate -L zsh
+  local _mw_w _mw_n
+  for _mw_w in init finish; do
+    [[ $widgets[zle-line-$_mw_w] == user:_mw_on_$_mw_w ]] || continue
+    _mw_n=_mw_${_mw_w}_$_mw_layer[$_mw_w]
+    if (( $+widgets[$_mw_n] )); then zle -A $_mw_n zle-line-$_mw_w; zle -D $_mw_n; else zle -D zle-line-$_mw_w; fi
+    _mw_layer[$_mw_w]=$(( _mw_layer[$_mw_w] - 1 ))
+  done
+}
+_mw_on_init() { _mw_around init edit "$@" }
+_mw_on_finish() { _mw_around finish accept "$@" }
+_mw_around() {
+  local _mw_w="$1" _mw_l="${_mw_inner:-${_mw_layer[$1]}}"
+  [[ -n "${_mw_inner:-}" ]] || _mw_mark "$2"
+  shift 2
+  local _mw_inner="$(( _mw_l - 1 ))"
+  (( ! ${+widgets[_mw_${_mw_w}_$_mw_l]} )) || zle "_mw_${_mw_w}_$_mw_l" -- "$@"
+}
 
-# Runs at the first prompt, after the user's own files, so that Marrow's hooks are outermost.
-_marrow_init() {
-  precmd_functions=(_marrow_precmd ${precmd_functions:#_marrow_init})
-  preexec_functions=(${preexec_functions:#_marrow_preexec} _marrow_preexec)
-  unsetopt prompt_sp # its "%" would land in the command's result; every prompt starts clean anyway
-  autoload -Uz add-zle-hook-widget && add-zle-hook-widget line-init _marrow_edit && add-zle-hook-widget line-finish _marrow_accept
-  _marrow_precmd
+# Runs at the first prompt, after the user's own files, so that these hooks are outermost.
+_mw_init() {
+  precmd_functions=(_mw_first ${precmd_functions:#_mw_init} _mw_last)
+  unsetopt local_options prompt_sp # every prompt and every result starts on a clean line
+  _mw_first; _mw_last # not called this time round, because zsh is using the old list
 }
-precmd_functions+=(_marrow_init)
+precmd_functions+=(_mw_init)
 
 # `out` prints the result of the last command; `out 3` the third last; `out ID` a particular one.
 out() { command $MARROW_BIN out "$@" }

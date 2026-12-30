@@ -24,18 +24,26 @@ pub struct Cmd {
 
 @derive(Copy, Eq, Show)
 pub enum Phase {
-    /// Open, waiting for the shell to move in.
+    /// A runner that is getting ready, or waiting for a line.
     Empty
+    /// The prompt shell, at its prompt.
     Prompt
+    /// The prompt shell, while a runner has its line.
+    Away
     Running
-    /// The shell has moved on. A job may still be printing here.
+    /// The line has ended. A job may still be printing here.
     Left
 }
 
 pub struct Term {
     fd: i32
-    held: i32
     phase: Phase = .Empty
+    /// For a runner: its process, its number, and where it waits to be told things.
+    pid: i32 = -1
+    n: u64 = 0
+    go: i32 = -1
+    /// The line's own output has begun.
+    begun: bool = false
     cmd: str = ""
     pane: Vec<ui.terminal.PaneState> = []
     marks: core.Splitter
@@ -57,7 +65,7 @@ pub struct App {
     /// The terminal that gets the keys.
     cur: i32 = -1
     dir: str
-    key: str
+    session: Session = Session {}
     look: Look
     win_w: f32
     win_h: f32
@@ -70,9 +78,9 @@ pub struct App {
     /// How far down the pointer is, or less than 0 when it is outside the window.
     mouse_y: f32 = -1.0
     query: Option<str> = .None
-    /// Keys pressed while the shell is moving, and the terminal it is moving from.
+    /// Keys pressed while no terminal is ready for them, and when to stop waiting for a slow prompt.
     waiting: Option<Vec<u8>> = .None
-    moving_from: i32 = -1
+    release_at: u64 = 0
     /// The prompt is complete, not half printed.
     prompt_ready: bool = false
     prompt_rows: u64 = 1
@@ -124,16 +132,6 @@ fn App.term_at(app: App, fd: i32) -> Option<u64> {
     .None
 }
 
-/// Opens the terminal that the next command will move to, and tells the shell where it is.
-fn App.prepare_next(mut app: App) needs { Native, std.sys.Fs } {
-    let .Some(t) = open_terminal(app.rows, app.cols) else { return }
-    let _ = Native.watch(t.fd)
-    app.terms.push(Term { fd: t.fd, held: t.held, marks: core.Splitter.new(app.key) })
-    let tmp = "${app.dir}/next.new"
-    std.sys.write_text(tmp, t.path) ?? ()
-    std.sys.Fs.rename(tmp, "${app.dir}/next") ?? ()
-}
-
 /// Reads what the terminals have printed, up to a limit so that typing never waits for long.
 fn App.pump(mut app: App, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     app.more = false
@@ -163,19 +161,17 @@ fn App.pump(mut app: App, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } 
     app.sweep()
 }
 
-/// Lets go of terminals that have ended. If it was the user's shell, the window closes.
+/// Lets go of terminals that have ended. If it was the prompt shell's, the window closes.
 priv fn App.sweep(mut app: App) needs { Native, std.sys.Clock, std.sys.Fs } {
     let i: u64 = 0
     while i < app.terms.len() {
-        if app.terms[i].ended {
-            if app.terms[i].fd == app.moving_from && app.waiting is .Some(_) { app.release([]) }
-            if app.terms[i].fd == app.cur {
-                app.finish(i, 0)
-                app.quit = true
-            }
+        if app.terms[i].ended && app.terms[i].fd == app.session.home {
+            app.quit = true
+            return
+        }
+        if app.terms[i].ended && app.gone(i) {
             if app.find(app.terms[i].cmd) is .Some(c) { app.close_file(c) }
             Native.close(app.terms[i].fd)
-            Native.close(app.terms[i].held)
             try { let _ = app.terms.remove(i)? } catch { std.NotFound { .. } => return }
         } else {
             i += 1
@@ -190,7 +186,7 @@ priv fn App.close_file(mut app: App, c: u64) needs { Native } {
 
 /// Keeps the last frame on screen while the shell is between prompts. A quick command then goes
 /// straight to its result, and the prompt doesn't vanish and come back within a few frames.
-priv fn App.hold(mut app: App, now: u64) {
+fn App.hold(mut app: App, now: u64) {
     app.prompt_ready = false
     app.held_until = now + HOLD_NS
 }
@@ -198,27 +194,43 @@ priv fn App.hold(mut app: App, now: u64) {
 priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     match move p {
         .Output(b) => app.output(i, b, now)
+        .Mark(.Accept) => { if app.terms[i].phase == .Prompt { app.hold(now) } }
+        .Mark(.Line { n, private, changed, cwd, input }) => { if app.terms[i].fd == app.session.home { app.line(i, n, private, changed, cwd, input) } }
+        .Mark(.Typed(b)) => {
+            // It went to the prompt shell before the line did, so it goes first.
+            if app.waiting is .Some(w) {
+                b.push_bytes(w)
+                app.waiting = .Some(b)
+            } else {
+                app.keys(b)
+            }
+        }
+        .Mark(.Start) => {
+            app.terms[i].begun = true
+            app.release()
+        }
+        .Mark(.Done { status, changed }) => app.ended(i, status, changed)
+        .Mark(.Prompt) => {
+            app.terms[i].phase = .Prompt
+            app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
+            app.hold(now)
+            if app.waiting is .Some(_) { app.release_at = now + KEYS_NS }
+            app.dirty = true
+        }
         .Mark(.Edit) => {
             app.prompt_ready = true
             app.held_until = 0
+            app.release()
             app.dirty = true
         }
-        .Mark(.Accept) => { if app.terms[i].phase == .Prompt { app.hold(now) } }
-        .Mark(.Done { status, .. }) => {
-            if app.terms[i].phase == .Running { app.finish(i, status) }
-            app.terms[i].phase = .Prompt
-            app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
-            app.cur = app.terms[i].fd
-            app.hold(now)
-            app.dirty = true
-        }
-        .Mark(.Start { id, private, cwd, input }) => app.start(i, id, private, cwd, input)
-        .Mark(.Typed(b)) => { if app.terms[i].fd == app.moving_from { app.release(b) } }
+        .Mark(.Ready) => app.ready()
     }
 }
 
 priv fn App.output(mut app: App, i: u64, b: [u8], now: u64) needs { Native, std.sys.Clock } {
     let phase = app.terms[i].phase
+    // Until its line starts, what a runner prints is only its own editor.
+    if phase == .Empty || (phase == .Running && !app.terms[i].begun) { return }
     if phase == .Running || phase == .Left {
         if app.find(app.terms[i].cmd) is .Some(c) {
             app.keep(c, b)
@@ -241,16 +253,8 @@ priv fn App.keep(mut app: App, c: u64, b: [u8]) needs { Native } {
     app.cmds[c].rec.bytes += n
 }
 
-priv fn App.start(mut app: App, i: u64, id: str, private: bool, cwd: str, input: str) needs { Native, std.sys.Fs, std.sys.Clock } {
-    let fresh = app.terms[i].phase == .Empty
-    if app.term_at(app.cur) is .Some(old) && old != i {
-        app.terms[old].phase = .Left
-        app.terms[old].pane = []
-        // Tells the old shell that no more keys are coming: see shell/fork.c.
-        app.send(old, std.bytes.of_str("\u{1b}]7133;end\u{7}"))
-        app.moving_from = app.terms[old].fd
-        if app.waiting is .None { app.waiting = .Some([]) }
-    }
+/// Puts a new command in the list, with terminal `i` as the live one.
+fn App.start(mut app: App, i: u64, id: str, private: bool, cwd: str, input: str) needs { Native, std.sys.Fs, std.sys.Clock } {
     let quiet = private || !app.saving
     let c = Cmd {
         rec: core.Record { id: id.clone(), input: input.clone(), cwd: cwd.clone(), source: .You, started_ms: now_ms(), rows: app.rows, cols: app.cols },
@@ -269,15 +273,9 @@ priv fn App.start(mut app: App, i: u64, id: str, private: bool, cwd: str, input:
     app.up = 0.0
     app.selected = ""
     app.dirty = true
-    if fresh {
-        // The shell holds the terminal open now. Letting go means we hear when it ends.
-        Native.close(app.terms[i].held)
-        app.terms[i].held = -1
-        app.prepare_next()
-    }
 }
 
-priv fn App.finish(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
+fn App.finish(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
     let .Some(c) = app.find(app.terms[i].cmd) else { return }
     if app.cmds[c].rec.state != .Running { return }
     app.cmds[c].rec.state = .Finished
@@ -337,7 +335,7 @@ fn App.flush(mut app: App, i: u64) needs { Native } {
     if n >= 0 && n.to_u64() < tx.len() { app.terms[i].tx = std.slice.to_vec(tx[n.to_u64()..tx.len()]) }
 }
 
-/// Sends the user's keys, unless the last ones are still on their way from another terminal.
+/// Sends the user's keys, unless the terminal they are for isn't ready.
 fn App.keys(mut app: App, b: [u8]) needs { Native } {
     if app.waiting is .Some(w) {
         let all = std.slice.to_vec(w)
@@ -346,13 +344,6 @@ fn App.keys(mut app: App, b: [u8]) needs { Native } {
     } else if app.live() is .Some(i) {
         app.send(i, b)
     }
-}
-
-/// The old terminal has handed over what was typed there. Later keys follow it, in order.
-priv fn App.release(mut app: App, typed: [u8]) needs { Native } {
-    let held = std.mem.replace(mut app.waiting, .None)
-    app.keys(typed)
-    if held is .Some(w) { app.keys(w) }
 }
 
 fn App.at_prompt(app: App) -> bool {

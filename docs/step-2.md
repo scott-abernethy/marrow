@@ -76,7 +76,7 @@ This saves the text of every Bash command the agent runs, and its output, in the
 - A finished command gives up its emulator. Its saved output is replayed when it is shown.
 - A separate thread collects output. macOS returned it in pieces of about 1 KB, and reading those from the window's loop was too slow.
 - Keys typed while the shell changes terminals are handed over in order. An early version lost one command in a burst of 12, so the handover no longer depends on timing.
-- After each move, the shell reconnects its error output. Without that, error messages were lost, a bug that [step 1](step-1.md) missed.
+- When the app still forked the shell, error messages were lost until the shell reconnected its error output after each move, a bug that [step 1](step-1.md) missed. The app no longer [works that way](session.md#in-the-app).
 - `app/core` cannot use the VT package. The build enforces it.
 
 ## Measurements
