@@ -19,7 +19,7 @@ pub struct Watch {
 }
 
 @derive(Copy, Eq)
-pub enum Act { Rerun, Watch, Unwatch, Faster, Slower, Type, Stop, Resume, Reuse, Pipe, Copy, Open, Delete }
+pub enum Act { Rerun, Watch, Unwatch, Faster, Slower, Go, Type, Stop, Resume, Reuse, Pipe, Copy, Open, Delete }
 
 /// Seconds between the end of one run and the start of the next.
 priv const EVERY: [u64; 8] = [1, 2, 5, 10, 30, 60, 300, 900]
@@ -33,6 +33,8 @@ priv const GRACE_NS: u64 = 80_000_000
 priv const SHELL_GRACE_NS: u64 = 1_000_000_000
 /// Keys pressed this soon after a command takes the input area were meant for the prompt.
 priv const REACT_NS: u64 = 250_000_000
+/// Said of a queued line when the one before it was stopped.
+const NOT_RUN: str = "not run"
 priv const LOOK_NS: u64 = 40_000_000
 /// Results a watch keeps. It lets twice as many build up, so the list isn't rewritten each time.
 priv const KEPT: u64 = 20
@@ -77,6 +79,108 @@ fn App.asker(app: App) -> Option<u64> {
 fn App.asking(app: App) -> Option<u64> {
     for i in 0..app.terms.len() { if app.terms[i].asking && app.terms[i].free && app.terms[i].phase == .Running && app.terms[i].fd != app.cur { return .Some(i) } }
     .None
+}
+
+/// True if no line has started since this one.
+fn App.latest(app: App, i: u64) -> bool { app.terms[i].root.is_empty() && app.terms[i].seq > 0 && app.terms[i].seq == app.session.started }
+
+/// The running line that new ones wait for. They don't wait for one that was started at once, or that the
+/// user stepped away from: a server would hold everything up for good.
+fn App.holder(app: App) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..app.terms.len() {
+        let t = app.terms[i]
+        if t.phase == .Running && t.root.is_empty() && !t.aside && (if best is .Some(b) { t.seq > app.terms[b].seq } else { true }) { best = .Some(i) }
+    }
+    best
+}
+
+fn App.first_queued(app: App) -> Option<u64> {
+    for i in 0..app.cmds.len() { if app.cmds[i].queued { return .Some(i) } }
+    .None
+}
+
+fn App.last_queued(app: App) -> Option<u64> {
+    let i = app.cmds.len()
+    while i > 0 {
+        i -= 1
+        if app.cmds[i].queued { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds a line that will run when the ones before it have ended.
+fn App.enqueue(mut app: App, private: bool, cwd: str, input: str) needs { std.sys.Clock } {
+    let id = "${std.time.wall_ns() / 1000}"
+    let rec = core.Record { id, input: input.clone(), cwd: cwd.clone(), source: .You, started_ms: now_ms(), rows: app.rows, cols: app.cols }
+    app.cmds.push(Cmd { rec, private: private || !app.saving, queued: true, face: app.cmds.len() })
+    app.up = 0.0
+    app.selected = ""
+    app.regroup()
+    app.dirty = true
+}
+
+/// Starts queued lines whose turn has come.
+fn App.advance(mut app: App) needs { Native, std.sys.Fs, std.sys.Clock } {
+    while app.holder() is .None {
+        let .Some(c) = app.first_queued() else { return }
+        app.begin(c, false)
+    }
+}
+
+/// Starts a queued line, in a runner with the state that earlier lines left.
+fn App.begin(mut app: App, c: u64, aside: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let id = app.cmds[c].rec.id.clone()
+    app.cmds[c].queued = false
+    app.cmds[c].when = ""
+    app.cmds[c].rec.started_ms = now_ms()
+    app.cmds[c].rec.rows = app.rows
+    app.cmds[c].rec.cols = app.cols
+    app.session.extra += 1
+    let name = "q${app.session.extra}"
+    app.dirty = true
+    let .Some(i) = app.runner_for(name) else {
+        app.never_ran(c, 127, "couldn't start a shell")
+        return
+    }
+    std.sys.write_text("${app.dir}/line.$name", app.cmds[c].rec.input) ?? ()
+    if !app.cmds[c].private {
+        app.cmds[c].file = Native.append(cstr(app.store.out(id)))
+        app.store.save(app.cmds[c].rec)
+    }
+    app.session.started += 1
+    app.terms[i].seq = app.session.started
+    app.terms[i].aside = aside
+    app.terms[i].phase = .Running
+    app.terms[i].free = true
+    app.terms[i].shown = true
+    app.terms[i].cmd = id.clone()
+    app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
+    let _ = Native.write(app.terms[i].go, std.bytes.of_str("${app.session.last} $id \n"))
+    app.regroup()
+}
+
+priv fn App.never_ran(mut app: App, c: u64, status: i64, why: str) needs { Native, std.sys.Clock } {
+    app.cmds[c].queued = false
+    app.cmds[c].trouble = why.clone()
+    app.cmds[c].rec.state = .Finished
+    app.cmds[c].rec.exit = status
+    app.cmds[c].rec.started_ms = now_ms()
+    app.cmds[c].rec.ended_ms = app.cmds[c].rec.started_ms
+    app.store.save_if(app.cmds[c].rec, !app.cmds[c].private)
+}
+
+/// The key that runs something now: the line being typed, or else the last one queued.
+fn App.go_now(mut app: App) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    if !app.at_prompt() || !app.prompt_ready || app.waiting is .Some(_) { return false }
+    if app.touched {
+        app.hurry = true
+        app.keys([13u8])
+        return true
+    }
+    let .Some(c) = app.last_queued() else { return false }
+    app.begin(c, true)
+    true
 }
 
 /// Works out which record each card shows. Call it whenever `cmds` changes.
@@ -141,7 +245,9 @@ fn App.turn(mut app: App, c: u64, by: i64) {
 /// What can be done with a card, in the order of its buttons.
 fn App.acts(app: App, c: u64) -> Vec<Act> {
     let root = root_of(app.cmds[c].rec)
-    let out: Vec<Act> = if app.watch_of(root) is .Some(_) {
+    let out: Vec<Act> = if app.cmds[c].queued {
+        [.Go, .Delete]
+    } else if app.watch_of(root) is .Some(_) {
         [.Faster, .Slower, .Unwatch, .Copy, .Open]
     } else if app.run_of(root) is .Some(_) {
         [.Type, .Stop]
@@ -272,7 +378,7 @@ priv fn App.look(mut app: App, i: u64, now: u64) needs { Native, std.sys.Fs, std
     }
     if !app.terms[i].free { return }
     let asks = if app.terms[i].left { line } else { wants }
-    if asks && !app.terms[i].left && app.terms[i].n == app.session.count && !app.touched && app.at_prompt() && app.prompt_ready && app.waiting is .None && app.query is .None {
+    if asks && !app.terms[i].left && app.latest(i) && !app.touched && app.at_prompt() && app.prompt_ready && app.waiting is .None && app.query is .None {
         app.take(i)
         app.taken_at = now
     } else if asks != app.terms[i].asking {
@@ -281,8 +387,8 @@ priv fn App.look(mut app: App, i: u64, now: u64) needs { Native, std.sys.Fs, std
     }
 }
 
-/// macOS doesn't say whether a program is waiting for a line, and Linux doesn't for another user's. One that has stopped part way along a
-/// line probably is.
+/// macOS doesn't say whether a program is waiting for a line, and Linux doesn't for another user's.
+/// One that has stopped part way along a line probably is.
 priv fn App.seems_to_ask(app: App, i: u64, now: u64) -> bool {
     if now < app.terms[i].output_at + 400_000_000 { return false }
     if app.terms[i].pane.get_view(0) is .Some(p) { p.term.cursor().col > 0 } else { false }
@@ -314,8 +420,12 @@ fn App.swap(mut app: App, chosen: Option<u64>) -> bool needs { Native, std.sys.F
     }
     let .Some(i) = app.live() else { return false }
     if app.terms[i].phase != .Running || !app.terms[i].begun { return false }
+    // It took the keys by itself just now, so the key was pressed to answer it.
+    if app.taken_at > 0 && std.sys.Clock.now() < app.taken_at + REACT_NS { return true }
     app.terms[i].left = true
+    app.terms[i].aside = true
     if app.terms[i].free { app.go_home() } else { app.let_go(i) }
+    app.advance()
     true
 }
 
@@ -327,7 +437,8 @@ fn App.redirect(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool needs {
     let signal = ev.kind == ui.engine.EV_KEY && m.ctrl && !m.shift && !m.alt && !m.super_key && (key == 99 || key == 122 || key == 92)
     if signal && app.cur == app.session.home && !app.touched {
         for i in 0..app.terms.len() {
-            if app.terms[i].free && app.terms[i].phase == .Running && app.terms[i].n > 0 && app.terms[i].n == app.session.count {
+            if app.terms[i].free && app.terms[i].phase == .Running && app.latest(i) {
+                if key == 99 { app.terms[i].stopping = true }
                 app.send(i, [(key - 96 + if key == 92 { 32 } else { 0 }).to_u8()])
                 return true
             }
@@ -361,6 +472,11 @@ fn App.resume_word(mut app: App, input: str) -> bool needs { Native, std.sys.Fs,
             app.take(t)
             return true
         }
+        if word == "bg" && app.run_at(id) is .Some(t) && app.terms[t].root.is_empty() && !app.terms[t].aside {
+            app.terms[t].aside = true
+            app.advance()
+            return true
+        }
     }
     false
 }
@@ -378,12 +494,16 @@ fn App.resume(mut app: App, i: u64, keys: bool) needs { Native, std.sys.Fs, std.
     app.terms[i].free = true
     app.terms[i].stopping = false
     app.terms[i].left = keys
+    app.terms[i].aside = !keys
     app.terms[i].wanted_at = std.sys.Clock.now()
     let _ = Native.write(app.terms[i].go, std.bytes.of_str("on\n"))
     if keys { app.take(i) } else { app.go_home() }
     app.regroup()
     app.dirty = true
 }
+
+/// Quoted for the shell.
+fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 
 /// Runs a card again, in a runner of its own.
 priv fn App.launch(mut app: App, root: str, watch: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
@@ -405,7 +525,7 @@ priv fn App.launch(mut app: App, root: str, watch: bool) needs { Native, std.sys
     let quiet = app.cmds[old].private || !app.saving
     let rec = core.Record { id: id.clone(), input: from.input.clone(), cwd: from.cwd.clone(), source: .You, again: root.clone(), started_ms: now_ms(), rows: app.rows, cols: app.cols }
     let place = "${app.dir}/late.$name"
-    std.sys.write_text(place, "builtin cd -q -- '${rec.cwd.replace("'", "'\\''")}'\n") ?? ()
+    std.sys.write_text(place, "builtin cd -q -- ${quoted(rec.cwd)}\n") ?? ()
     std.sys.write_text("${app.dir}/line.$name", rec.input) ?? ()
     let cmd = Cmd { rec, private: quiet, open: app.cmds[old].open, plain: app.cmds[old].plain }
     if !quiet && !watch {
@@ -446,8 +566,21 @@ fn App.show_runs(mut app: App) needs { std.sys.Clock, Native } {
     }
 }
 
-/// Something that ran while the prompt was free has ended. Keeps or drops what it printed.
+/// Something that ran while the prompt was free has ended. Starts what was waiting for it.
 fn App.settle(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let stopped = status == 130 || app.terms[i].stopping || app.terms[i].discard
+    app.wind_up(i, status)
+    if !app.terms[i].root.is_empty() || app.holder() is .Some(_) { return }
+    // Someone who stops a command doesn't want the next one to start, as when a terminal drops what
+    // was typed ahead.
+    if stopped {
+        while app.first_queued() is .Some(c) { app.never_ran(c, 130, NOT_RUN) }
+    }
+    app.advance()
+}
+
+/// Keeps or drops what it printed.
+priv fn App.wind_up(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
     let id = app.terms[i].cmd.clone()
     let root = app.terms[i].root.clone()
     let watch = app.terms[i].watch
@@ -455,7 +588,7 @@ fn App.settle(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std
     app.terms[i].asking = false
     if app.cur == app.terms[i].fd { app.go_home() }
     // `$?` is about the last line, even if the prompt came back before it ended.
-    if app.terms[i].n > 0 && app.terms[i].n == app.session.count { app.session.last = status }
+    if app.latest(i) { app.session.last = status }
     app.dirty = true
     let .Some(c) = app.find(id) else { return }
     if !watch && !app.terms[i].discard {
@@ -529,6 +662,7 @@ fn App.drop_cmds(mut app: App, ids: [str]) {
 /// Ends everything still running when the window closes.
 fn App.end_runs(mut app: App) needs { Native, std.sys.Fs, std.sys.Clock } {
     app.watches = []
+    for i in 0..app.cmds.len() { app.cmds[i].queued = false } // or ending one would start the next
     for i in 0..app.terms.len() {
         if !app.terms[i].free || app.terms[i].phase != .Running { continue }
         if app.terms[i].watch { app.terms[i].discard = true }

@@ -340,7 +340,11 @@ priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool ne
     else if key == 119 { app.quit = true } // W
     else if key == 99 { app.copy_key(chosen, now) } // C
     else if key == ui.engine.HOST_KEY_ENTER {
-        if !app.swap(chosen) { if chosen is .Some(c) { app.action(c, if app.paused_at(app.cmds[c].rec.id) is .Some(_) { .Resume } else { .Rerun }, now) } }
+        if !app.swap(chosen) {
+            if chosen is .Some(c) {
+                app.action(c, if app.cmds[c].queued { .Go } else if app.paused_at(app.cmds[c].rec.id) is .Some(_) { .Resume } else { .Rerun }, now)
+            } else { let _ = app.go_now() }
+        }
     }
     else if chosen is .Some(c) && key == 111 { app.action(c, .Open, now) } // O
     else if chosen is .Some(c) && key == 101 { app.action(c, if app.watching(c) is .Some(_) { .Unwatch } else { .Watch }, now) } // E
@@ -378,6 +382,7 @@ priv fn App.copy_key(mut app: App, chosen: Option<u64>, now: u64) needs { Native
 priv fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     match which {
         .Rerun => { if app.run_of(root_of(app.cmds[c].rec)) is .None && app.cmds[c].rec.state != .Running { app.wanted = root_of(app.cmds[c].rec) } }
+        .Go => { if app.cmds[c].queued { app.begin(c, true) } }
         .Watch => app.watch(c)
         .Unwatch => app.unwatch(root_of(app.cmds[c].rec))
         .Faster => app.pace(c, false, now)
@@ -487,6 +492,12 @@ priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now
             let _ = app.swap(.None)
             return
         }
+        let end = BAR + app.layout.list_h + app.layout.prompt_h
+        if app.layout.hint_h > 0.0 && input.y >= end - app.layout.hint_h && input.y < end {
+            input.live_drag = false
+            if app.can_go() { let _ = app.go_now() }
+            return
+        }
         if input.y < BAR && app.watches.len() > 0 && input.x >= BUTTONS_W && input.x < BUTTONS_W + WATCHING_W && app.query is .None { app.show_watch() }
         if !input.live_drag && app.hit(input.y) is .Some(s) {
             app.press(mut input, s, now)
@@ -539,7 +550,7 @@ priv fn App.press(mut app: App, mut input: Input, s: Spot, now: u64) needs { Nat
     let was = app.selected == id
     if app.live_cmd() == .Some(c) { return }
     if input.y < s.y + HEAD {
-        if was {
+        if was || app.cmds[c].queued {
             let acts = app.acts(c)
             for i in 0..acts.len() {
                 let x = action_x(app.win_w, acts.len(), i)

@@ -118,7 +118,7 @@ _mw_around() {
 }
 
 # A command that was let go has ended, and changed the session. Its changes are loaded while the user edits,
-# and the next line's runner hears of them like any others made at the prompt.
+# from a file that Marrow also gives to lines that were queued. The next line's runner hears of them like any others made at the prompt.
 _mw_poke() {
   {
     local _mw_x _mw_at _mw_was=$PWD
@@ -126,7 +126,6 @@ _mw_poke() {
     _mw_opts
     unsetopt local_options
     _mw_load "$_mw_x"
-    command rm -f "$_mw_x"
     # Someone who has moved on since shouldn't be moved again.
     [[ "$_mw_was" == "$_mw_at" ]] || builtin cd -q -- "$_mw_was"
     _mw_set; _mw_opts

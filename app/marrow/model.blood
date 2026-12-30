@@ -31,8 +31,10 @@ pub struct Cmd {
     pinned: bool = false
     /// Rows a watch found changed, counted from the last.
     changed: Vec<u64> = []
-    /// Why it couldn't be run again.
+    /// Why it couldn't be run, or run again.
     trouble: str = ""
+    /// Waiting for earlier lines to end. It isn't saved until it starts.
+    queued: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -54,6 +56,10 @@ pub struct Term {
     /// For a runner: its process, its number, and where it waits to be told things.
     pid: i32 = -1
     n: u64 = 0
+    /// For a line that has started: how many had by then. See `App.latest`.
+    seq: u64 = 0
+    /// Later lines don't wait for this one.
+    aside: bool = false
     go: i32 = -1
     /// The line's own output has begun.
     begun: bool = false
@@ -115,6 +121,8 @@ pub struct App {
     selected: str = ""
     /// Something has been typed at this prompt.
     touched: bool = false
+    /// The line being entered shouldn't be queued.
+    hurry: bool = false
     /// When a command took the keys by itself.
     taken_at: u64 = 0
     looked_at: u64 = 0
@@ -251,16 +259,21 @@ priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Na
                 app.keys(b)
             }
         }
-        .Mark(.Start) => {
+        .Mark(.Start { cwd }) => {
             app.terms[i].begun = true
             app.terms[i].begun_at = now
             app.terms[i].wanted_at = now
             // Keys stay held until it is known whether the line wants them: see `App.look`.
-            if !app.terms[i].root.is_empty() && app.find(app.terms[i].cmd) is .Some(c) { app.cmds[c].rec.started_ms = now_ms() }
+            if app.terms[i].free && app.find(app.terms[i].cmd) is .Some(c) {
+                app.cmds[c].rec.started_ms = now_ms()
+                // An earlier line may have moved a queued one to another folder.
+                app.cmds[c].rec.cwd = cwd
+            }
         }
         .Mark(.Done { status, changed }) => app.ended(i, status, changed)
         .Mark(.Prompt) => {
             app.terms[i].phase = .Prompt
+            app.hurry = false
             app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
             app.hold(now)
             if app.waiting is .Some(_) { app.release_at = now + KEYS_NS }
@@ -321,6 +334,10 @@ fn App.start(mut app: App, i: u64, id: str, private: bool, cwd: str, input: str)
     app.welcome = false
     app.terms[i].phase = .Running
     app.terms[i].cmd = id.clone()
+    app.session.started += 1
+    app.terms[i].seq = app.session.started
+    app.terms[i].aside = app.hurry
+    app.hurry = false
     app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
     app.cur = app.terms[i].fd
     app.up = 0.0
@@ -492,7 +509,7 @@ fn App.output_text(mut app: App, c: u64) -> str needs { std.sys.Fs } {
 }
 
 fn App.delete(mut app: App, c: u64) needs { std.sys.Fs, Native } {
-    if app.cmds[c].rec.state == .Running { return }
+    if app.cmds[c].rec.state == .Running && !app.cmds[c].queued { return }
     // The whole card goes, with every run of it.
     let root = root_of(app.cmds[c].rec)
     app.abandon(root)

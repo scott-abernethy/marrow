@@ -15,7 +15,7 @@ See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, 
 | Mac | Linux | What they do |
 |---|---|---|
 | Cmd-Up, Cmd-Down | Ctrl-Up, Ctrl-Down | Select a command |
-| Cmd-Return | Ctrl-Shift-Return | Run the selected command again. While something runs, move the keyboard between it and the prompt |
+| Cmd-Return | Ctrl-Shift-Return | While something runs, run the line you are typing now, or the last one queued. If a command needs an answer, move the keyboard to it. With a card selected, run it again, or type into it if it is running |
 | Cmd-E | Ctrl-Shift-E | Watch the selected command, or stop watching |
 | Cmd-Minus, Cmd-Plus | Ctrl-Shift-Minus, Ctrl-Shift-Plus | Watch with a shorter or longer wait |
 | Cmd-Left, Cmd-Right | Ctrl-Shift-Left, Ctrl-Shift-Right | Show an earlier or later run |
@@ -41,12 +41,14 @@ A program that runs for more than about a tenth of a second is *let go*: it carr
 
 - **Questions:** if the command you just started needs an answer, it takes over the input area, and gives it back when it has what it needs. If you have started typing, or have run something else since, a line above the prompt says which command is waiting. Press Cmd-Return (Ctrl-Shift-Return on Linux) or click it to answer.
 - **Full-screen programs**, and ones that read single keys, such as `vim`, `less` and `ssh`, keep the keyboard until they end. The same keys take you back to the prompt.
-- **Changes to the session**, such as `cd` or a new variable, arrive when the line ends. A command you start before then doesn't see them. If you have changed folder yourself in the meantime, you stay where you are.
-- **Order:** the next line doesn't wait for the last one. To run one thing after another, put them on one line: `make && ./app`.
+- **Order:** a line you enter while another runs is *queued*. It starts when the ones before it have ended, whether or not they worked, and sees what they changed. To run it only if they worked, use one line: `make && ./app`.
+- **Run now:** Cmd-Return (Ctrl-Shift-Return on Linux) runs a line at once instead. It works on the line you are typing, or on the last one queued. Queued cards also have a Run now button.
+- **Servers:** later lines don't wait for a command that you ran with Run now, or left with the same key while it had the keyboard. For one that is already running, enter `bg`.
+- **Changes to the session**, such as `cd` or a new variable, arrive when a line ends. A line that you run now doesn't see them before that. If a later line has already run, a `cd` doesn't move you.
 - **Work done by the shell itself**, such as `x=$(slow)`, holds the prompt for up to a second.
-- **Ctrl-C** at an empty prompt stops the command you just started. If you have typed something, it clears that first. For older commands, select the card and choose Stop.
+- **Ctrl-C** at an empty prompt stops the command you just started. If you have typed something, it clears that first. For older commands, select the card and choose Stop. Either way, lines queued behind it are not run. `exit` isn't queued.
 - **Ctrl-Z** pauses. `fg` or Resume carries on in the same card, and `bg` does so without giving it the keyboard. `fg` also gives the keyboard to a command that is running.
-- **Closing Marrow** ends everything that is still running.
+- **Closing Marrow** ends everything that is still running, and drops what is queued.
 
 On Linux, Marrow can see that a program is waiting for a line. On macOS, and for programs run as another user, it guesses: output has stopped part way along a line. A program that waits without printing anything is missed, so use the keys above.
 

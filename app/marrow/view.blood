@@ -30,6 +30,8 @@ pub struct Layout {
     prompt_h: f32 = 0.0
     /// The part of it that says another command needs an answer.
     notice_h: f32 = 0.0
+    /// The part under it that says a new line will be queued.
+    hint_h: f32 = 0.0
     /// Rows shown of a command that has the input area.
     ask_rows: u64 = 0
     /// A full-screen program has the whole window.
@@ -125,6 +127,9 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
         if app.prompt_ready { app.prompt_rows = std.num.max(1, app.live_rows(true)) }
         if app.asking() is .Some(_) { l.notice_h = ASK_HEAD }
         l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + 18.0 + l.notice_h
+        // Kept as long as something runs, so that typing doesn't move anything.
+        if app.holder() is .Some(_) || app.first_queued() is .Some(_) { l.hint_h = ASK_HEAD }
+        l.prompt_h += l.hint_h
     }
     let order = app.order(live)
     // Loading output can change a card's height, so go round again if anything was loaded.
@@ -143,7 +148,7 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
 priv fn App.show_card(mut app: App, c: u64, live: Option<u64>) needs { std.sys.Fs, std.sys.Clock } {
     app.cmds[c].seen = app.frame
     if app.cmds[c].when.is_empty() { app.cmds[c].when = when_text(app.cmds[c].rec.started_ms, now_ms()) }
-    if live == .Some(c) || app.run_at(app.cmds[c].rec.id) is .Some(_) || (app.cmds[c].rec.source == .Agent && !app.cmds[c].open) { return }
+    if live == .Some(c) || app.cmds[c].queued || app.run_at(app.cmds[c].rec.id) is .Some(_) || (app.cmds[c].rec.source == .Agent && !app.cmds[c].open) { return }
     app.load_view(c, app.cap(c))
 }
 
@@ -396,14 +401,15 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     // A watch runs too often for its colour to follow.
     let busy = if app.run_of(root_of(r)) is .Some(i) { !app.terms[i].watch } else { false }
     let x: f32 = app.look.metrics.pad_x
-    let color = if live || busy || r.state == .Running { k.blue } else if r.state == .Lost { k.amber } else if r.failed() { k.red } else { k.green }
+    let idle = c.queued || c.trouble == NOT_RUN
+    let color = if idle { k.dim } else if live || busy || r.state == .Running { k.blue } else if r.state == .Lost { k.amber } else if r.failed() { k.red } else { k.green }
     if r.source == .Agent {
         put(mut v, "Agent", x, 0.0, 40.0, HEAD, k.dim, 11.5, ui.FACE_MEDIUM)
         x += 42.0
     }
     let here = if app.asker() is .Some(i) { app.terms[i].cmd == r.id } else { false }
     let acts = app.acts(ix)
-    let buttons = if picked && !live { ACTION_W * acts.len().to_f32() + 10.0 } else { 0.0 }
+    let buttons = if (picked || c.queued) && !live { ACTION_W * acts.len().to_f32() + 10.0 } else { 0.0 }
     let (notes, time) = status_text(app, c, live, busy)
     let full = if notes.is_empty() || time.is_empty() { "$notes$time" } else { "$notes · $time" }
     // Room is kept for the time even when it is hidden, so the command doesn't change under the pointer.
@@ -413,7 +419,7 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     put(mut v, fit(r.input, (room / app.look.metrics.cell_w).to_u64()), x, 0.0, room, HEAD, color, FONT_PT, app.look.bold)
     if status_w > 0.0 {
         let text = if picked || hovered { full } else { notes }
-        put(mut v, text, app.win_w - buttons - status_w, 0.0, status_w - 14.0, HEAD, if r.failed() { k.red } else { k.dim }, 11.5, ui.FACE_REGULAR, .Right)
+        put(mut v, text, app.win_w - buttons - status_w, 0.0, status_w - 14.0, HEAD, if r.failed() && !idle { k.red } else { k.dim }, 11.5, ui.FACE_REGULAR, .Right)
     }
     if buttons > 0.0 {
         for i in 0..acts.len() {
@@ -426,6 +432,7 @@ fn action_x(win_w: f32, n: u64, i: u64) -> f32 { win_w - ACTION_W * (n - i).to_f
 
 priv fn act_label(a: Act, open: bool, typing: bool) -> str {
     match a {
+        .Go => "Run now"
         .Rerun => "Re-run"
         .Watch => "Watch"
         .Unwatch | .Stop => "Stop"
@@ -450,6 +457,7 @@ priv fn status_text(app: App, c: Cmd, live: bool, busy: bool) -> (str, str) {
         if app.terms[i].fd == app.cur { return ("typing here", "") }
         if app.terms[i].asking { return ("needs an answer", "") }
     }
+    if c.queued { return ("queued", "") }
     if live || busy || r.state == .Running { return ("running", "") }
     if r.state == .Lost { return ("interrupted", c.when.clone()) }
     let notes: Vec<str> = []
@@ -460,7 +468,7 @@ priv fn status_text(app: App, c: Cmd, live: bool, busy: bool) -> (str, str) {
     if r.cut { notes.push("output cut short") }
     if r.source == .Agent && !c.open { notes.push("${r.lines} lines") }
     if r.source == .You && c.git is .None && !c.open && r.lines > CLOSED_ROWS { notes.push("last ${CLOSED_ROWS} of ${r.lines} lines") }
-    if r.exit != 0 { notes.push(core.exit_text(r.exit)) }
+    if r.exit != 0 && c.trouble != NOT_RUN { notes.push(core.exit_text(r.exit)) }
     let said = ""
     for n in notes { said = if said.is_empty() { n.clone() } else { "$said · $n" } }
     (said, "${core.duration(r.ended_ms - r.started_ms)} · ${c.when}")
@@ -521,6 +529,28 @@ priv fn draw_prompt(app: App, mut v: ui.View<u8>) {
         }
         if l.notice_h > 0.0 && app.asking() is .Some(i) { v.stack("notice", ui.Box { h: .Fixed { pt: l.notice_h } }) { mut v => draw_notice(app, i, "needs an answer", "to answer", k.amber, mut v) } }
         v.rect("space", ui.Box { h: .Fixed { pt: 6.0 } })
-        if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
+        let h = l.prompt_h - l.notice_h - l.hint_h - 6.0
+        v.col("line", ui.Box { h: .Fixed { pt: h }, style: clip }) { mut v =>
+            if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
+        }
+        if l.hint_h > 0.0 { v.stack("hint", ui.Box { h: .Fixed { pt: l.hint_h } }) { mut v => draw_hint(app, mut v) } }
+    }
+}
+
+/// True if the key or a click would run something now, and not answer a question or act on a card.
+fn App.can_go(app: App) -> bool { app.asking() is .None && app.find(app.selected) is .None && (app.touched || app.first_queued() is .Some(_)) }
+
+/// Says what Return will do while something runs, and how to run a line now.
+priv fn draw_hint(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
+    let m = app.look.metrics
+    let n: u64 = 0
+    for c in app.cmds { if c.queued { n += 1 } }
+    let last = if app.last_queued() is .Some(c) { app.cmds[c].rec.input.clone() } else if app.holder() is .Some(i) { app.input_of(i) } else { "" }
+    let said = if app.touched { "Return runs this after ${fit(last, 40)}" } else if n > 0 { "${n} queued" } else { "" }
+    put(mut v, said, m.pad_x, 0.0, app.win_w - 280.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR)
+    if app.can_go() {
+        let what = if app.touched { "to run it now" } else { "to run the last one now" }
+        put(mut v, "${if on_mac() { "Cmd-Return" } else { "Ctrl-Shift-Return" }} $what", app.win_w - 284.0, 0.0, 270.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR, .Right)
     }
 }

@@ -85,7 +85,7 @@ Almost all of it is comparing the shell's state before and after a line: 1,800 f
 
 After a short pause, the processor slows down and the comparison takes about twice as long, so timings taken in a tight loop look too good.
 
-**The prompt doesn't wait.** When a program has run for 80 ms without wanting the keyboard, Marrow tells the prompt shell that the line is over, and starts the next runner. What the line changes is sent to the prompt shell through another pipe when it ends, and loaded while the user edits. See [Keep typing while a command runs](step-2.md#keep-typing-while-a-command-runs).
+**The prompt doesn't wait.** When a program has run for 80 ms without wanting the keyboard, Marrow tells the prompt shell that the line is over, and starts the next runner. What the line changes is sent to the prompt shell through another pipe when it ends, and loaded while the user edits. A line entered meanwhile is queued: it gets a runner of its own when its turn comes, so it starts with everything the earlier lines changed. See [Keep typing while a command runs](step-2.md#keep-typing-while-a-command-runs).
 
 **State files** hold the values of shell variables, including any secrets in them. They are in a private folder that is deleted when the window closes. If Marrow itself crashes, the folder stays until the system clears its temporary files.
 

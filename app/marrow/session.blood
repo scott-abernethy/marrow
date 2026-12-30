@@ -11,6 +11,8 @@ pub struct Session {
     home: i32 = -1
     /// Commands started so far. The runner that is waiting has the next number.
     count: u64 = 0
+    /// Lines that have really started, which leaves out any that are queued.
+    started: u64 = 0
     /// Files that make the state when loaded in order.
     log: Vec<str> = []
     /// One file that the waiting runner is writing, to replace the first `whole_len` of them.
@@ -141,14 +143,17 @@ fn App.line(mut app: App, home: u64, n: u64, private: bool, changed: bool, cwd: 
     app.terms[home].phase = .Away
     app.terms[home].pane = [app.new_pane(app.rows, app.cols)]
     app.prompt_ready = false
-    if app.resume_word(input) {
-        // Nothing to run, so this runner isn't needed.
+    let leaving = input.trim() == "exit" || input.trim() == "logout"
+    let queue = !leaving && !app.hurry && app.holder() is .Some(_)
+    let word = app.resume_word(input)
+    if word || queue {
+        // Nothing to run yet, so this runner isn't needed. A queued line gets a newer one.
         if app.runner(n) is .Some(i) {
             app.terms[i].n = 0
             Native.kill(app.terms[i].fd, app.terms[i].pid)
         }
         app.answer("0", "")
-        app.session.last = 0
+        if word { app.session.last = 0 } else { app.enqueue(private, cwd, input) }
         app.prepare()
         return
     }
@@ -203,6 +208,13 @@ priv fn App.ended_free(mut app: App, i: u64, status: i64, changed: bool) needs {
     let file = "${app.dir}/delta.${app.terms[i].name}"
     if changed && app.terms[i].root.is_empty() {
         let cwd = if app.find(app.terms[i].cmd) is .Some(c) { app.cmds[c].rec.cwd.clone() } else { "" }
+        // A queued line may start before the prompt shell can pass this on, so it goes in the state too.
+        // If a later line has already run, this one doesn't get to move the session: see _mw_poke.
+        if app.latest(i) { app.session.log.push(file.clone()) } else {
+            let kept = "${app.dir}/kept.${app.terms[i].name}"
+            std.sys.write_text(kept, "local _mw_at=$$PWD; _mw_load '$file'\n[[ $$_mw_at == ${quoted(cwd)} ]] || builtin cd -q -- $$_mw_at\n") ?? ()
+            app.session.log.push(kept)
+        }
         let _ = Native.write(app.session.pokes, std.bytes.of_str("$file $cwd\n"))
     } else {
         std.sys.Fs.remove(file) ?? ()

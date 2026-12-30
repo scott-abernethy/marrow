@@ -142,12 +142,42 @@ def watching(r):
     yield 'with nothing left over', len(os.listdir(r.store + '/out')), len(c)
 
 def lines(*lines): return ''.join(f'type {l}\nenter\n' for l in lines)
+def now(l): return f'type {l}\nkey 13 OWN\nwait 100\n'  # runs beside whatever is running
+def words(r, n): return [' '.join(r.out(x).split()).replace(os.path.realpath(r.home), '~') for x in r.cmds()[-n:]]
+def queued(r):
+    r.drive('idle\n' + lines('mkdir -p far; sleep 0.6; cd far; v=1; false') + 'prompt\n' + lines('echo $? $PWD $v; sleep 0.3; v=2; cd ..') + 'prompt\n' + lines('echo $v $PWD') + 'idle\nwait 200\n' + lines('echo $v $PWD') + 'idle\n')
+    c = r.cmds(); yield 'lines wait their turn, and see what earlier ones changed', words(r, 3), ['1 ~/far 1', '2 ~', '2 ~']
+    yield 'one after another', [a['ended_ms'] <= b['started_ms'] for a, b in zip(c, c[1:])], [True] * 3
+    yield 'each is recorded where it ran', [x['cwd'].replace(os.path.realpath(r.home), '~') for x in c], ['~', '~/far', '~', '~']
+    r.drive('idle\n' + lines('sleep 1; echo A') + 'prompt\n' + lines('echo B') + 'prompt\n' + now('echo C') + 'prompt\nwait 100\n' + 'idle\n')
+    c = r.cmds()[-3:]; e = {x['input'][-1]: x['ended_ms'] for x in c}; yield 'a line can run now instead', e['C'] < e['A'] <= e['B'], True
+    r.drive('idle\n' + lines('sleep 1; echo A') + 'prompt\n' + lines('echo B') + 'prompt\nwait 100\nkey 13 OWN\nwait 100\nidle\n')
+    a, b = r.cmds()[-2:]; yield 'even after it was queued', b['ended_ms'] < a['ended_ms'], True
+    r.drive('idle\n' + lines('sleep 20') + 'prompt\n' + lines('touch no') + 'prompt\nwait 100\nkey 99 CTRL\nidle\n' + lines('echo on') + 'idle\n')
+    c = r.cmds()[-3:]; yield 'stopping a command stops what waited for it', ([x['input'] for x in c], c[1]['exit'], os.path.exists(r.home + '/no'), r.out(c[2])), (['sleep 20', 'touch no', 'echo on'], 130, False, 'on\r\n')
+    n = len(r.cmds()); r.drive('idle\n' + lines('sleep 0.8') + 'prompt\n' + lines('touch no') + 'prompt\nkey 63232 OWN\nkey 127 OWN\nidle\n')
+    yield 'a queued line can be deleted', (len(r.cmds()) - n, os.path.exists(r.home + '/no')), (1, False)
+    n = len(r.cmds()); r.drive('idle\n' + lines('sleep 20') + 'prompt\n' + lines('touch no') + 'prompt\nwait 100\n')
+    time.sleep(.3); yield 'closing Marrow starts nothing', (len(r.cmds()) - n, os.path.exists(r.home + '/no')), (1, False)
+
+def beside(r):
+    r.drive('idle\n' + now('sleep 20') + 'prompt\n' + lines('echo one') + 'wait 300\n')
+    yield 'later lines don\'t wait for one that was run now', r.out(r.cmds()[-1]), 'one\r\n'
+    r.drive('idle\n' + lines('sleep 20') + 'prompt\n' + lines('echo two') + 'prompt\n' + lines('bg') + 'wait 400\n')
+    yield 'or for one let go with bg', r.out(r.cmds()[-1]), 'two\r\n'
+    r.drive('idle\n' + lines('sleep 0.8; w=late; cd /usr') + 'prompt\n' + now('cd /tmp') + 'prompt\n' + lines('echo $w $PWD') + 'idle\n')
+    yield 'a queued line gets the variables, but not a folder that is out of date', last(r), 'late ' + os.path.realpath('/tmp') + '\n'
+    for what, at in ('its button', '769 114'), ('the hint', '769 187'):
+        shutil.rmtree(r.store); r.drive('size 860 460\nwait 200\nidle\n' + lines('sleep 1') + 'prompt\n' + lines('echo hi') + f'prompt\nwait 100\nclick {at}\nidle\n')
+        a, b = r.cmds(); yield f'clicking {what} runs a queued line', b['ended_ms'] < a['ended_ms'], True
+    n = len(r.cmds()); r.drive('idle\n' + lines('sleep 0.8') + 'prompt\n' + 'enter\n' + now('echo a |') + lines('cat') + 'wait 200\nidle\n')
+    a, b = r.cmds()[n:]; yield 'a line of two parts can run now', (r.out(b), b['ended_ms'] < a['ended_ms']), ('a\r\n', True)
 def together(r):
-    r.drive('idle\n' + lines('sleep 0.8; echo slow') + 'prompt\n' + lines('echo quick') + 'idle\n')
+    r.drive('idle\n' + lines('sleep 0.8; echo slow') + 'prompt\n' + now('echo quick') + 'idle\n')
     c = r.cmds(); yield 'the prompt comes back while a command runs', (c[1]['ended_ms'] < c[0]['ended_ms'], [r.out(x) for x in c]), (True, ['slow\r\n', 'quick\r\n'])
-    r.drive('idle\n' + lines('mkdir -p far; sleep 0.5; cd far; v=late') + 'prompt\n' + lines('echo $PWD:$v') + 'idle\nwait 300\n' + lines('echo $PWD:$v') + 'idle\n')
+    r.drive('idle\n' + lines('mkdir -p far; sleep 0.5; cd far; v=late') + 'prompt\n' + now('echo $PWD:$v') + 'idle\nwait 300\n' + lines('echo $PWD:$v') + 'idle\n')
     a, b = [r.out(x).strip().replace(os.path.realpath(r.home), '~') for x in r.cmds()[-2:]]; yield 'what it changes arrives when it ends', (a, b), ('~:', '~/far:late')
-    r.drive('idle\n' + lines('sleep 0.5; cd /usr; v=2') + 'prompt\n' + lines('cd /tmp') + 'idle\nwait 300\n' + lines('echo $PWD:$v') + 'idle\n')
+    r.drive('idle\n' + lines('sleep 0.5; cd /usr; v=2') + 'prompt\n' + now('cd /tmp') + 'idle\nwait 300\n' + lines('echo $PWD:$v') + 'idle\n')
     yield 'but someone who has moved on stays there', last(r), os.path.realpath('/tmp') + ':2\n'
     r.drive('idle\n' + lines('sleep 0.3; false') + 'idle\n' + lines('echo $?') + 'idle\n' + lines('x=$(sleep 0.4; echo sub)', 'echo $x') + 'idle\n')
     c = r.cmds(); yield 'the last status is still right', r.out(c[-3]), '1\r\n'
@@ -157,10 +187,12 @@ def together(r):
     t = time.time(); r.drive('idle\n' + lines('sleep 20; exit 4') + 'prompt\n' + lines('exit') + 'wait 3000\n'); yield 'leaving ends what is running', (time.time() - t < 6, r.cmds()[-2]['exit']), (True, 137)
 
 def asks_later(r):
-    r.drive('idle\n' + lines('sleep 0.4; read a; sleep 0.4; echo got $a') + 'prompt\nwait 900\ntype yes\nenter\nprompt\n' + lines('echo free') + 'idle\n')
+    r.drive('idle\n' + lines('sleep 0.4; read a; sleep 0.4; echo got $a') + 'prompt\nwait 900\ntype yes\nenter\nprompt\n' + now('echo free') + 'idle\n')
     c = r.cmds(); yield 'a question takes the input area, and gives it back', ([x['input'] for x in c][1:], r.out(c[0]).replace('\r', ''), c[1]['ended_ms'] < c[0]['ended_ms']), (['echo free'], 'yes\ngot yes\n', True)
-    r.drive('idle\n' + lines('sleep 0.4; read a; echo got $a') + 'prompt\ntype echo mi\nwait 900\ntype ne\nenter\nwait 200\nkey 13 OWN\ntype sure\nenter\nidle\n')
+    r.drive('idle\n' + lines('sleep 0.4; read a; echo got $a') + 'prompt\ntype echo mi\nwait 900\nkey 13 OWN\ntype sure\nenter\nprompt\ntype ne\nenter\nidle\n')
     c = r.cmds()[-2:]; yield 'but not from someone who is typing', (c[1]['input'], r.out(c[0]).replace('\r', '')), ('echo mine', 'sure\ngot sure\n')
+    r.drive('idle\n' + lines('sleep 0.4; read a; echo got $a') + 'prompt\n' + lines('echo next') + 'wait 1000\ntype yes\nenter\nidle\n')
+    c = r.cmds()[-2:]; yield 'a question can be answered while a line waits for it', (r.out(c[0]).replace('\r', ''), r.out(c[1])), ('yes\ngot yes\n', 'next\r\n')
     r.drive('idle\n' + lines('cat') + 'wait 400\nkey 13 OWN\nprompt\n' + lines('echo out') + 'wait 200\nkey 13 OWN\ntype in\nenter\nwait 100\nkey 100 CTRL\nidle\n')
     c = r.cmds()[-2:]; yield 'a key moves the keyboard away and back', (c[1]['input'], r.out(c[0]).replace('\r', '').startswith('in\nin\n')), ('echo out', True)
     r.drive('idle\n' + lines("stty -echo; read p; stty echo; sleep 0.5; echo len ${#p}") + 'wait 300\ntype hidden\nenter\nprompt\n' + lines('echo x') + 'idle\n')
@@ -364,7 +396,7 @@ def go(t):
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, again, turning, answering, watching, together, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, again, turning, answering, watching, queued, beside, together, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

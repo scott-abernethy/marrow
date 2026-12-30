@@ -42,7 +42,7 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         }
         // After Return, the old prompt stays until the prompt shell hands the line over.
         let moving = d.entered > 0 && app.session.count == d.from && now < d.entered + MOVE_NS
-        let going = verb == "idle" && app.terms.any({ t => t.free && t.phase == .Running && t.n > 0 })
+        let going = verb == "idle" && (app.first_queued() is .Some(_) || app.terms.any({ t => t.free && t.phase == .Running && t.root.is_empty() }))
         if moving || going || !app.at_prompt() || !app.prompt_ready || app.waiting is .Some(_) {
             d.settled = 0
             return true

@@ -41,9 +41,11 @@ _mw_feed() { BUFFER=$_mw_line; zle .accept-line }
 # Error output is hidden so that "set -x" doesn't show these in the result.
 _mw_start() {
   unsetopt local_options
+  local REPLY
   _mw_back
+  _mw_escape "$PWD"
   _mw_set
-  _mw_mark start # everything printed before this was zsh's editor, and Marrow drops it
+  _mw_mark "start;$REPLY" # everything printed before this was zsh's editor, and Marrow drops it
 } 2>/dev/null
 _mw_report() {
   _mw_s=$?
