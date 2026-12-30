@@ -10,6 +10,7 @@ pub extern service Native {
     fn ended(pid: i32) -> i32 = "marrow_ended"
     fn take(fd: i32, mut into: [u8]) -> u64 = "marrow_take"
     fn remember(fd: i32) = "marrow_remember"
+    fn refresh(fd: i32) = "marrow_refresh"
     fn pipe(path: [u8]) -> i32 = "marrow_pipe"
     fn read(fd: i32, mut into: [u8]) -> i64 = "marrow_read"
     fn write(fd: i32, bytes: [u8]) -> i64 = "marrow_write"

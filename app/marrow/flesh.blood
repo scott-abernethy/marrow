@@ -199,6 +199,7 @@ fn App.flesh_hand(mut app: App, i: u64, id: str, input: str, cwd: str) needs { N
     if app.flesh.own {
         let n = app.terms[i].name.clone()
         app.terms[i].handed_at = std.sys.Clock.now()
+        Native.refresh(app.terms[i].fd)
         if app.flesh.starts is .Some(_) {
             app.flesh.held.push(Held { name: n, id: id.clone(), input: input.clone(), cwd: cwd.clone() })
             return

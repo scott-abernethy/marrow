@@ -849,11 +849,12 @@ fn shell_run() -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let changed = sh.flow != .Stop && sh.flow != .Exit
     if changed { std.sys.write_text("$dir/now.$n", std.text.from_utf8(lang.changes(was, sh.s)) ?? "") ?? () }
     sh.mark("done;$status;${if changed { "1" } else { "0" }}")
-    // Stay while there are jobs, so that they still have a terminal.
+    // Stay until Marrow has finished with the terminal: it takes back the keys that nothing read, and what
+    // `stty` changed, and can do neither once this has gone. Then stay while there are jobs that need it.
     while true {
+        let _ = sh.answer()
         sh.reap()
         if sh.works.is_empty() { Native.sh_leave(0) }
-        let _ = sh.answer()
     }
     0
 }

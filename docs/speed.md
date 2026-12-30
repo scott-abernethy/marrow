@@ -97,7 +97,7 @@ Your settings, history, saved commands and clipboard aren't used: each window ge
 
 **Worse, and worth fixing:**
 
-1. **It can lose a line.** In five of nine tries, one of ten quick lines vanished. Each was typed straight after the last one's output, before Marrow counted that one as finished. Marrow's record shows that the missing line never ran. The likely cause is that its keys went to the terminal of the command that was ending.
+1. **It could lose a line. Now fixed.** In five of nine tries, one of ten quick lines vanished. A line's process left before Marrow had finished with its terminal, so a later line could start as if it wanted single keys, and was given what was typed for the prompt. With the fix, none was lost in nine tries, or in 600 lines typed one after another.
 2. **A big paste into a program is slow.** 1 MB took about 7 seconds, against 0.3 in Ghostty and 0.1 in `bterm`.
 3. **Short commands take longer:** 35 ms, against 18 and 11. Marrow starts a process and a terminal for each line.
 4. **Scrolling misses frames:** about 91 a second, where the screen can show 120 and `bterm` does.

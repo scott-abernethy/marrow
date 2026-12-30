@@ -52,8 +52,14 @@ static int words(uint8_t *b, size_t n, char **out) {
 static struct termios settings;
 static int have_settings;
 /* Takes them from a terminal. Only do this while its shell is waiting for us: zsh's editor changes them
-   while it is at the prompt. */
-void marrow_remember(int32_t fd) { if (tcgetattr(fd, &settings) == 0) have_settings = 1; }
+   while it is at the prompt. If the shell has gone, no process group has the terminal, and the settings may be the
+   ones that marrow_take was using, so the last good ones stay. */
+void marrow_remember(int32_t fd) {
+    struct termios t;
+    if (tcgetattr(fd, &t) == 0 && tcgetpgrp(fd) > 0) { settings = t; have_settings = 1; }
+}
+/* Gives them to a terminal that was started before they last changed. */
+void marrow_refresh(int32_t fd) { if (have_settings) tcsetattr(fd, TCSANOW, &settings); }
 
 /* Starts a program in a new terminal, with the session's settings. They are in place before it
    starts, which is why this isn't Blood's pty package. An empty `dir` means Marrow's own. `args` and `env` are strings
