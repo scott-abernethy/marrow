@@ -81,6 +81,8 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | If that fails, write a Marrow shell | Decided |
 | Marrow draws its own prompt, and carries over only the folder and exported variables | [On trial](own-prompt.md) as `flesh`, which is off by default |
 | Marrow runs the lines too, in a small language modelled on fish's | [Prototype](flesh-shell.md), off by default. Decide after the trial of `flesh` |
+| Keep that language in this repo for now | Decided. It changes together with the window, and nothing else uses it |
+| Give that language its own package, and perhaps later its own repo | To evaluate, if it survives the trial. The package would sit beside `lang` and hold the code that runs lines, now in `app/marrow`. A repo makes sense only if another program wants it, or people want to run its scripts without Marrow |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |
 | [MIT licence](../LICENSE), the same as Blood's | Decided. We can't copy code from projects under stricter licences, such as most of Warp |
