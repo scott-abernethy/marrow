@@ -90,6 +90,8 @@ pub struct Term {
     owner: i32 = 0
     /// The user took the keys away, so it doesn't get them again unless they say so.
     left: bool = false
+    /// Part of a line has been typed into it, and not sent.
+    typed: bool = false
     /// Stop has been pressed once, so pressing it again ends it by force.
     stopping: bool = false
     /// Forget it entirely.
@@ -119,6 +121,10 @@ pub struct App {
     up: f32 = 0.0
     layout: Layout = Layout {}
     selected: str = ""
+    /// The selected card is running, so it has the keys and shows them itself. The prompt stays in view.
+    inline: bool = false
+    /// A command ended while a line was being typed into it. Until this time, the rest of the line is dropped.
+    stray_until: u64 = 0
     /// Something has been typed at this prompt.
     touched: bool = false
     /// The line being entered shouldn't be queued.
@@ -340,6 +346,7 @@ fn App.start(mut app: App, i: u64, id: str, private: bool, cwd: str, input: str)
     app.hurry = false
     app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
     app.cur = app.terms[i].fd
+    app.inline = false
     app.up = 0.0
     app.selected = ""
     app.dirty = true
@@ -414,7 +421,13 @@ fn App.keys(mut app: App, b: [u8]) needs { Native } {
         all.push_bytes(b)
         app.waiting = .Some(all)
     } else if app.live() is .Some(i) {
-        if app.cur == app.session.home && b.len() > 0 { app.touched = true }
+        if b.len() > 0 {
+            if app.cur == app.session.home { app.touched = true } else {
+                // Return, Ctrl-C, Ctrl-D, Ctrl-U and Ctrl-Z leave nothing waiting to be sent.
+                let z = b[b.len() - 1]
+                app.terms[i].typed = Native.clear_key(app.cur) != 0 && z != 13 && z != 10 && z != 3 && z != 4 && z != 21 && z != 26
+            }
+        }
         app.send(i, b)
     }
 }

@@ -142,6 +142,12 @@ int32_t marrow_asks(int32_t fd, int32_t pid, int32_t *group) {
 #endif
     return bits | (*group > 0 && *group != pid ? 8 : 0);
 }
+/* The key that clears a line which hasn't been sent, or 0 if the program reads keys one at a time. */
+int32_t marrow_clear_key(int32_t fd) {
+    struct termios t;
+    if (tcgetattr(fd, &t) != 0 || !(t.c_lflag & ICANON)) return 0;
+    return t.c_cc[VKILL] == _POSIX_VDISABLE ? 21 : t.c_cc[VKILL];
+}
 /* Ends everything in a terminal at once. */
 void marrow_kill(int32_t fd, int32_t pid) {
     pid_t g = tcgetpgrp(fd);

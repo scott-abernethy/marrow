@@ -221,12 +221,16 @@ priv fn no_messages(mut _app: App, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.
 /// Text is waiting because a program is slow to read it, or a shell is about to have gone.
 priv fn App.unsettled(app: App) -> bool { app.terms.any({ t => t.tx.len() > 0 || t.ended }) }
 
-/// Publishes what the live emulator has taken in since the last frame.
+/// Publishes what the live emulator has taken in since the last frame, and the prompt's if that is in view too.
 fn App.show_live(mut app: App) needs { std.sys.Clock, Native } {
-    let .Some(i) = app.live() else { return }
+    if app.live() is .Some(i) { app.show_term(i, true) }
+    if app.inline && app.term_at(app.session.home) is .Some(h) { app.show_term(h, false) }
+}
+
+priv fn App.show_term(mut app: App, i: u64, focused: bool) needs { std.sys.Clock, Native } {
     let actions: Vec<ui.terminal.PaneAction> = []
     if app.terms[i].pane.len() > 0 {
-        app.terms[i].pane[0].focused = true
+        app.terms[i].pane[0].focused = focused
         app.terms[i].pane[0].tick(std.sys.Clock.now(), mut actions)
         app.terms[i].pane[0].flush_snapshot()
         app.terms[i].pane[0].dirty = false
@@ -278,7 +282,12 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
         app.dirty = true
         return
     }
-    if k == ui.engine.EV_KEY && app.shortcut(ev, now) { return }
+    if k == ui.engine.EV_KEY && app.shortcut(ev, now) {
+        app.follow(true)
+        return
+    }
+    if (k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT) && app.query is .None && app.stray(ev, now) { return }
+    if k == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE && ev.mods == 0 && app.query is .None && app.back_out() { return }
     if (k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT) && app.query is .None && app.redirect(ev, now) { return }
     if app.query is .Some(_) && (k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT) {
         app.search_key(ev, text)
@@ -289,6 +298,7 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
         input.y = ev.b.to_f32() / 16.0
         app.hover(input.y)
         app.pointer(mut input, ev, now)
+        if k == ui.engine.EV_DOWN { app.follow(true) }
         return
     }
     if k == ui.engine.EV_SCROLL {
@@ -301,7 +311,7 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
     if translate(ev, app.look.metrics, size, input.x, input.y, text, mut input.tracker) is .Some(t) {
         // Typing returns to the end of the list, as people expect.
         if app.up > 0.0 && (k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_KEY) {
-            app.up = 0.0
+            if !app.inline { app.up = 0.0 } else if app.find(app.selected) is .Some(c) { app.reveal(c) }
             app.dirty = true
         }
         app.to_live(t, now)
@@ -324,7 +334,7 @@ priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool ne
     let mac = on_mac()
     let held = if mac { mods.super_key && !mods.ctrl } else { mods.ctrl && mods.shift && !mods.super_key }
     let arrow = ev.a == ui.engine.HOST_KEY_UP || ev.a == ui.engine.HOST_KEY_DOWN
-    let plain = !mac && arrow && mods.ctrl && !mods.shift && !mods.super_key && app.at_prompt()
+    let plain = !mac && arrow && mods.ctrl && !mods.shift && !mods.super_key && (app.at_prompt() || app.inline)
     if !(held || plain) || mods.alt { return false }
     let chosen = app.find(app.selected)
     let key = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
@@ -380,6 +390,10 @@ priv fn App.copy_key(mut app: App, chosen: Option<u64>, now: u64) needs { Native
 
 /// Does what a button on a selected card says.
 priv fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if which == .Reuse || which == .Pipe {
+        app.selected = ""
+        app.follow(true) // the text is for the prompt
+    }
     match which {
         .Rerun => { if app.run_of(root_of(app.cmds[c].rec)) is .None && app.cmds[c].rec.state != .Running { app.wanted = root_of(app.cmds[c].rec) } }
         .Go => { if app.cmds[c].queued { app.begin(c, true) } }
@@ -400,10 +414,7 @@ priv fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, s
         }
         .Delete => app.delete(c)
     }
-    if which == .Reuse || which == .Pipe {
-        app.selected = ""
-        app.up = 0.0
-    }
+    if which == .Reuse || which == .Pipe { app.up = 0.0 }
     app.dirty = true
 }
 
@@ -476,7 +487,7 @@ priv fn moved(ev: ui.engine.HostEvent, top: f32) -> ui.engine.HostEvent {
 priv fn App.live_top(app: App, y: f32) -> Option<f32> {
     if app.layout.full { return if y >= BAR { .Some(BAR) } else { .None } }
     if app.layout.prompt_h > 0.0 {
-        if app.asker() is .Some(_) { return .None }
+        if app.asker() is .Some(_) || app.inline { return .None }
         let top = BAR + app.layout.list_h + app.layout.notice_h + 6.0
         return if y >= top { .Some(top) } else { .None }
     }
@@ -487,6 +498,12 @@ priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now
     let down = ev.kind == ui.engine.EV_DOWN
     if down {
         input.drag = .None
+        // A click on the prompt goes back to it.
+        if app.inline && input.y >= BAR + app.layout.list_h + app.layout.notice_h {
+            app.selected = ""
+            app.follow(true)
+            app.dirty = true
+        }
         input.live_drag = app.live_top(input.y) is .Some(_)
         if app.layout.notice_h > 0.0 && input.y >= BAR + app.layout.list_h && input.y < BAR + app.layout.list_h + app.layout.notice_h {
             let _ = app.swap(.None)

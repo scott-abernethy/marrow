@@ -6,6 +6,8 @@ Tested on 30 December 2026 with Apple's `/bin/zsh` 5.9 and `/bin/bash` 3.2, and 
 
 **The app now works this way for zsh**, and no longer forks: see [In the app](#in-the-app). Bash and fish are still only in the prototype.
 
+**It doesn't yet meet the goal of [simple rules, not tricks](../README.md#goals).** The idea is simple, but the zsh code is about 490 lines. It wraps the user's key bindings and hooks, skips lines with a trap, and works out what changed by comparing all of the shell's state. Before adding more, ask whether a simpler design would do.
+
 ## How it works
 
 1. **The prompt shell** is the user's own interactive shell. When they press Enter, it hands the line to Marrow and doesn't run it.

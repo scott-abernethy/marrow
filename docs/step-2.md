@@ -14,8 +14,9 @@ See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, 
 
 | Mac | Linux | What they do |
 |---|---|---|
-| Cmd-Up, Cmd-Down | Ctrl-Up, Ctrl-Down | Select a command |
-| Cmd-Return | Ctrl-Shift-Return | While something runs, run the line you are typing now, or the last one queued. If a command needs an answer, move the keyboard to it. With a card selected, run it again, or type into it if it is running |
+| Cmd-Up, Cmd-Down | Ctrl-Up, Ctrl-Down | Select a command. If it is running, what you type goes to it |
+| Esc | Esc | While typing into a command, clear what hasn't been sent. If there is nothing, go back to the prompt |
+| Cmd-Return | Ctrl-Shift-Return | While something runs, run the line you are typing now, or the last one queued. If a command needs an answer, move the keyboard to it. With a card selected, run it again, or go back to the prompt if it is running |
 | Cmd-E | Ctrl-Shift-E | Watch the selected command, or stop watching |
 | Cmd-Minus, Cmd-Plus | Ctrl-Shift-Minus, Ctrl-Shift-Plus | Watch with a shorter or longer wait |
 | Cmd-Left, Cmd-Right | Ctrl-Shift-Left, Ctrl-Shift-Right | Show an earlier or later run |
@@ -39,8 +40,10 @@ A command is green if it worked, red if it failed, blue while it runs and amber 
 
 A program that runs for more than about a tenth of a second is *let go*: it carries on in its card, and the prompt comes back.
 
+- **Typing into a command:** select its card and type. It works for anything that is running, whether or not it seems to be waiting, and what you type appears in the card. Nothing is sent until you press Return, except to programs that read single keys, which also get Esc themselves. Lines queued behind the command go on waiting. If it ends while you are part way through a line, the rest of that line is dropped, and not run as a command.
+- **Watched commands** are the exception: they come and go too quickly to type into, so the prompt keeps the keys.
 - **Questions:** if the command you just started needs an answer, it takes over the input area, and gives it back when it has what it needs. If you have started typing, or have run something else since, a line above the prompt says which command is waiting. Press Cmd-Return (Ctrl-Shift-Return on Linux) or click it to answer.
-- **Full-screen programs**, and ones that read single keys, such as `vim`, `less` and `ssh`, keep the keyboard until they end. The same keys take you back to the prompt.
+- **Full-screen programs**, and ones that read single keys, such as `vim`, `less` and `ssh`, keep the keyboard until they end. The same keys take you back to the prompt. If you select one's card it stays in the card, and Cmd-Return (Ctrl-Shift-Return on Linux) gives it the whole window.
 - **Order:** a line you enter while another runs is *queued*. It starts when the ones before it have ended, whether or not they worked, and sees what they changed. To run it only if they worked, use one line: `make && ./app`.
 - **Run now:** Cmd-Return (Ctrl-Shift-Return on Linux) runs a line at once instead. It works on the line you are typing, or on the last one queued. Queued cards also have a Run now button.
 - **Servers:** later lines don't wait for a command that you ran with Run now, or left with the same key while it had the keyboard. For one that is already running, enter `bg`.
@@ -50,13 +53,13 @@ A program that runs for more than about a tenth of a second is *let go*: it carr
 - **Ctrl-Z** pauses. `fg` or Resume carries on in the same card, and `bg` does so without giving it the keyboard. `fg` also gives the keyboard to a command that is running.
 - **Closing Marrow** ends everything that is still running, and drops what is queued.
 
-On Linux, Marrow can see that a program is waiting for a line. On macOS, and for programs run as another user, it guesses: output has stopped part way along a line. A program that waits without printing anything is missed, so use the keys above.
+On Linux, Marrow can see that a program is waiting for a line. On macOS, and for programs run as another user, it guesses: output has stopped part way along a line. This only decides whether a question takes over the input area by itself. A program that waits without printing anything is missed, so select its card and type.
 
 ## Run a command again, or watch it
 
 Both happen in the command's own card, and the prompt stays free.
 
-- **Again:** the last result stays until the new one is ready. Earlier runs are kept.
+- **Again:** its card is still selected, so it gets what you type. Press Esc to go back to the prompt. The last result stays until the new one is ready. Earlier runs are kept.
 - **Watch:** the command runs again 5 seconds after each run ends, or 1 second to 15 minutes if you change it. Changed lines get a blue bar. Only results that differ are kept, and about the last 20 to 40 of those. "Watching" at the top of the window takes you to it. Closing Marrow ends it.
 - **Typing:** keys go to the prompt until you choose Type on the card. If it needs an answer, a line above the prompt says so.
 

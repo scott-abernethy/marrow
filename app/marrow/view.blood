@@ -40,13 +40,16 @@ pub struct Layout {
 
 fn App.live(app: App) -> Option<u64> { app.term_at(app.cur) }
 
+/// The terminal shown under the list.
+priv fn App.front(app: App) -> Option<u64> { app.term_at(if app.inline { app.session.home } else { app.cur }) }
+
 fn App.live_cmd(app: App) -> Option<u64> {
     let .Some(i) = app.live() else { return .None }
     if app.terms[i].phase == .Running && !app.terms[i].free { app.find(app.terms[i].cmd) } else { .None }
 }
 
 priv fn App.live_rows(app: App, with_cursor: bool) -> u64 {
-    let .Some(i) = app.live() else { return 0 }
+    let .Some(i) = app.front() else { return 0 }
     let .Some(p) = app.terms[i].pane.get_view(0) else { return 0 }
     if p.term.scrollback_len() > 0 { app.rows } else { used_rows(p, with_cursor) }
 }
@@ -60,7 +63,7 @@ fn App.shows_git(app: App, c: u64) -> Option<u64> {
 
 /// The last rows of a command that has the input area are shown there, and not in its card.
 fn App.asked_rows(app: App, i: u64) -> u64 {
-    if app.query is .Some(_) || app.terms[i].fd != app.cur || !app.terms[i].free { return 0 }
+    if app.query is .Some(_) || app.terms[i].fd != app.cur || !app.terms[i].free || app.inline { return 0 }
     if app.terms[i].pane.get_view(0) is .Some(p) { std.num.min(ASK_ROWS, used_rows(p, true)) } else { 0 }
 }
 
@@ -117,18 +120,18 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
     let live = app.live_cmd()
     let l = Layout {}
     if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) {
-        l.full = app.query is .None && p.term.is_alt_screen() && app.terms[i].phase == .Running
+        l.full = app.query is .None && !app.inline && p.term.is_alt_screen() && app.terms[i].phase == .Running
     }
     if !l.full && app.query is .None && app.asker() is .Some(i) {
         l.ask_rows = app.asked_rows(i)
         l.prompt_h = ASK_HEAD + l.ask_rows.to_f32() * app.look.metrics.cell_h + 18.0
-    } else if !l.full && app.query is .None && app.cur == app.session.home {
+    } else if !l.full && app.query is .None && (app.inline || app.cur == app.session.home) {
         // Keep the last height until the prompt is whole, so the list doesn't jump.
         if app.prompt_ready { app.prompt_rows = std.num.max(1, app.live_rows(true)) }
         if app.asking() is .Some(_) { l.notice_h = ASK_HEAD }
         l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + 18.0 + l.notice_h
         // Kept as long as something runs, so that typing doesn't move anything.
-        if app.holder() is .Some(_) || app.first_queued() is .Some(_) { l.hint_h = ASK_HEAD }
+        if app.inline || app.holder() is .Some(_) || app.first_queued() is .Some(_) { l.hint_h = ASK_HEAD }
         l.prompt_h += l.hint_h
     }
     let order = app.order(live)
@@ -407,7 +410,7 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
         put(mut v, "Agent", x, 0.0, 40.0, HEAD, k.dim, 11.5, ui.FACE_MEDIUM)
         x += 42.0
     }
-    let here = if app.asker() is .Some(i) { app.terms[i].cmd == r.id } else { false }
+    let here = if app.run_of(root_of(r)) is .Some(i) { app.terms[i].fd == app.cur } else if app.asker() is .Some(i) { app.terms[i].cmd == r.id } else { false }
     let acts = app.acts(ix)
     let buttons = if (picked || c.queued) && !live { ACTION_W * acts.len().to_f32() + 10.0 } else { 0.0 }
     let (notes, time) = status_text(app, c, live, busy)
@@ -531,7 +534,7 @@ priv fn draw_prompt(app: App, mut v: ui.View<u8>) {
         v.rect("space", ui.Box { h: .Fixed { pt: 6.0 } })
         let h = l.prompt_h - l.notice_h - l.hint_h - 6.0
         v.col("line", ui.Box { h: .Fixed { pt: h }, style: clip }) { mut v =>
-            if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
+            if app.front() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
         }
         if l.hint_h > 0.0 { v.stack("hint", ui.Box { h: .Fixed { pt: l.hint_h } }) { mut v => draw_hint(app, mut v) } }
     }
@@ -544,6 +547,13 @@ fn App.can_go(app: App) -> bool { app.asking() is .None && app.find(app.selected
 priv fn draw_hint(app: App, mut v: ui.View<u8>) {
     let k = app.colors()
     let m = app.look.metrics
+    if app.inline && app.live() is .Some(i) {
+        put(mut v, "Typing goes to ${fit(app.input_of(i), 40)}", m.pad_x, 0.0, app.win_w - 280.0, ASK_HEAD, k.blue, 11.5, ui.FACE_REGULAR)
+        let whole = if app.terms[i].pane.get_view(0) is .Some(p) { p.term.is_alt_screen() } else { false }
+        let keys = if app.terms[i].typed { "Return sends it · Esc clears it" } else { "${if on_mac() { "Cmd-Return" } else { "Ctrl-Shift-Return" }} for the ${if whole { "whole window" } else { "prompt" }}" }
+        put(mut v, keys, app.win_w - 284.0, 0.0, 270.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR, .Right)
+        return
+    }
     let n: u64 = 0
     for c in app.cmds { if c.queued { n += 1 } }
     let last = if app.last_queued() is .Some(c) { app.cmds[c].rec.input.clone() } else if app.holder() is .Some(i) { app.input_of(i) } else { "" }
