@@ -1,0 +1,48 @@
+/// The user's settings, read once when a window opens and each time a hook runs.
+///
+/// They live in `config.toml`, which people write by hand. Marrow never changes it, and starts
+/// without it. A mistake in it is reported and never stops Marrow opening. But saving is off until
+/// it is fixed, unless only the theme is wrong: the mistake may have been in turning saving off.
+namespace marrow
+
+struct Settings {
+    theme: ui.tokens.Theme = .Dark
+    /// Whether a new window saves commands and output, and whether hooks do.
+    save_output: bool = true
+    /// What was wrong with the file, in words. Empty if nothing was.
+    problem: str = ""
+}
+
+/// `$XDG_CONFIG_HOME/marrow/config.toml`, or the same under `~/.config`.
+fn config_path() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    // The XDG rules say to ignore a relative path.
+    let base = if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? "/tmp"}/.config" }
+    "${base}/marrow/config.toml"
+}
+
+fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
+    try { settings_from(config.load_toml_file(path, true)?, path) } catch {
+        config.Error { issues } => Settings { save_output: false, problem: if issues.len() > 0 { "${issues[0]}" } else { "could not read ${path}" } }
+    }
+}
+
+fn settings_from(s: config.Snapshot, path: str) -> Settings {
+    let out = Settings {}
+    let known: u64 = 0
+    if s.get_str("theme") is .Some(t) {
+        known += 1
+        if t == "light" { out.theme = .Light }
+        else if t != "dark" { out.problem = "theme should be \"dark\" or \"light\", not \"${t}\" (in ${path})" }
+    }
+    if s.get_str("save_output") is .Some(t) {
+        known += 1
+        if t != "true" { out.save_output = false }
+        if t != "true" && t != "false" { out.problem = "save_output should be true or false, not \"${t}\", so saving is off (in ${path})" }
+    }
+    if s.len() > known {
+        out.save_output = false
+        out.problem = "the only settings are theme and save_output, so saving is off until the others are removed (in ${path})"
+    }
+    out
+}

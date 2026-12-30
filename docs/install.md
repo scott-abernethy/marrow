@@ -41,6 +41,7 @@ The [step 2 page](step-2.md#use-it) lists the keyboard shortcuts, and how to sho
 
 - Start a command with a space to leave it out of Marrow's history.
 - Press Cmd-Shift-S to pause saving, and again to resume. The top right of the window shows whether saving is on.
+- To start every window with saving off, put `save_output = false` in `~/.config/marrow/config.toml`. See [settings](step-2.md#settings).
 - Select a command and press Cmd-Delete to delete it and its output.
 - To delete everything saved, quit Marrow and delete `~/Library/Application Support/Marrow`.
 
@@ -62,4 +63,4 @@ mise run start
 
 ## Remove it
 
-Delete the `marrow` folder, the link if you made one, any Claude Code hooks you added, and `~/Library/Application Support/Marrow`. Blood also keeps a cache in `~/.cache/blood`.
+Delete the `marrow` folder, the link if you made one, any Claude Code hooks you added, `~/.config/marrow` if you made it, and `~/Library/Application Support/Marrow`. Blood also keeps a cache in `~/.cache/blood`.

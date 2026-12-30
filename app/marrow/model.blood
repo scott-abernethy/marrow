@@ -47,6 +47,7 @@ pub struct Term {
 pub struct Look {
     metrics: ui.terminal.CellMetrics
     bold: u8 = ui.FACE_MONO
+    theme: ui.tokens.Theme = .Dark
 }
 
 pub struct App {
@@ -93,7 +94,8 @@ const FONT_PT: f32 = 13.0
 const BUDGET: u64 = 1_048_576
 
 fn App.new_pane(app: App, rows: u64, cols: u64) -> ui.terminal.PaneState {
-    let p = ui.terminal.PaneState.with_scrollback(rows, cols, .Dark, 10_000, ui.terminal.HostPlatform.current())
+    let kind: ui.terminal.ThemeKind = if app.look.theme is .Light { .Light } else { .Dark }
+    let p = ui.terminal.PaneState.with_scrollback(rows, cols, kind, 10_000, ui.terminal.HostPlatform.current())
     p.set_metrics(app.look.metrics, FONT_PT)
     p.bold_face = app.look.bold
     // A blinking cursor would keep an idle window drawing.

@@ -1,0 +1,25 @@
+namespace marrow
+
+/// "light save", "dark off problem" and so on.
+priv fn parsed(text: str) -> str {
+    let s = try { settings_from(config.parse_toml_config(text, "c.toml")?, "c.toml") } catch { config.Error { .. } => Settings { problem: "syntax", save_output: false } }
+    "${if s.theme is .Light { "light" } else { "dark" }} ${if s.save_output { "save" } else { "off" }}${if s.problem.is_empty() { "" } else { " problem" }}"
+}
+
+test "settings are read from the config file" {
+    assert parsed("") == "dark save"
+    assert parsed("# a comment\ntheme = \"light\"\n") == "light save"
+    assert parsed("theme = \"dark\"\nsave_output = true\n") == "dark save"
+    assert parsed("theme = \"light\"\nsave_output = false\n") == "light off"
+}
+
+test "a wrong theme falls back to dark" {
+    assert parsed("theme = \"ligth\"") == "dark save problem"
+    assert parsed("theme = 3\nsave_output = false") == "dark off problem"
+}
+
+test "nothing is saved if the file might have said not to" {
+    assert parsed("theme = \"light\"\nsave_output = \"no\"") == "light off problem"
+    assert parsed("save_ouput = false") == "dark off problem"
+    assert parsed("save_output = off") == "dark off problem"
+}

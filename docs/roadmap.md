@@ -60,7 +60,7 @@ A rough app on macOS, good enough to use for real work:
 
 ## Step 4: Daily use on macOS
 
-Settings, tabs and splits, accessibility, crash recovery, more adapters, SSH with remote hooks, and a signed release. Meet every speed target in [architecture](architecture.md#speed).
+More settings, tabs and splits, accessibility, crash recovery, more adapters, SSH with remote hooks, and a signed release. Meet every speed target in [architecture](architecture.md#speed).
 
 ## Step 5: Linux, then Windows
 

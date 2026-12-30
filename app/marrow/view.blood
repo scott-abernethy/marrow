@@ -187,17 +187,22 @@ fn App.step(mut app: App, by: i64) {
     app.dirty = true
 }
 
-// Colours. Quiet by default: only the state of a command and the selection stand out.
+/// Colours. Quiet by default: only the state of a command and the selection stand out.
+/// `ground` matches the emulator's own background in each theme.
+struct Colors { ink: u32, dim: u32, line: u32, ground: u32, raised: u32, red: u32, green: u32, blue: u32, amber: u32 }
+
+priv const DARK: Colors = Colors {
+    ink: 0xE0E4EB, dim: 0x8A909C, line: 0x23272F, ground: 0x0F1116, raised: 0x181B22,
+    red: 0xF46E73, green: 0x7DCFA1, blue: 0x84B0F0, amber: 0xEDC478,
+}
+priv const LIGHT: Colors = Colors {
+    ink: 0x1F2328, dim: 0x5F6570, line: 0xDDE1E8, ground: 0xFAFBFD, raised: 0xECEFF4,
+    red: 0xB32035, green: 0x227549, blue: 0x2D60B4, amber: 0x8C5E1A,
+}
+
+priv fn App.colors(app: App) -> Colors { if app.look.theme is .Light { LIGHT } else { DARK } }
+
 priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
-priv const INK: u32 = 0xE0E4EB
-priv const DIM: u32 = 0x8A909C
-priv const LINE: u32 = 0x23272F
-priv const GROUND: u32 = 0x0F1116
-priv const RAISED: u32 = 0x181B22
-priv const RED: u32 = 0xF46E73
-priv const GREEN: u32 = 0x7DCFA1
-priv const BLUE: u32 = 0x84B0F0
-priv const AMBER: u32 = 0xEDC478
 
 priv fn put<M>(mut v: ui.View<M>, text: str, x: f32, y: f32, w: f32, h: f32, color: u32, pt: f32, face: u8, right: bool = false) {
     // Text starts at the top of its box, so centre the line by hand.
@@ -227,7 +232,8 @@ fn fit(s: str, chars: u64) -> str {
 }
 
 fn draw(app: App, mut v: ui.View<u8>) {
-    let root = v.style(ui.Style { bg: .Some(rgb(GROUND)), clip_children: true })
+    let k = app.colors()
+    let root = v.style(ui.Style { bg: .Some(rgb(k.ground)), clip_children: true })
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         draw_bar(app, mut v)
         if app.layout.full {
@@ -240,21 +246,23 @@ fn draw(app: App, mut v: ui.View<u8>) {
 }
 
 priv fn draw_bar(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
     v.stack("bar", ui.Box { h: .Fixed { pt: BAR } }) { mut v =>
         if app.query is .Some(q) {
             let text = if q.is_empty() { "Search commands and folders" } else { "${q}▏" }
-            put(mut v, text, 14.0, 0.0, app.win_w - 200.0, BAR, if q.is_empty() { DIM } else { INK }, 13.0, ui.FACE_REGULAR)
-            put(mut v, "Return opens · Esc closes", app.win_w - 214.0, 0.0, 200.0, BAR, DIM, 11.5, ui.FACE_REGULAR, true)
+            put(mut v, text, 14.0, 0.0, app.win_w - 200.0, BAR, if q.is_empty() { k.dim } else { k.ink }, 13.0, ui.FACE_REGULAR)
+            put(mut v, "Return opens · Esc closes", app.win_w - 214.0, 0.0, 200.0, BAR, k.dim, 11.5, ui.FACE_REGULAR, true)
         } else {
-            put(mut v, app.cwd, 14.0, 0.0, app.win_w - 220.0, BAR, DIM, 12.0, ui.FACE_REGULAR)
+            put(mut v, app.cwd, 14.0, 0.0, app.win_w - 220.0, BAR, k.dim, 12.0, ui.FACE_REGULAR)
             let note = if app.saving { "Saving output" } else { "Not saving output" }
-            put(mut v, note, app.win_w - 214.0, 0.0, 200.0, BAR, if app.saving { DIM } else { AMBER }, 11.5, ui.FACE_REGULAR, true)
+            put(mut v, note, app.win_w - 214.0, 0.0, 200.0, BAR, if app.saving { k.dim } else { k.amber }, 11.5, ui.FACE_REGULAR, true)
         }
-        fill(mut v, 0.0, BAR - 1.0, app.win_w, 1.0, LINE, 0.0)
+        fill(mut v, 0.0, BAR - 1.0, app.win_w, 1.0, k.line, 0.0)
     }
 }
 
 priv fn draw_list(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
     let l = app.layout
     if app.welcome && app.query is .None {
         draw_welcome(app, mut v)
@@ -262,7 +270,7 @@ priv fn draw_list(app: App, mut v: ui.View<u8>) {
     }
     if l.spots.len() == 0 && app.query is .Some(_) {
         v.stack("none", ui.Box { h: .Fixed { pt: 60.0 } }) { mut v =>
-            put(mut v, "Nothing matches.", 14.0, 0.0, 400.0, 60.0, DIM, 13.0, ui.FACE_REGULAR)
+            put(mut v, "Nothing matches.", 14.0, 0.0, 400.0, 60.0, k.dim, 13.0, ui.FACE_REGULAR)
         }
         return
     }
@@ -277,21 +285,26 @@ priv fn draw_list(app: App, mut v: ui.View<u8>) {
 }
 
 priv fn draw_welcome(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
     v.stack("welcome", ui.Box { h: .Fixed { pt: 118.0 } }) { mut v =>
-        fill(mut v, 14.0, 14.0, app.win_w - 28.0, 92.0, RAISED, 8.0)
-        put(mut v, "Marrow saves your commands and their output on this Mac, for up to 30 days.", 28.0, 24.0, app.win_w - 56.0, 20.0, INK, 13.0, ui.FACE_REGULAR)
-        put(mut v, "Only you can read them. Output can include secrets that a command prints.", 28.0, 46.0, app.win_w - 56.0, 20.0, DIM, 12.5, ui.FACE_REGULAR)
-        put(mut v, "Start a command with a space to leave it out. Cmd-Shift-S stops saving. Cmd-Delete removes a selected command.", 28.0, 68.0, app.win_w - 56.0, 20.0, DIM, 12.5, ui.FACE_REGULAR)
+        fill(mut v, 14.0, 14.0, app.win_w - 28.0, 92.0, k.raised, 8.0)
+        let saves = if app.saving { "Marrow saves your commands and their output on this Mac, for up to 30 days." } else { "Saving is off, so commands and their output are forgotten when Marrow closes." }
+        put(mut v, saves, 28.0, 24.0, app.win_w - 56.0, 20.0, k.ink, 13.0, ui.FACE_REGULAR)
+        let privacy = if app.saving { "Only you can read them. Output can include secrets that a command prints." } else { "To change this for every new window, set save_output in Marrow's config.toml." }
+        put(mut v, privacy, 28.0, 46.0, app.win_w - 56.0, 20.0, k.dim, 12.5, ui.FACE_REGULAR)
+        let keys = if app.saving { "Start a command with a space to leave it out. Cmd-Shift-S stops saving. Cmd-Delete removes a selected command." } else { "Cmd-Shift-S starts saving in this window. Cmd-Delete removes a selected command." }
+        put(mut v, keys, 28.0, 68.0, app.win_w - 56.0, 20.0, k.dim, 12.5, ui.FACE_REGULAR)
     }
 }
 
 priv fn draw_card(app: App, s: Spot, live: bool, mut v: ui.View<u8>) {
+    let k = app.colors()
     let c = app.cmds[s.ix]
     let m = app.look.metrics
     let picked = c.rec.id == app.selected
     let body = s.h - HEAD - GAP
     v.col_bytes(std.bytes.of_str(c.rec.id), ui.Box { h: .Fixed { pt: s.h } }) { mut v =>
-        if picked { fill(mut v, 4.0, 1.0, app.win_w - 8.0, s.h - GAP + 2.0, RAISED, 7.0) }
+        if picked { fill(mut v, 4.0, 1.0, app.win_w - 8.0, s.h - GAP + 2.0, k.raised, 7.0) }
         v.stack("head", ui.Box { h: .Fixed { pt: HEAD } }) { mut v => draw_head(app, c, live, picked, mut v) }
         if body > 0.0 {
             let clip = v.style(ui.Style { clip_children: true })
@@ -299,7 +312,7 @@ priv fn draw_card(app: App, s: Spot, live: bool, mut v: ui.View<u8>) {
                 if live {
                     if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
                 } else if app.shows_git(s.ix) is .Some(_) {
-                    if c.git is .Some(g) { draw_git(g, m, mut v) }
+                    if c.git is .Some(g) { draw_git(g, m, k, mut v) }
                 } else if c.view.get_view(0) is .Some(p) {
                     draw_pane(app, p, mut v)
                 }
@@ -318,25 +331,26 @@ priv fn draw_pane(app: App, p: ui.terminal.PaneState, mut v: ui.View<u8>) {
 }
 
 priv fn draw_head(app: App, c: Cmd, live: bool, picked: bool, mut v: ui.View<u8>) {
+    let k = app.colors()
     let r = c.rec
     let x: f32 = app.look.metrics.pad_x
-    let color = if live || r.state == .Running { BLUE } else if r.state == .Lost { AMBER } else if r.failed() { RED } else { GREEN }
+    let color = if live || r.state == .Running { k.blue } else if r.state == .Lost { k.amber } else if r.failed() { k.red } else { k.green }
     fill(mut v, x, HEAD / 2.0 - 3.5, 7.0, 7.0, color, 3.5)
     x += 17.0
     if r.source == .Agent {
-        put(mut v, "Agent", x, 0.0, 40.0, HEAD, DIM, 11.5, ui.FACE_MEDIUM)
+        put(mut v, "Agent", x, 0.0, 40.0, HEAD, k.dim, 11.5, ui.FACE_MEDIUM)
         x += 42.0
     }
     let right = if picked && !live { ACTION_W * ACTIONS.len().to_f32() + 10.0 } else { 230.0 }
     let room = std.f32.max(40.0, app.win_w - x - right)
-    put(mut v, fit(r.input, (room / app.look.metrics.cell_w).to_u64()), x, 0.0, room, HEAD, INK, FONT_PT, app.look.bold)
+    put(mut v, fit(r.input, (room / app.look.metrics.cell_w).to_u64()), x, 0.0, room, HEAD, k.ink, FONT_PT, app.look.bold)
     if picked && !live {
         for i in 0..ACTIONS.len() {
             let label = if i == 3 && c.open { "Close" } else { ACTIONS[i] }
-            put(mut v, label, action_x(app.win_w, i), 0.0, ACTION_W, HEAD, if i == 4 { RED } else { BLUE }, 12.0, ui.FACE_MEDIUM)
+            put(mut v, label, action_x(app.win_w, i), 0.0, ACTION_W, HEAD, if i == 4 { k.red } else { k.blue }, 12.0, ui.FACE_MEDIUM)
         }
     } else {
-        put(mut v, status_text(c, live), app.win_w - right, 0.0, right - 14.0, HEAD, if r.failed() { RED } else { DIM }, 11.5, ui.FACE_REGULAR, true)
+        put(mut v, status_text(c, live), app.win_w - right, 0.0, right - 14.0, HEAD, if r.failed() { k.red } else { k.dim }, 11.5, ui.FACE_REGULAR, true)
     }
 }
 
@@ -355,33 +369,34 @@ priv fn status_text(c: Cmd, live: bool) -> str {
     "${t} · ${c.when}"
 }
 
-priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, mut v: ui.View<u8>) {
+priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, k: Colors, mut v: ui.View<u8>) {
     v.stack("git", ui.Box { h: .Fill }) { mut v =>
         let y = m.pad_y
-        put(mut v, g.branch, m.pad_x, y, 300.0, m.cell_h, BLUE, FONT_PT, ui.FACE_MONO)
-        put(mut v, g.note, m.pad_x + (g.branch.len() + 2).to_f32() * m.cell_w, y, 700.0, m.cell_h, DIM, 12.0, ui.FACE_REGULAR)
-        if g.changes.len() == 0 { put(mut v, "Nothing to commit", m.pad_x, y + m.cell_h, 300.0, m.cell_h, DIM, 12.5, ui.FACE_REGULAR) }
+        put(mut v, g.branch, m.pad_x, y, 300.0, m.cell_h, k.blue, FONT_PT, ui.FACE_MONO)
+        put(mut v, g.note, m.pad_x + (g.branch.len() + 2).to_f32() * m.cell_w, y, 700.0, m.cell_h, k.dim, 12.0, ui.FACE_REGULAR)
+        if g.changes.len() == 0 { put(mut v, "Nothing to commit", m.pad_x, y + m.cell_h, 300.0, m.cell_h, k.dim, 12.5, ui.FACE_REGULAR) }
         for c in g.changes {
             y += m.cell_h
             let (word, color) = match c.group {
-                .Staged => ("staged", GREEN)
-                .Changed => ("changed", AMBER)
-                .Untracked => ("untracked", DIM)
-                .Conflict => ("conflict", RED)
+                .Staged => ("staged", k.green)
+                .Changed => ("changed", k.amber)
+                .Untracked => ("untracked", k.dim)
+                .Conflict => ("conflict", k.red)
             }
             put(mut v, word, m.pad_x, y, 76.0, m.cell_h, color, 12.0, ui.FACE_REGULAR)
-            put(mut v, c.path, m.pad_x + 80.0, y, 900.0, m.cell_h, INK, FONT_PT, ui.FACE_MONO)
+            put(mut v, c.path, m.pad_x + 80.0, y, 900.0, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO)
             let after = m.pad_x + 80.0 + (c.path.len() + 2).to_f32() * m.cell_w
-            if c.what != "new" && c.what != "modified" { put(mut v, c.what, after, y, 200.0, m.cell_h, DIM, 12.0, ui.FACE_REGULAR) }
+            if c.what != "new" && c.what != "modified" { put(mut v, c.what, after, y, 200.0, m.cell_h, k.dim, 12.0, ui.FACE_REGULAR) }
         }
     }
 }
 
 priv fn draw_prompt(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
     let l = app.layout
     let clip = v.style(ui.Style { clip_children: true })
     v.col("prompt", ui.Box { h: .Fixed { pt: l.prompt_h }, style: clip }) { mut v =>
-        fill(mut v, 0.0, 0.0, app.win_w, 1.0, LINE, 0.0)
+        fill(mut v, 0.0, 0.0, app.win_w, 1.0, k.line, 0.0)
         v.rect("space", ui.Box { h: .Fixed { pt: 6.0 } })
         if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
     }

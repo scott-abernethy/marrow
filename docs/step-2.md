@@ -27,11 +27,26 @@ See [setup](install.md) for a new Mac. Marrow needs macOS and zsh, and uses your
 
 `out` prints the last result and `out 3` prints the third most recent, so `out | grep error` works.
 
+## Settings
+
+Marrow reads `~/.config/marrow/config.toml` if it exists, or `$XDG_CONFIG_HOME/marrow/config.toml`. Create it yourself; everything in it is optional.
+
+```toml
+theme = "light"      # "dark" (the default) or "light"
+save_output = false  # true (the default) or false
+```
+
+Changes apply to the next window you open.
+
+`save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S still turns it on for one window. It also stops `marrow hook` saving an agent's commands. Anything already saved stays until it expires or you delete it.
+
+If the file has a mistake, Marrow says so in the terminal you started it from, and still opens. Saving is off until you fix it, in case the mistake was in `save_output`. A wrong `theme` value only falls back to dark.
+
 ## What it saves
 
 Commands and their output are saved in `~/Library/Application Support/Marrow`, readable only by your user account. They are not encrypted. Output is kept for 30 days, up to 1 GiB in total and 16 MiB per command.
 
-To keep a command out, start it with a space or pause saving.
+To keep a command out, start it with a space or pause saving. To save nothing by default, see [settings](#settings).
 
 ## Show Claude Code's commands
 
@@ -94,6 +109,6 @@ These are from two runs of 95 keys for each version, typed at a plain zsh prompt
 - `fg`, `jobs` and `wait` don't see jobs started by earlier commands, and a paused job has no resume button.
 - Search covers the command and its folder, not its output.
 - Only Bash commands are recorded from agents.
-- There are no tabs, settings, light theme or clickable links.
+- There are no tabs or clickable links, and only two [settings](#settings).
 - bash, fish, Linux and Windows don't work yet.
 - Typing delay has not been compared with Ghostty's.

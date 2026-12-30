@@ -74,12 +74,14 @@ priv fn start_shell(mut app: App) -> pty.Pty needs { pty.PtySys, std.sys.Env, st
 }
 
 /// Runs the window. With a script, runs without one and follows the script: see drive.blood.
-priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os.Libc, Native, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os.Libc, Native, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let scripted = script is .Some(_)
     let headless = scripted && std.sys.Env.var("MARROW_SHOW") is .None
     let w: f32 = 980.0
     let h: f32 = 680.0
-    let sh = ui.Window.open(w, h, "Marrow", ui.tokens.Theme.Dark, if headless {
+    let settings = load_settings(config_path())
+    if !settings.problem.is_empty() { std.sys.Stdio.eprintln("marrow: ${settings.problem}") }
+    let sh = ui.Window.open(w, h, "Marrow", settings.theme, if headless {
         ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
     } else {
         ui.SurfaceMode.Standard { tabbed: true, min_w_pt: 420.0, min_h_pt: 260.0 }
@@ -95,7 +97,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     let key = random_key()
     std.sys.write_text("$dir/key", key)?
     let bold = if sh.font(ui.FACE_USER, "SF Mono", 2) { ui.FACE_USER } else if sh.font(ui.FACE_USER, "Menlo", 3) { ui.FACE_USER } else { ui.FACE_MONO }
-    let app = App { store, dir: dir.clone(), key, look: Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold }, win_w: w, win_h: h }
+    let app = App { store, dir: dir.clone(), key, look: Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, theme: settings.theme }, saving: settings.save_output, win_w: w, win_h: h }
     let _ = Native.watch_start(if headless { 0 } else { sh.host_handle() })
     app.apply_size()
     app.restore()

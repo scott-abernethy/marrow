@@ -1,5 +1,5 @@
 """End-to-end tests: the real app and a real zsh, with no window. Run with `mise run test`."""
-import json, os, shutil, subprocess, sys, tempfile, time
+import json, os, shutil, subprocess, sys, tempfile, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); BIN = HERE + '/build/marrow'
 
@@ -13,6 +13,8 @@ class Run:
         r = subprocess.run([BIN, 'drive', f], env=s.env, cwd=s.home, capture_output=True, text=True, timeout=t)
         assert r.returncode == 0, (r.returncode, r.stderr[-500:])
         return r.stdout
+    def config(s, text):
+        d = s.home + '/.config/marrow'; os.makedirs(d, exist_ok=True); open(d + '/config.toml', 'w').write(text)
     def tool(s, *a, stdin=''): return subprocess.run([BIN, *a], env=s.env, input=stdin, capture_output=True, text=True, timeout=20)
     def cmds(s):
         out = {}
@@ -119,13 +121,31 @@ def resize(r):
     r.drive(typed('stty size') + 'size 700 400\nwait 200\n' + typed('stty size'))
     a, b = [tuple(map(int, r.out(x).split())) for x in r.cmds()]; yield 'programs hear about a new size', b[0] < a[0] and b[1] < a[1], True
 
+def corner(path):
+    # The first pixel of an 8-bit PNG: enough to tell which background was drawn.
+    b = open(path, 'rb').read(); at = 8; data = b''
+    while at < len(b):
+        n = int.from_bytes(b[at:at + 4], 'big')
+        if b[at + 4:at + 8] == b'IDAT': data += b[at + 8:at + 8 + n]
+        at += n + 12
+    return tuple(zlib.decompressobj().decompress(data, 4)[1:4])
+
+def settings(r):
+    pic = r.d + '/a.png'; shot = f'idle\nwait 50\nshot {pic}\n'; call = json.dumps(dict(hook_event_name='PostToolUse', cwd='/w', tool_name='Bash', tool_use_id='toolu_1', tool_input={'command': 'make'}, tool_response='made'))
+    r.drive(shot); yield 'dark without a config file', max(corner(pic)) < 60, True
+    r.config('theme = "light"\n'); r.drive(shot); yield 'light when asked', min(corner(pic)) > 200, True
+    r.config('save_output = false\n'); r.tool('hook', stdin=call); r.drive(typed('echo unsaved') + 'key 115 3\n' + typed('echo saved')[5:])
+    yield 'save_output = false saves nothing until turned on, from agents either', [x['input'] for x in r.cmds()], ['echo saved']
+    f = r.d + '/script'; open(f, 'w').write(typed('echo hidden')); r.config('theme = "light\n'); p = r.tool('drive', f)
+    yield 'a broken file is reported, and nothing is saved', (p.returncode, 'config.toml:1' in p.stderr, len(r.cmds())), (0, True, 1)
+
 def go(t):
     r = Run()
     try: return t.__name__, list(t(r))
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, big, restart, agent, ends, resize]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, big, restart, agent, ends, resize, settings]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

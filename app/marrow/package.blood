@@ -8,6 +8,7 @@ Package {
     }
     deps: [
         Dep { name: "core" }
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
         Dep { name: "vt", source: .Blood }
         Dep { name: "pty", source: .Blood, allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

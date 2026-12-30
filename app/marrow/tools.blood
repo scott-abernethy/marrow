@@ -68,7 +68,7 @@ fn exit_from(error: str) -> i64 {
 /// `marrow hook`: records a command an agent ran. It never fails, so it can't hold the agent up.
 fn tool_hook() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError } {
     let .Some(h) = parse_hook(std.sys.Stdio.read_all_bytes(67_108_864)?) else { return 0 }
-    if h.id.is_empty() { return 0 }
+    if h.id.is_empty() || !load_settings(config_path()).save_output { return 0 }
     let s = Store.open(store_dir())?
     let now = now_ms()
     let r = core.Record {
