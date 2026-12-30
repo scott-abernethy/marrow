@@ -86,6 +86,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     })
     if !sh.is_open() { return 1 }
     defer sh.close()
+    if !headless { Native.icon(cstr("${exe_path()}.icns")) }
     let store = Store.open(store_dir())?
     store.prune(now_ms())
     let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/marrow-${random_key()}"

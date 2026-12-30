@@ -1,6 +1,11 @@
 # marrow
 
-🦴 Marrow is a fast, experimental terminal built around commands and their results, not a stream of characters. Written in Blood, for macOS first.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.svg">
+  <img src="brand/logo-light.svg" alt="Marrow: a slice of bone, its thick shell packed with small round cells" width="420">
+</picture>
+
+Marrow is a fast, experimental terminal built around commands and their results, not a stream of characters. Written in Blood, for macOS first.
 
 Programs written for older terminals still run, each inside its own contained VT emulator.
 
@@ -60,6 +65,10 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 | [Blood's speed](docs/blood-speed.md) | Why was Blood slower than Ghostty, and how do we avoid it? |
 | [Step 1 results](docs/step-1.md) | Can each command have its own terminal? |
 | [Step 2: the first app](docs/step-2.md) | Does treating commands as objects feel better? |
+
+## Logo
+
+The logo and icon are in [`brand`](brand). Python draws them, so change [`draw.py`](brand/draw.py) and run `brand/export.sh`, not the SVGs.
 
 ## Licence
 

@@ -16,6 +16,7 @@ pub extern service Native {
     fn awake() = "marrow_awake"
     fn exe(mut into: [u8]) -> u64 = "marrow_exe"
     fn random(mut into: [u8]) = "marrow_random"
+    fn icon(path: [u8]) = "marrow_icon"
 }
 
 fn cstr(s: str) -> Vec<u8> {

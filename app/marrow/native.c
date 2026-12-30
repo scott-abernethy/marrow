@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -179,4 +181,17 @@ void marrow_random(uint8_t *b, size_t n) {
     arc4random_buf(b, n);
     for (size_t i = 0; i < n; i++) b[i] = (uint8_t)"0123456789abcdef"[b[i] & 15];
     if (n) b[n - 1] = 0;
+}
+
+/* Shows the image at `path` in the Dock and the app switcher, which a program outside an .app bundle
+   can't declare any other way. Call it on the main thread, once the window is open. */
+void marrow_icon(const uint8_t *path) {
+    id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    id (*with)(id, SEL, const void *) = (id (*)(id, SEL, const void *))objc_msgSend;
+    id file = with((id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), path);
+    id image = file ? with(send((id)objc_getClass("NSImage"), sel_registerName("alloc")), sel_registerName("initWithContentsOfFile:"), file) : NULL;
+    if (!image) return;
+    id app = send((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setApplicationIconImage:"), image);
+    ((void (*)(id, SEL))objc_msgSend)(image, sel_registerName("release"));
 }
