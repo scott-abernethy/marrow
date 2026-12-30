@@ -79,6 +79,7 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | Fork the shell onto a new PTY for each command | Rejected, because it is too fragile. The app used it at first |
 | Marrow owns the session, and runs each command in a fresh copy of the user's shell | Decided. [In use for zsh](session.md#in-the-app). The prototype also works for bash and fish |
 | If that fails, write a Marrow shell | Decided |
+| Marrow draws its own prompt, and carries over only the folder and exported variables | [Proposed](own-prompt.md) |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |
 | [MIT licence](../LICENSE), the same as Blood's | Decided. We can't copy code from projects under stricter licences, such as most of Warp |
