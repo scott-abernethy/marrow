@@ -63,7 +63,6 @@ pub struct App {
     win_h: f32
     rows: u64 = 24
     cols: u64 = 80
-    cwd: str = ""
     /// How far the list is scrolled up from its end, in points.
     up: f32 = 0.0
     layout: Layout = Layout {}
@@ -190,8 +189,7 @@ priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Na
             app.prompt_ready = true
             app.dirty = true
         }
-        .Mark(.Done { status, cwd }) => {
-            app.cwd = cwd
+        .Mark(.Done { status, .. }) => {
             if app.terms[i].phase == .Running { app.finish(i, status) }
             app.terms[i].phase = .Prompt
             app.terms[i].pane = [app.new_pane(app.rows, app.cols)]

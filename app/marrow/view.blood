@@ -5,6 +5,8 @@
 namespace marrow
 
 const BAR: f32 = 34.0
+/// The bar is also the title bar, so its left end belongs to the close, minimise and zoom buttons.
+priv const BUTTONS_W: f32 = 84.0
 const HEAD: f32 = 30.0
 const GAP: f32 = 8.0
 const CLOSED_ROWS: u64 = 12
@@ -191,12 +193,12 @@ priv fn App.colors(app: App) -> Colors { app.look.theme.colors() }
 
 priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 
-priv fn put<M>(mut v: ui.View<M>, text: str, x: f32, y: f32, w: f32, h: f32, color: u32, pt: f32, face: u8, right: bool = false) {
+priv fn put<M>(mut v: ui.View<M>, text: str, x: f32, y: f32, w: f32, h: f32, color: u32, pt: f32, face: u8, align: ui.TextAlign = .Left) {
     // Text starts at the top of its box, so centre the line by hand.
     let line = pt * 1.22
     let _ = v.paint_text(text, ui.PaintText {
         at: ui.Rect { x, y: y + (h - line) / 2.0, w, h: line }, color: rgb(color),
-        font: ui.Font.aligned(pt, face, if right { ui.TextAlign.Right } else { ui.TextAlign.Left }),
+        font: ui.Font.aligned(pt, face, align),
     })
 }
 
@@ -237,12 +239,12 @@ priv fn draw_bar(app: App, mut v: ui.View<u8>) {
     v.stack("bar", ui.Box { h: .Fixed { pt: BAR } }) { mut v =>
         if app.query is .Some(q) {
             let text = if q.is_empty() { "Search commands and folders" } else { "${q}▏" }
-            put(mut v, text, 14.0, 0.0, app.win_w - 200.0, BAR, if q.is_empty() { k.dim } else { k.ink }, 13.0, ui.FACE_REGULAR)
-            put(mut v, "Return opens · Esc closes", app.win_w - 214.0, 0.0, 200.0, BAR, k.dim, 11.5, ui.FACE_REGULAR, true)
+            put(mut v, text, BUTTONS_W, 0.0, app.win_w - BUTTONS_W - 214.0, BAR, if q.is_empty() { k.dim } else { k.ink }, 13.0, ui.FACE_REGULAR)
+            put(mut v, "Return opens · Esc closes", app.win_w - 214.0, 0.0, 200.0, BAR, k.dim, 11.5, ui.FACE_REGULAR, .Right)
         } else {
-            put(mut v, app.cwd, 14.0, 0.0, app.win_w - 220.0, BAR, k.dim, 12.0, ui.FACE_REGULAR)
+            put(mut v, "marrow", 0.0, 0.0, app.win_w, BAR, k.dim, 13.0, ui.FACE_MEDIUM, .Center)
             let note = if app.saving { "Saving output" } else { "Not saving output" }
-            put(mut v, note, app.win_w - 214.0, 0.0, 200.0, BAR, if app.saving { k.dim } else { k.amber }, 11.5, ui.FACE_REGULAR, true)
+            put(mut v, note, app.win_w - 214.0, 0.0, 200.0, BAR, if app.saving { k.dim } else { k.amber }, 11.5, ui.FACE_REGULAR, .Right)
         }
         fill(mut v, 0.0, BAR - 1.0, app.win_w, 1.0, k.line, 0.0)
     }
@@ -337,7 +339,7 @@ priv fn draw_head(app: App, c: Cmd, live: bool, picked: bool, mut v: ui.View<u8>
             put(mut v, label, action_x(app.win_w, i), 0.0, ACTION_W, HEAD, if i == 4 { k.red } else { k.blue }, 12.0, ui.FACE_MEDIUM)
         }
     } else {
-        put(mut v, status_text(c, live), app.win_w - right, 0.0, right - 14.0, HEAD, if r.failed() { k.red } else { k.dim }, 11.5, ui.FACE_REGULAR, true)
+        put(mut v, status_text(c, live), app.win_w - right, 0.0, right - 14.0, HEAD, if r.failed() { k.red } else { k.dim }, 11.5, ui.FACE_REGULAR, .Right)
     }
 }
 
