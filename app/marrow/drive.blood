@@ -6,6 +6,7 @@
 ///     click 100 60        press and release at a point
 ///     move 100 60         move the pointer to a point; -1 -1 is outside the window
 ///     scroll 120          scroll up by points
+///     size 700 400        resize the window, in points
 ///     idle                wait for the prompt to come back
 ///     wait 300            wait for milliseconds
 ///     shot /tmp/a.png     save a picture
@@ -24,7 +25,7 @@ priv const STUCK_NS: u64 = 15_000_000_000
 priv const MOVE_NS: u64 = 3_000_000_000
 
 /// Does the next step once the last one has settled. False at the end of the script.
-fn Drive.step(mut d: Drive, mut app: App, mut input: Input, sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, Native, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, Native, std.sys.Fs, std.sys.Clock, std.os.Libc } {
     if app.dirty || app.more { return true }
     if now < d.until { return true }
     if d.at >= d.lines.len() { return false }
@@ -86,6 +87,7 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, sh: ui.Window, now: 
     } else if verb == "copied" {
         std.os.print("copied: ${app.copy ?? "nothing"}\n") ?? ()
     } else if verb == "size" && nums.len() == 2 {
+        sh.set_logical_size(nums[0].to_u32(), nums[1].to_u32())
         app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, a: nums[0].to_i32() * 16, b: nums[1].to_i32() * 16, ..ev }, "", now)
     }
     true

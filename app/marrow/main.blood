@@ -145,6 +145,11 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
             app.dirty = false
             app.show_live()
             app.arrange()
+            // The scene keeps a size of its own, and draws nothing outside it.
+            let vp = scene.vp()
+            if vp.w != app.win_w || vp.h != app.win_h {
+                scene.input_with(mut app, .Resize { width: app.win_w, height: app.win_h }, draw, no_messages)
+            }
             scene.invalidate()
             let kind = scene.step_host_with(app, mut sh, draw)
             if headless {
@@ -156,7 +161,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
             drawn_at = std.sys.Clock.now()
             app.frames += 1
         }
-        if scripted && !steps.step(mut app, mut input, sh, now) { break }
+        if scripted && !steps.step(mut app, mut input, mut sh, now) { break }
         if headless {
             std.sys.Clock.sleep(std.time.millis(3))
             continue
@@ -177,6 +182,9 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     }
     0
 }
+
+/// Marrow handles its own input, so its views never send anything.
+priv fn no_messages(mut _app: App, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> { cmds }
 
 /// Text waiting because a program is slow to read it.
 priv fn App.sending(app: App) -> bool { app.terms.any({ t => t.tx.len() > 0 }) }

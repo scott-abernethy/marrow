@@ -134,14 +134,24 @@ def resize(r):
     r.drive(typed('stty size') + 'size 700 400\nwait 200\n' + typed('stty size'))
     a, b = [tuple(map(int, r.out(x).split())) for x in r.cmds()]; yield 'programs hear about a new size', b[0] < a[0] and b[1] < a[1], True
 
-def corner(path):
-    # The first pixel of an 8-bit PNG: enough to tell which background was drawn.
-    b = open(path, 'rb').read(); at = 8; data = b''
+def left_edge(path):
+    # The first pixel of each row of an 8-bit PNG: enough to tell where the background was drawn.
+    b = open(path, 'rb').read(); at = 8; data = b''; w, h = int.from_bytes(b[16:20], 'big'), int.from_bytes(b[20:24], 'big'); n = {2: 3, 6: 4}[b[25]]
     while at < len(b):
-        n = int.from_bytes(b[at:at + 4], 'big')
-        if b[at + 4:at + 8] == b'IDAT': data += b[at + 8:at + 8 + n]
-        at += n + 12
-    return tuple(zlib.decompressobj().decompress(data, 4)[1:4])
+        size = int.from_bytes(b[at:at + 4], 'big')
+        if b[at + 4:at + 8] == b'IDAT': data += b[at + 8:at + 8 + size]
+        at += size + 12
+    data = zlib.decompress(data); up = (0, 0, 0); out = []
+    for y in range(h):
+        i = y * (w * n + 1); f = data[i]  # with nothing to the left, only the pixel above counts
+        up = tuple((v + (u if f in (2, 4) else u // 2 if f == 3 else 0)) % 256 for v, u in zip(data[i + 1:i + 4], up)); out.append(up)
+    return out
+def corner(path): return left_edge(path)[0]
+
+def grows(r):
+    # A tiling window manager gives Marrow a size it didn't ask for. All of it must be drawn.
+    pic = r.d + '/a.png'; r.config('theme = "light"\n'); r.drive(f'size 800 963\nwait 200\nidle\nwait 60\nshot {pic}\n')
+    edge = left_edge(pic); yield 'a taller window is drawn to its bottom edge', (len(edge), edge[-1]), (1926, edge[0])
 
 def settings(r):
     pic = r.d + '/a.png'; shot = f'idle\nwait 50\nshot {pic}\n'; call = json.dumps(dict(hook_event_name='PostToolUse', cwd='/w', tool_name='Bash', tool_use_id='toolu_1', tool_input={'command': 'make'}, tool_response='made'))
@@ -164,7 +174,7 @@ def go(t):
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, big, restart, agent, ends, resize, settings, places]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, big, restart, agent, ends, resize, grows, settings, places]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:
