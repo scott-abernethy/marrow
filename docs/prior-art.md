@@ -46,6 +46,14 @@ The best evidence that people will accept a new model.
 - **Full-screen programs:** they use a separate screen outside the list.
 - **Remote shells:** they need [extra setup](https://docs.warp.dev/terminal/warpify/subshells.md), and only bash, zsh and fish are supported.
 
+We read the [source](https://github.com/warpdotdev/warp) on 30 December 2026:
+
+- **One shell, one terminal:** Warp loads a large script into the user's shell (about 90 KB for zsh). Hooks before each command and each prompt send JSON inside an escape sequence, encoded as hexadecimal so that the content can't end it early.
+- **Typing:** Warp has its own editor and doesn't show the shell's. To run a command, it clears the shell's line and sends the text, as if pasted, followed by Enter.
+- **Completion and prompt details:** it runs hidden commands in the same shell and marks their output. They wait their turn, because output from two commands would mix.
+- **Background output:** [`early_output.rs`](https://github.com/warpdotdev/warp/blob/master/app/src/terminal/model/early_output.rs) collects output that arrives while no command is running, and has to work out whether it is typing or a background job. Output that arrives while another command runs has nothing to tell it apart, so we expect it to land in that command's block. We didn't test this.
+- **Shells:** zsh, bash, fish and PowerShell each have their own script.
+
 **Our reading:** Warp changed the model without asking users to change tools, and that is why it spread. But its blocks are cut from one shell stream, so it depends on hooks working. Marrow wants to go further, with a separate guest per command and a native channel.
 
 Warp's [client code](https://github.com/warpdotdev/warp) is public. The files to study are `blocks.rs`, `dcs_hooks.rs` and `flat_storage`. **Most of it is under AGPL v3**, so learn from the design and don't copy or translate the code unless Marrow accepts that licence.

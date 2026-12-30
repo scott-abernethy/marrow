@@ -93,7 +93,7 @@ def multiline_and_heredoc(m):
     has(m.run("cat <<'E' | tr a-z A-Z\x16\nhello\x16\nE"),'HELLO')
 @check
 def LIMIT_wait_for_earlier_job(m):
-    m.run('sleep 1 &'); a=m.run('wait $!; echo waited=$?'); has(a,'waited=0')
+    m.run('sleep 1 &'); a=m.run('wait $! ; echo waited=$?'); has(a,'waited=0')
 @check
 def LIMIT_jobs_lists_earlier_job(m):
     m.run('sleep 2 &'); has(m.run('jobs'),'sleep')
@@ -216,15 +216,92 @@ def MINE_prompt_draws_the_same(m):
             r.append((name,x==y,x,y))
     finally: os.kill(pid,9); os.close(fd); os.waitpid(pid,0)
     bad=[(n,x[k-30:k+260],y[k-30:k+260]) for n,ok,x,y in r if not ok for k in [max(30,next((i for i,(p,q) in enumerate(zip(x,y)) if p!=q),min(len(x),len(y))))]]; assert not bad,bad[:2]; return 'same bytes for '+', '.join(n for n,*_ in r if 'clear' not in n)
+# Bash. These replace the checks above that are written in zsh, and SHARED ones run as they are.
+B={}
+def bash(f): B[f.__name__]=f; return f
+SHARED='cd_and_command_on_one_line dev_tty_is_the_commands_own ctrl_c background_output_stays_put vim_edits_a_file pipeline_into_less fzf sudo_asks_on_the_right_terminal ssh_asks_and_runs resize_reaches_the_program garbage_is_contained ulimit_carries_over cd_dash_works status_reaches_the_prompt unfinished_lines_continue bang_bang typing_ahead half_typed_ahead crash_costs_one_command crash_while_waiting exit_ends_the_session LIMIT_wait_for_earlier_job LIMIT_jobs_lists_earlier_job LIMIT_fg_typed_at_prompt LIMIT_history_command LIMIT_open_files_carry_over speed_of_two_hundred_commands'.split()
+@bash
+def state_carries_over(m):
+    for l in ['cd /usr/lib','export A=exported','b=(one "two words" "")','alias hi="echo hi-alias"','f(){ echo "fn ${b[1]} $1"; }','shopt -s extglob','declare -i num=7','readonly RO=fixed','IFS=:','trash=1','unset trash','gone() { :; }','unset -f gone',"multi=$'line1\\nline2'",'umask 027','set -o noclobber','a=user-a s=user-s n=user-n','pushd /usr >/dev/null','declare mine=global','complete -W "aa bb" hi','false']: m.run(l)
+    has(m.run('echo "st=$?"'),'st=1')
+    has(m.run('_sep=$IFS; printf "%s|" "$PWD" "$A" "${#b[@]}" "${b[1]}" "$num" "$RO" "$_sep" "${trash-unset}" "$multi" "$a$s$n" "$mine"; num+=1; echo $num; umask; dirs; hi; f x; type -t gone; shopt extglob; set -o | grep noclobber; complete -p hi; sh -c "echo child-\\$A"'),'/usr|exported|3|two words|7|fixed|:|unset|line1\nline2|user-auser-suser-n|global|8\n0027\n/usr /usr/lib\nhi-alias\nfn two words x\nextglob        \ton\nnoclobber      \ton\n')
+    has(m.text(m.gen),"-W 'aa bb' hi\nchild-exported")
+@bash
+def ctrl_z_then_fg_then_ctrl_c(m):
+    g=m.start('sleep 30'); m.sleep(.3); m.key(g,b'\x1a'); assert m.wait('done',g,3)[2] in('146','148'); has(m.run('echo meanwhile'),'meanwhile')
+    m.ctl(g,'fg'); m.sleep(.3); m.key(g,b'\x03'); m.wait('gone',g,3); has(m.run('echo ok'),'ok')
+@bash
+def ctrl_z_twice_then_finish(m):
+    g=m.start('sleep 1'); m.sleep(.2); m.key(g,b'\x1a'); m.wait('done',g,3); m.run('true'); m.ctl(g,'fg'); m.sleep(.3); m.key(g,b'\x1a'); m.wait('job',g,3); m.ctl(g,'fg'); m.wait('gone',g,4)
+@bash
+def bg_resumes_a_stopped_job(m):
+    g=m.start('(sleep 0.5; echo resumed-output)'); m.sleep(.2); m.key(g,b'\x1a'); m.wait('done',g,3); m.run('true'); m.ctl(g,'bg'); m.until(g,'resumed-output'); m.wait('gone',g,3)
+@bash
+def vim_ctrl_z_and_back(m):
+    p=tempfile.mktemp(); g=m.start(f'vim -u NONE {p}'); m.sleep(.6); m.key(g,b'ione\x1b\x1a'); m.wait('done',g,4); has(m.run('echo between'),'between')
+    m.ctl(g,'fg'); m.sleep(.6); m.key(g,b'otwo\x1b:wq\r'); m.wait('gone',g,5); assert open(p).read()=='one\ntwo\n'
+@bash
+def read_builtin(m): g=m.start('read -r -p "name: " ans'); m.until(g,'name:'); m.key(g,b'scott\r'); m.wait('done',g,3); has(m.run('echo got-$ans'),'got-scott')
+@bash
+def heredoc(m): os.write(m.m['p'],b"cat <<'E' | tr a-z A-Z\rhello\r"); m.sleep(.3); has(m.run('E'),'HELLO')
+@bash
+def prompt_shell_runs_nothing(m):
+    p=tempfile.mktemp()
+    for l in ['true; X {p}; X {p}','X {p} & sleep .1','{{ X {p}; }}; true','for i in $(X {p}; echo 1 2); do X {p}; done','true && X {p}; X {p}','(X {p}) >> {p}','if X {p}; then X {p}; fi','case $(X {p}) in *) X {p};; esac',"echo 'q'\"$(X {p})\" # not #this"]: m.run(l.replace('X','echo $MARROW_GEN >>').format(p=p))
+    r=open(p).read().split(); assert r==list('1123444556778 89'.replace(' ','')),r
+@bash
+def syntax_error_is_harmless(m): has(m.run('echo )'),'syntax error'); has(m.run('echo fine'),'fine')
+@bash
+def error_inside_a_line(m): m.run('x=kept; : ${nope?missing}; echo not-here'); hasnt(m.text(m.gen),'not-here'); assert m.status!=0; has(m.run('echo $x'),'kept')
+@bash
+def hooks_in_the_prompt_shell_reach_commands(m):
+    m.run('hook() { if [ "$PWD" = /usr ]; then export TOOL=on; else unset TOOL; fi; }; PROMPT_COMMAND="hook;$PROMPT_COMMAND"'); m.run('true'); m.run('cd /usr'); has(m.run('echo tool=$TOOL'),'tool=on'); m.run('cd /'); has(m.run('echo tool=[$TOOL]'),'tool=[]')
+@bash
+def history_is_clean(m): # nothing of ours, nothing after a space, and nothing missing
+    for l in ['echo one',' echo secret','echo two','echo $! && echo three','!!','']: m.run(l) if l else os.write(m.m['p'],b'\r')
+    m.sleep(.2); os.write(m.m['p'],b'\x1b[A'*3); m.sleep(.2); has(m.run(''),'one\n'); hasnt(m.text('p').split('three')[-1],'secret')
+@bash
+def vi_mode(m):
+    m.run('set -o vi') ; os.write(m.m['p'],b'echo one\x1bbcwtwo\x1b'); m.sleep(.7); has(m.run(''),'two')
+@bash
+def exit_trap_runs_only_at_the_end(m):
+    p=tempfile.mktemp(); m.run(f"trap 'echo bye >> {p}' EXIT"); m.run('true'); assert not os.path.exists(p); g=m.start('exit 3'); m.wait('over',g); assert open(p).read()=='bye\n'
+STAR='eval "$(starship init bash)"; eval "$(mise activate bash)"'
+@bash
+def STARSHIP_prompt_follows_the_session(m): # the user's own prompt tools, in bash
+    a=len(m.out['p']); m.run('cd '+os.path.dirname(os.path.abspath(__file__))); t=m.text('p'); has(t,'session'); m.run('false'); m.run('cd /usr/lib'); has(m.text('p')[-200:],'/usr/lib')
+@bash
+def STARSHIP_speed(m): # from Enter to being able to type again, against plain bash with the same tools
+    def plainbash():
+        d=tempfile.mkdtemp(); open(d+'/rc','w').write(STAR+'\nunset HISTFILE\n'); fd,sl=os.openpty(); pid=os.fork()
+        if pid==0:
+            os.setsid(); fcntl.ioctl(sl,termios.TIOCSCTTY,0)
+            for i in range(3): os.dup2(sl,i)
+            os.closerange(3,256); os.execve('/bin/bash',['bash','--rcfile',d+'/rc','-i'],{k:v for k,v in m.env.items() if 'MARROW' not in k})
+        os.close(sl); return fd,pid
+    mark=b'\xe2\x9d'; t=[]; p=[]
+    for i in range(25):
+        m.wait('warm',m.gen+1); m.sleep(.1); n=len(m.out['p']); a=time.perf_counter(); os.write(m.m['p'],b'true\r'); w=time.time()+3
+        while mark not in m.out['p'][n:].split(b'\n',1)[-1] and time.time()<w: m.pump(.0005)
+        t.append((time.perf_counter()-a)*1000); m.wait('ready',i+1)
+    fd,pid=plainbash(); read(fd,1,8)
+    for i in range(25):
+        time.sleep(.1); b=b''; a=time.perf_counter(); os.write(fd,b'true\r')
+        while mark not in b.split(b'\n',1)[-1]: b+=os.read(fd,65536)
+        p.append((time.perf_counter()-a)*1000); read(fd,.05)
+    os.kill(pid,9); os.close(fd); os.waitpid(pid,0); t.sort(); p.sort(); return f'Enter to next prompt: median {t[12]:.0f} ms, worst {t[-1]:.0f}. Plain bash: median {p[12]:.0f} ms, worst {p[-1]:.0f}'
+B|={n:C[n] for n in SHARED}
+BASH='--bash' in sys.argv
+if BASH: sys.argv.remove('--bash'); C=B
 def one(n):
     m=None; t=time.time()
     real=time.sleep; time.sleep=lambda t:m.sleep(t) if m else real(t)
-    try: m=Marrow(MINE if n.startswith('MINE') else "PS1='%?%% '\n"); r=C[n](m); return n,True,r or '',time.time()-t
+    try: m=Marrow((STAR if n.startswith('STAR') else "PS1='$?% '\nHISTCONTROL=ignoreboth"),'bash') if BASH else Marrow(MINE if n.startswith('MINE') else "PS1='%?%% '\n"); r=C[n](m); return n,True,r or '',time.time()-t
     except Exception as e: return n,False,f'{type(e).__name__}: {e}'[:700],time.time()-t
     finally:
         if m: m.close()
 def apart(n): # a process each, so that none can hang or disturb the others
-    try: r=subprocess.run([sys.executable,__file__,'--one',n],capture_output=True,text=True,timeout=20); return n,r.returncode==0,(r.stdout+r.stderr[-600:]).strip()
+    try: r=subprocess.run([sys.executable,__file__,'--one',n]+['--bash']*BASH,capture_output=True,text=True,timeout=20); return n,r.returncode==0,(r.stdout+r.stderr[-600:]).strip()
     except subprocess.TimeoutExpired: return n,False,'took more than 20 s'
 if __name__=='__main__':
     if sys.argv[1:2]==['--one']:

@@ -18,7 +18,7 @@ _mw_prepare() {
   _mw_event warm $MARROW_GEN $$
   local _mw_x; IFS=' ' read -r _mw_last _mw_x < $MARROW_DIR/go.$MARROW_GEN
   _mw_line=$(<$MARROW_DIR/line.$MARROW_GEN)
-  if [[ -n $_mw_x ]]; then _mw_show; for _mw_i in ${(s: :)_mw_x}; do _mw_load $_mw_i; done; _mw_snap; _mw_hide; fi
+  if [[ -n $_mw_x ]]; then _mw_show; for _mw_i in ${(s: :)_mw_x}; do _mw_load $_mw_i; done; _mw_resnap; _mw_hide; fi
   _mw_event start $MARROW_GEN $$
 }
 _mw_report() {

@@ -62,7 +62,7 @@ C replaces the *interactive* shell. Scripts keep running in bash or zsh as they 
 
 #### Proposal: Marrow owns the session
 
-**Status:** proposed, and [a prototype works](session.md) for zsh on macOS.
+**Status:** proposed, and [a prototype works](session.md) for zsh and bash on macOS.
 
 Arcan's Cat9 asks people to leave their shell. We don't have to, because a shell does several jobs, and Marrow needs only some of them:
 
@@ -85,7 +85,7 @@ For each command, Marrow starts an ordinary shell in a new terminal. It loads th
 
 **What it can't carry:** open file descriptors, `coproc`, `$$`, and the private memory of zsh modules. `jobs`, `fg` and `wait` need Marrow's help, as they do with B.
 
-**Prototype:** the separate prompt shell, prompt hooks, Ctrl-Z and background jobs all work with zsh. A heavy setup adds about 60 ms per command, which needs to come down. Bash and fish are still to be tried. See [the results](session.md).
+**Prototype:** the separate prompt shell, prompt hooks, Ctrl-Z and background jobs all work with zsh and bash. A heavy setup adds 17 to 30 ms per command. Fish is still to be tried. See [the results](session.md).
 
 **What it opens up:** a shell becomes a replaceable part with a small interface: load, run, save. PowerShell could fit it on Windows. Marrow could also split a pipeline itself, and pass typed data between the commands that support it.
 
@@ -157,7 +157,7 @@ We have since built and measured them. They are good enough to build on: see [st
 
 | Finding | What we'd do |
 |---|---|
-| Saved state loses things people rely on, or the prompt feels different | Keep forking (B) for zsh, and look again at how much of the shell to own |
+| Saved state loses things people rely on, or the prompt feels different | Write our own interactive shell. We won't go back to forking |
 | People who try it like it but go back to their old terminal | Rework the experience before building more protocol |
 | Blood can't meet the latency goal | Find the cause and fix or work around it, including with native code. Ordinary pre-alpha breakage doesn't count |
 | Nobody but us writes a native program | Keep the protocol internal, for adapters and Marrow's own views |
