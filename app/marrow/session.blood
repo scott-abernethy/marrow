@@ -86,7 +86,7 @@ fn App.runner_for(mut app: App, n: str) -> Option<u64> needs { Native, std.sys.F
 
 priv fn App.discard(mut app: App, n: str, go: i32) needs { Native, std.sys.Fs } {
     Native.close(go)
-    for f in ["key", "state", "go", "line"] { std.sys.Fs.remove("${app.dir}/$f.$n") ?? () }
+    for f in ["key", "state", "go", "line", "plain"] { std.sys.Fs.remove("${app.dir}/$f.$n") ?? () }
 }
 
 priv fn App.runner(app: App, n: u64) -> Option<u64> {

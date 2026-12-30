@@ -72,7 +72,16 @@ The code is in [`session.blood`](../app/marrow/session.blood) and [`app/shell`](
 - **Each window uses its own copy of the shell files**, so updating Marrow doesn't affect open windows.
 - **If a runner crashes**, only that command's changes are lost. If runners can't start, the line is not run, and Marrow says so.
 
-**Speed:** with the user's full setup, a command takes 32 to 40 ms longer from start to next prompt than it did with forking (medians of 25 commands, run three times). We haven't tried to reduce it yet.
+**Speed:** with the user's full setup, this is the extra time from one command to the next, compared with forking (medians of 14 commands, run three times, without a window):
+
+| Line | First version | Now |
+|---|---|---|
+| Only starts programs, such as `git status` or `ls -la \| sort` | 42 to 48 ms | 10 to 16 ms |
+| Anything else, such as `cd`, or a line with `$` or `>` | 35 to 50 ms | 39 to 45 ms |
+
+Almost all of it is comparing the shell's state before and after a line: 1,800 functions and 200 variables here. Programs can't change the shell, and see only what they inherit, so for the first kind of line Marrow compares just exported variables, the folder, limits, aliases and options. It does this only when it is sure. Other changes wait for the next full comparison.
+
+After a short pause, the processor slows down and the comparison takes about twice as long, so timings taken in a tight loop look too good.
 
 **The prompt doesn't wait.** When a program has run for 80 ms without wanting the keyboard, Marrow tells the prompt shell that the line is over, and starts the next runner. What the line changes is sent to the prompt shell through another pipe when it ends, and loaded while the user edits. See [Keep typing while a command runs](step-2.md#keep-typing-while-a-command-runs).
 
@@ -85,6 +94,7 @@ The code is in [`session.blood`](../app/marrow/session.blood) and [`app/shell`](
 | `jobs`, `wait` and `fg %1` don't see earlier jobs | As in step 1, the shell that started a job owns it. In the app, Marrow handles `fg` and `bg` on their own |
 | `history` and `fc` find nothing | History is in the prompt shell. Marrow could supply it |
 | Files opened with `exec` close after each command | This worked with forking. We see no fix |
+| `EXIT`, `ZERR` and `DEBUG` traps don't carry over to later commands | They would also run in Marrow's own functions. Other traps carry over |
 | `set -e` has no effect on later commands | The prompt shell uses that option to skip lines |
 | `$$` changes with each command | As in step 1 |
 | A user's own `DEBUG` trap is replaced (zsh) | The prompt shell needs it |
@@ -98,6 +108,8 @@ The code is in [`session.blood`](../app/marrow/session.blood) and [`app/shell`](
 
 - If a runner uses `eval`, do it at the top level. Inside a block, Ctrl-Z makes zsh copy the shell to finish it later. The app avoids `eval`.
 - Tell `fg` which job to resume. After a second Ctrl-Z, zsh forgets which one is current.
+- Never list zsh's `widgets` table: `${(kv)widgets}` can crash zsh 5.9.
+- Load state with `local_traps` off, or zsh drops the traps again.
 - Take unread keys before the runner leaves, because they vanish with it.
 - On macOS, closing a terminal waits until its output has been read, so keep reading while a shell leaves.
 

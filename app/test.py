@@ -267,7 +267,38 @@ def state(r):
         'echo "$? $X $PWD ${#a} ${(q)IFS} $(umask) $(ulimit -n) ${options[extendedglob]}"; f x; g y; sh -c "echo \\$E"; dirs', 'unset X; unalias g; unfunction f', 'echo "${X-gone} $+functions[f] $+aliases[g]"', 'stty -ixon intr "^X"', 'stty -a', 'stty intr "^C"'))
     c = r.cmds(); yield 'state carries over', r.out(c[3]).replace('\r', ''), '1 5 /tmp 2 : 027 200 on\nfn x\naliased y\nout\n/tmp /usr\n'
     yield 'and so does removing it', r.out(c[5]), 'gone 0 0\r\n'
+    rc(r, 'typeset -gi N=0; typeset -gH HID=a; typeset -T TT tt; count() { (( N++ )); REPLY=r$N; HID=h$N; tt+=($N) }; precmd_functions+=(count)')
+    n = len(c); r.drive(typed('echo $N $REPLY $HID $TT', 'N=10 HID=mine', 'echo $N $HID $TT', 'unset HID; line=$(printf "a\\nb"); typeset -Z 4 z=7', 'echo "$line" $z ${HID-none}')); d = r.cmds()[n:]
+    yield 'variables that change at every prompt are right', [r.out(d[i]).replace('\r', '') for i in (0, 2, 4)], ['1 r1 h1 1\n', '11 h11 1:2:11\n', 'a\nb 0007 h13\n']
     yield 'stty settings carry over', ('intr = ^X' in r.out(c[7]), '-ixon' in r.out(c[7])), (True, True)
+
+def traps(r):
+    r.drive(typed("trap 'echo got\necho \"it'\\''s\"' USR1; TRAPUSR2() { echo fn }", 'kill -USR1 $$; kill -USR2 $$; echo after', 'trap - USR1; unfunction TRAPUSR2', 'trap; echo none', "trap 'echo bye' EXIT; trap 'echo err' ZERR", 'false').replace('got\n', 'got\nenter\ntype '))
+    c = r.cmds(); o = [r.out(x).replace('\r', '') for x in c]
+    yield 'traps carry over', o[1], "got\nit's\nfn\nafter\n"
+    yield 'and can be removed', o[3], 'none\n'
+
+def programs(r):
+    # A line that only starts programs is not compared afterwards. These look like that, but aren't.
+    rc(r, 'alias go="cd /usr"; alias two="true; w=1"; alias -g SET="| read v"; f() { x=1 }; cat() { y=1 }; setopt auto_cd')
+    r.drive(typed('/bin/ls /', 'go', 'pwd', '/bin/ls -d / SET', 'f', 'cat', 'two', 'echo $v $x $y $w', '/bin', 'pwd'))
+    c = r.cmds(); o = [r.out(x).replace('\r', '') for x in c]
+    yield 'only lines that surely change nothing are skipped', (o[2], o[7], o[9]), ('/usr\n', '/ 1 1 1\n', '/bin\n')
+
+def skipped(r):
+    # The prompt shell sends only what a program could notice, and the rest with the next line that needs it.
+    log = r.d + '/log'
+    rc(r, """typeset -gi N=0; hook() { (( N++ )); (( N == 3 )) && { export SEEN=yes; umask 027 }; (( N == 5 )) && { ls() { echo "function $*" }; alias pwdx='/bin/echo alias' }; (( N == 7 )) && cd /usr; hid=$N }; precmd_functions+=(hook)""")
+    r.drive(typed('/usr/bin/env', '/bin/echo 2', "/usr/bin/env", '/bin/sh -c umask', 'ls a', 'pwdx b', '/bin/pwd', 'echo $N $hid'))
+    c = r.cmds(); o = [r.out(x).replace('\r', '') for x in c]
+    yield 'programs see what a hook exported, at once', ('SEEN=yes' in o[0], 'SEEN=yes' in o[2], o[3]), (False, True, '0027\n')
+    yield 'and hooks can change what a word means', o[4:7], ['function a\n', 'alias b\n', '/usr\n']
+    yield 'other changes arrive when needed', o[7], '8 8\n'
+
+def skipped_late(r):
+    # Changes that arrive while the user edits must survive lines that skip the comparison.
+    r.drive('idle\n' + lines('sleep 0.4; v=late; g() { echo "g $v" }; hash -d far=/usr') + 'prompt\nwait 900\n' + typed('/bin/echo a', '/bin/echo b', 'w=1', '/bin/echo c', 'g; echo $w ~far')[5:])
+    yield 'late changes survive lines that skip the comparison', last(r), 'g late\n1 /usr\n'
 
 def many(r):
     # More than enough for the saved changes to be replaced by one file: see session.blood.
@@ -333,7 +364,7 @@ def go(t):
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, again, turning, answering, watching, together, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, again, turning, answering, watching, together, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

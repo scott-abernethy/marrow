@@ -12,6 +12,7 @@ _mw_preexec() {
     _mw_opts
     unsetopt local_options
     _mw_hand_over "$1" "$3"
+    [[ "$_mw_ret" == exit || -z "$_mw_f" ]] || _mw_load "$_mw_f"
     _mw_set; _mw_opts
     _mw_loaded
   } always {
@@ -31,16 +32,14 @@ _mw_skip() {
 _mw_unskip() { emulate -L zsh; unsetopt local_traps; builtin trap - DEBUG }
 _mw_hand_over() {
   emulate -L zsh
-  local REPLY _mw_cwd _mw_int= _mw_private=0 _mw_text=${1:-$2} # $1 is empty if the user has turned history off
+  local _mw_int= _mw_text=${1:-$2} # $1 is empty if the user has turned history off
   _mw_unwrap
   (( _mw_gen++ ))
   builtin print -rn -- $_mw_text >| $_mw_dir/line.$_mw_gen
-  _mw_diff $_mw_dir/late.$_mw_gen # what the user's hooks and key bindings changed since the last line
-  [[ $_mw_text == ' '* ]] && _mw_private=1
-  _mw_escape $PWD; _mw_cwd=$REPLY; _mw_escape $_mw_text
+  _mw_diff_for $_mw_text $_mw_dir/late.$_mw_gen # what the user's hooks and key bindings changed since the last line
   # A Ctrl-C from here on is meant for the line, which is about to run somewhere else.
   trap '_mw_int=1; _mw_mark "typed;03"' INT
-  _mw_mark "line;$_mw_gen;$_mw_private;$_mw_count;$_mw_cwd;$REPLY"
+  _mw_send $_mw_text
   until IFS=' ' builtin read -r _mw_ret _mw_f < $_mw_dir/result; do
     [[ -n $_mw_int ]] || { _mw_ret=exit _mw_f=1; return } # Marrow has gone
     _mw_int=
@@ -48,11 +47,16 @@ _mw_hand_over() {
   if [[ $_mw_ret == exit ]]; then
     # The line left the shell. Its runner has run the user's exit hooks, with everything the line did.
     unset zshexit_functions; (( $+functions[zshexit] )) && unfunction zshexit
-  elif [[ -n $_mw_f ]]; then
-    _mw_load $_mw_f
   fi
 }
-_mw_loaded() { emulate -L zsh; [[ -z $_mw_f && $_mw_count == 0 ]] || _mw_resnap }
+_mw_send() { # not part of the above, where our REPLY would hide the user's from _mw_diff
+  emulate -L zsh
+  local REPLY _mw_cwd _mw_private=0
+  [[ $1 == ' '* ]] && _mw_private=1
+  _mw_escape $PWD; _mw_cwd=$REPLY; _mw_escape $1
+  _mw_mark "line;$_mw_gen;$_mw_private;$_mw_count;$_mw_cwd;$REPLY"
+}
+_mw_loaded() { emulate -L zsh; [[ -z $_mw_f ]] || { _mw_resnap; _mw_take_x; _mw_x0=("$_mw_x1") } }
 _mw_first() { # before the user's own hooks, which may print part of the prompt
   _mw_s=$?
   _mw_unskip
@@ -73,7 +77,7 @@ _mw_check() {
   [[ -z $_mw_begun ]] || return 0 # a failure would end the caller, if the user has set err_return
   _mw_begun=1
   local _mw_k; for _mw_k in $_mw_fixed; do _mw_own[$_mw_k]=$_mw_o1[$_mw_k]; done
-  _mw_diff $_mw_dir/first; _mw_snap
+  _mw_diff $_mw_dir/first
   _mw_mark ready
   local _mw_x; builtin read -r _mw_x < $_mw_dir/result # the terminal has to stay as it is until Marrow has read its settings
 }

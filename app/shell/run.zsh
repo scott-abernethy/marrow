@@ -47,7 +47,7 @@ _mw_start() {
 } 2>/dev/null
 _mw_report() {
   _mw_s=$?
-  _mw_opts
+  [[ -n "$_mw_plain" ]] || _mw_opts
   _mw_end
 } 2>/dev/null
 _mw_end() {
@@ -55,7 +55,7 @@ _mw_end() {
   if [[ $functions[precmd] == $_mw_ours ]]; then
     if [[ -n $_mw_theirs ]]; then functions[precmd]=$_mw_theirs; else unfunction precmd; fi
   fi
-  _mw_diff $_mw_dir/delta.$_mw_gen
+  _mw_count=0; [[ -n $_mw_plain ]] || _mw_diff $_mw_dir/delta.$_mw_gen
   _mw_mark "done;$_mw_s;$_mw_count"
   # Keys the line didn't read would vanish with this shell, so wait until Marrow has taken them.
   local _mw_x; builtin read -r _mw_x < $_mw_dir/go.$_mw_gen
@@ -86,11 +86,12 @@ _mw_wait() {
   _mw_line=$(<$_mw_dir/line.$_mw_gen)
   [[ -z $_mw_x ]] || { _mw_load $_mw_x; _mw_late=1 }
 }
-typeset -g _mw_late= _mw_line= _mw_last=0 _mw_s=0 _mw_theirs= _mw_ours=
+typeset -g _mw_plain= _mw_late= _mw_line= _mw_last=0 _mw_s=0 _mw_theirs= _mw_ours=
 
 _mw_read_state; _mw_set; _mw_opts
 _mw_wait; _mw_set; _mw_opts
 [[ -z "$_mw_late" ]] || _mw_resnap
+[[ ! -e "$_mw_dir/plain.$_mw_gen" ]] && ! _mw_only_programs "$_mw_line" || _mw_plain=1
 _mw_aside; _mw_set
 for _mw_k in "${(@k)_mw_own[@]}"; do options[$_mw_k]="${_mw_own[$_mw_k]}"; done
 _mw_own=(); unset _mw_k
