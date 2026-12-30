@@ -45,16 +45,49 @@ Putting each command in its own container, Docker-style, needs Marrow to start e
 | **B. Give each command its own PTY.** Keep the user's shell, and fork it onto a new PTY for each command. | Real containment with existing shells. | [Works with zsh on macOS](step-1.md). Marrow has to handle `jobs` and `fg` itself, and it needs a small module for each shell. |
 | **C. Own the shell.** Marrow parses and starts commands itself. This is the approach of Arcan's Cat9. | The cleanest model, and room for a much better experience. | People must leave their interactive shell, which raises the cost of switching. |
 
-**Plan:** use B. [Step 1](step-1.md) showed that it works with an unmodified zsh and a real user's setup, so Marrow gets real isolation without asking anyone to change shell. A is the fallback where B isn't available.
+**A is ruled out.** Output that lands in the wrong result breaks [a goal we don't trade away](../README.md#goals), so A isn't a fallback either. The one place commands share a terminal is inside a program Marrow can't see into, such as an `ssh` session, which counts as one command.
+
+**B is what the app does today**, and [step 1](step-1.md) showed that it works. We want to replace it, because it is fragile by design: the user's only live shell has to survive being forked at every command, using code that depends on zsh's internals. If the module can't load, Marrow closes at the first command.
+
+**Proposed: C, without giving up the user's shell.** See [below](#proposal-marrow-owns-the-session).
 
 **C is a real option, not a last resort.** We choose it if either is true:
 
-- **We have to:** B turns out not to work on a platform we need, and containing whole sessions (A) gives up too much of the idea.
+- **We have to:** B turns out not to work on a platform we need, or is too fragile to trust.
 - **It's worth it:** owning the shell allows something people would gladly switch for.
 
 C replaces the *interactive* shell. Scripts keep running in bash or zsh as they do now. The cost is people's aliases, prompts, plugins and habits, so C needs a way to bring the important ones across.
 
 "Contained" here means separate terminal state: a crashed program can't corrupt the rest of the screen. It is **not** a security sandbox. Commands keep the user's full permissions.
+
+#### Proposal: Marrow owns the session
+
+**Status:** proposed. Only the part that carries state has been tried.
+
+Arcan's Cat9 asks people to leave their shell. We don't have to, because a shell does several jobs, and Marrow needs only some of them:
+
+| Job | Who does it |
+|---|---|
+| Starting commands, terminals, jobs, history, results | Marrow |
+| Current folder, variables, aliases, functions, options | Marrow keeps them as a saved **state**, written in the shell's own language |
+| Understanding what was typed | The user's own zsh, bash or fish, started fresh for each command |
+| Prompt, key bindings, completion | The user's own shell, in a terminal of its own that never runs commands |
+
+For each command, Marrow starts an ordinary shell in a new terminal. It loads the state, runs the line, saves the new state and exits, or waits if it has jobs. The prompt shell then loads what changed. There is no fork, no C module and nothing private to one shell: only documented commands such as `typeset -p`, `functions` and `alias`.
+
+**Failure is contained.** Every shell is disposable. If one crashes or saves nothing usable, Marrow keeps the last good state and the user loses one command's changes, not their session.
+
+**First check (30 December 2026, macOS 27, Apple's zsh 5.9 and bash 3.2):**
+
+- With a heavily customised zsh, all 1,781 aliases and functions were there after reloading, with no errors.
+- A changed folder, variables, arrays, an option, `umask`, an alias and a function carried from one zsh to the next. A shorter version of the check passed in bash.
+- Loading that state into a fresh zsh took 17 ms, and loading and saving took 30 ms. A full start of the same setup took 271 ms. Marrow could start the next shell early to hide the loading time.
+
+**What it can't carry:** open file descriptors, `coproc`, `$$`, and the private memory of zsh modules. `jobs`, `fg` and `wait` need Marrow's help, as they do with B.
+
+**Still to test:** fish, tools that hook into each prompt (such as `mise` and `direnv`), the separate prompt shell, Ctrl-Z, and background jobs. The prompt shell is the riskiest, because prompts, suggestions and completion must feel unchanged.
+
+**What it opens up:** a shell becomes a replaceable part with a small interface: load, run, save. PowerShell could fit it on Windows. Marrow could also split a pipeline itself, and pass typed data between the commands that support it.
 
 ### 2. Being useful with no native programs
 
@@ -124,7 +157,7 @@ We have since built and measured them. They are good enough to build on: see [st
 
 | Finding | What we'd do |
 |---|---|
-| Per-command PTYs break normal shell use on another shell or platform | Choose between owning the shell and containing whole sessions |
+| Saved state loses things people rely on, or the prompt feels different | Keep forking (B) for zsh, and look again at how much of the shell to own |
 | People who try it like it but go back to their old terminal | Rework the experience before building more protocol |
 | Blood can't meet the latency goal | Find the cause and fix or work around it, including with native code. Ordinary pre-alpha breakage doesn't count |
 | Nobody but us writes a native program | Keep the protocol internal, for adapters and Marrow's own views |

@@ -29,7 +29,7 @@ A throwaway prototype, with no interface work. Using zsh, check:
 - Pipelines such as `git log | less` work.
 - A background job writes only to its own output.
 
-**If it works,** one guest per command becomes the design. **If not,** choose between owning the interactive shell and one guest per session. Before choosing, sketch what an owned shell would make possible, because a much better experience is reason enough to do it.
+**If it works,** one guest per command becomes the design. **If not,** own the interactive shell. Before choosing, sketch what an owned shell would make possible, because a much better experience is reason enough to do it.
 
 ## Step 2: Test the experience
 
@@ -74,8 +74,10 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | macOS first, then Linux and Windows | Decided |
 | VT is a contained guest, not the foundation | Proposed |
 | Reuse Blood's `vt`, `pty` and `ui` packages | Supported by step 0 |
+| Every command has its own terminal. Never split a shared one, even as a fallback | Decided. It is [a goal](../README.md#goals) |
 | Keep the user's shell if possible, replace it if needed or clearly better | Decided. Step 1 shows we can keep zsh |
-| Fork the shell onto a new PTY for each command | Proposed, from step 1 |
+| Fork the shell onto a new PTY for each command | In use, but too fragile to keep |
+| Marrow owns the session, and runs each command in a fresh copy of the user's shell | [Proposed](feasibility.md#proposal-marrow-owns-the-session), to replace forking |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |
 | [MIT licence](../LICENSE), the same as Blood's | Decided. We can't copy code from projects under stricter licences, such as most of Warp |

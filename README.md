@@ -33,12 +33,13 @@ The biggest unknown was the shell, not `vim`. Aliases, `cd`, variables and job c
 
 1. **Fast enough that nobody thinks about it.** Match or beat Ghostty on the same machine for input latency, throughput and startup. This is the price of entry, not the selling point.
 2. **An experience worth switching for.** Marrow must do useful things that a character grid can't, with the tools people already have.
-3. **A clean native protocol.** Structured, versioned and documented, with no VT escape codes in its data model.
-4. **Old programs just work.** `vim`, `htop`, `tmux`, `ssh` and existing shell scripts need no changes and no setup. We'd like the same for your interactive shell, but see below.
-5. **Written in [Blood](https://blood-lang.org).** Use its libraries where they fit, and write our own where Marrow is different.
-6. **macOS, then Linux, then Windows.** Only macOS is built at first, but no design may rule out the others.
+3. **Output never mixes.** Everything a command prints goes to that command's result and nowhere else, including from background jobs. So every command has its own terminal. Cutting one shared terminal into pieces is ruled out, even as a fallback.
+4. **A clean native protocol.** Structured, versioned and documented, with no VT escape codes in its data model.
+5. **Old programs just work.** `vim`, `htop`, `tmux`, `ssh` and existing shell scripts need no changes and no setup. We'd like the same for your interactive shell, but see below.
+6. **Written in [Blood](https://blood-lang.org).** Use its libraries where they fit, and write our own where Marrow is different.
+7. **macOS, then Linux, then Windows.** Only macOS is built at first, but no design may rule out the others.
 
-When goals conflict, the order is: old programs work, then speed, then new experience, then protocol purity.
+Goal 3 is never traded away. When the others conflict, the order is: old programs work, then speed, then new experience, then protocol purity.
 
 ## Not goals
 
