@@ -29,3 +29,8 @@ description = "Run every test: unit and end to end"
 dir = "app"
 depends = ["build"]
 run = ["blood test core lang marrow", "python3 test.py"]
+
+[tasks.speed]
+description = "Time Marrow against Ghostty and bterm, in real windows. See docs/speed.md"
+depends = ["build"]
+run = "python3 tools/speed/run.py"

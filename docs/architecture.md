@@ -144,7 +144,7 @@ We have now studied Jupyter and Nushell. What remains is to try the format on re
 
 ## Speed
 
-Ghostty on the same machine is the baseline, because absolute numbers depend on hardware.
+Ghostty on the same machine is the baseline, because absolute numbers depend on hardware. The [speed tests](speed.md) compare them.
 
 | Measure | Target |
 |---|---|
