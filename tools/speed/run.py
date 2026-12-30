@@ -7,15 +7,14 @@
     mise run speed -- --compare NAME   adds a column with Marrow's figures from then
     mise run speed -- --only marrow --tests typing,scroll
 
-It opens real windows, one at a time, and types into them. Unlock the screen, plug the Mac in, and leave it
+It opens real windows, one at a time, and types into them. Unlock the screen, plug the computer in, and leave it
 alone until it ends. Your settings, history, saved commands and clipboard aren't used. See docs/speed.md.
 """
-import argparse, json, os, plistlib, re, select, shutil, signal, socket, statistics, subprocess as sp, sys, tempfile, time
-HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
-KEEP = HERE + '/build' # built once: the probe, bterm, and a copy of Ghostty that lets the probe in
-BLOOD_TAG = 'v0.0.26' # the same as mise.toml
+import argparse, json, os, re, select, shutil, signal, socket, statistics, subprocess as sp, sys, tempfile
+from base import *
+if sys.platform == 'darwin': import on_mac as host
+else: import on_linux as host
 CELLS = [118, 35] # columns and rows, unless warm_up finds otherwise
-now = time.perf_counter # the clock that the probe uses too
 
 ENVS = {'ghostty': 'Ghostty + zsh', 'bterm': 'bterm + fish', 'marrow': 'Marrow + flesh'}
 TESTS = ['start', 'typing', 'paste', 'commands', 'print', 'scroll', 'rest']
@@ -35,33 +34,17 @@ LINES = [
 ]
 
 def out(*a): print(*a, flush=True)
-def sh(*a, **k): return sp.run(a, check=True, capture_output=True, text=True, **k).stdout.strip()
 def mid(v): return statistics.median(v) if v else None
 def high(v): return sorted(v)[min(len(v) - 1, int(len(v) * .95))] if v else None
 
 # --- getting ready
 
-def newer(a, *of): return os.path.exists(a) and all(os.path.getmtime(a) > os.path.getmtime(b) for b in of)
-
 def prepare(envs):
     os.makedirs(KEEP, exist_ok=True)
-    if not newer(KEEP + '/probe.dylib', HERE + '/probe.m'):
-        sh('cc', '-fobjc-arc', '-O2', '-dynamiclib', *sum((['-framework', f] for f in ['AppKit', 'IOSurface', 'Metal', 'QuartzCore']), []), HERE + '/probe.m', '-o', KEEP + '/probe.dylib')
-    if not newer(KEEP + '/mark', HERE + '/mark.c'): sh('cc', '-O2', HERE + '/mark.c', '-o', KEEP + '/mark')
-    if 'ghostty' in envs: prepare_ghostty()
+    host.prepare(envs)
+    build('mark', 'cc', '-O2', HERE + '/mark.c', of=['mark.c'])
     if 'bterm' in envs: prepare_bterm()
     if 'marrow' in envs and not os.path.exists(ROOT + '/app/build/marrow'): sys.exit('Marrow isn\'t built. Run `mise run build` first.')
-
-def prepare_ghostty():
-    """macOS lets nothing load into an app with a hardened signature. So this signs a copy for this computer only.
-    The installed app isn't touched, and the program in the copy is the same."""
-    src, app = os.environ.get('GHOSTTY_APP', '/Applications/Ghostty.app'), KEEP + '/Ghostty.app'
-    if not os.path.exists(src): sys.exit('Ghostty isn\'t installed. Leave it out with --only, or set GHOSTTY_APP.')
-    def version(p): return plistlib.load(open(p + '/Contents/Info.plist', 'rb'))['CFBundleVersion']
-    if os.path.exists(app) and version(app) == version(src): return
-    shutil.rmtree(app, ignore_errors=True)
-    sh('cp', '-Rc', src, app)
-    sh('codesign', '--force', '--deep', '--sign', '-', app)
 
 def prepare_bterm():
     """bterm isn't released as an app, so it is built from Blood's source, with none of our patches."""
@@ -100,36 +83,38 @@ class Window:
         for f in '.zshrc', '.hushlogin': open(f'{self.home}/{f}', 'w').close()
         os.makedirs(self.home + '/bin')
         os.symlink(KEEP + '/mark', self.home + '/bin/m')
-        os.symlink(sh('xcrun', '-f', 'git'), self.home + '/bin/git') # and not the slow stand-in in /usr/bin
+        os.symlink(host.git(), self.home + '/bin/git')
         listen = socket.socket(socket.AF_UNIX); listen.bind(path); listen.listen(1); listen.settimeout(15)
         fish = shutil.which('fish') or sys.exit('fish isn\'t installed, and bterm is tested with it.')
-        shell = fish if env == 'bterm' else '/bin/zsh'
+        shell = fish if env == 'bterm' else host.ZSH
         e = {'HOME': self.home, 'PWD': self.home + '/work', 'TMPDIR': self.home, 'PATH': f'{self.home}/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'SHELL': shell, 'LANG': 'en_US.UTF-8', 'USER': os.environ['USER'], 'LOGNAME': os.environ['USER'],
              'GIT_CONFIG_NOSYSTEM': '1', 'XDG_CONFIG_HOME': self.home + '/.config', 'XDG_DATA_HOME': self.home + '/.local/share', 'XDG_STATE_HOME': self.home + '/.local/state', 'XDG_CACHE_HOME': self.home + '/.cache',
-             'MARROW_STORE': self.home + '/store', 'MARROW_PROMPT': 'flesh-shell', 'MARROW_SPEED': path, 'DYLD_INSERT_LIBRARIES': KEEP + '/probe.dylib'}
+             'MARROW_STORE': self.home + '/store', 'MARROW_PROMPT': 'flesh-shell'}
         size = CELLS
         if env == 'ghostty':
-            a = [KEEP + '/Ghostty.app/Contents/MacOS/ghostty', '--config-default-files=false', f'--window-width={size[0]}', f'--window-height={size[1]}', '--window-save-state=never', '--auto-update=off',
+            a = [*host.GHOSTTY, '--config-default-files=false', f'--window-width={size[0]}', f'--window-height={size[1]}',
                  '--confirm-close-surface=false', '--cursor-style-blink=false', '--shell-integration-features=no-cursor', f'--working-directory={self.home}/work', f'--command={shell}']
         elif env == 'bterm':
             open(self.home + '/bterm.toml', 'w').write('cursor_blink = false\nconfirm_close = false\n')
             a = [KEEP + '/bterm-' + BLOOD_TAG, '--config', self.home + '/bterm.toml', '--cols', str(size[0]), '--rows', str(size[1]), '--dir', self.home + '/work']
         else: a = [os.environ.get('MARROW', ROOT + '/app/build/marrow')]
-        self.began = now()
-        self.p = sp.Popen(a, env=e, cwd=self.home + '/work', stdin=sp.DEVNULL, stdout=open(self.home + '/out', 'w'), stderr=sp.STDOUT)
-        try: self.s = listen.accept()[0]
-        except TimeoutError: self.p.kill(); raise RuntimeError(f'the probe didn\'t load into {env}: ' + open(self.home + '/out').read()[-500:])
+        try: self.began, self.p, self.s = host.open_app(self, a, e, path, listen)
+        except BaseException: host.closed(self); raise
         finally: listen.close()
+
+    def start(self, a, e): return sp.Popen(a, env=e, cwd=self.home + '/work', stdin=sp.DEVNULL, stdout=open(self.home + '/out', 'w'), stderr=sp.STDOUT)
+    def printed(self): return open(self.home + '/out').read()[-500:]
 
     def order(self, *a): self.s.sendall(('\t'.join(map(str, a)) + '\n').encode())
     def hear(self, wait):
         """Reads what has arrived, waiting at most this long."""
         if not select.select([self.s], [], [], max(0, wait))[0]: return
         d = self.s.recv(1 << 20)
-        if not d: raise RuntimeError(f'{self.env} closed early')
+        if not d: raise RuntimeError(f'{self.env} closed early: {self.trouble() or self.printed()}')
         *whole, self.buf = (self.buf + d).split(b'\n')
         for l in whole:
             k, *r = l.decode(errors='replace').split(' ', 1); self.seen.append([k] + (r[0].split(' ') if r else []))
+    def trouble(self): return '; '.join(' '.join(x[1:]) for x in self.seen if x[0] == 'X')
     def until(self, test, wait=20):
         end, i = now() + wait, 0
         while True:
@@ -166,6 +151,7 @@ class Window:
         except OSError: pass
         try: self.p.wait(3)
         except sp.TimeoutExpired: self.p.kill()
+        host.closed(self)
 
 def warm_up(envs, work):
     """Opens each app once, uncounted: macOS checks a new app the first time. The others then match the size of
@@ -202,6 +188,7 @@ def typed(w, name, keys=60):
             ready.append((f[1] - k) * 1e3)
             if f[2] > 0: seen.append((f[2] - k) * 1e3)
     w.order('erase', keys + 5); w.rest(.5); w.quiet()
+    if len(seen) < len(ready) / 2: seen = [] # too few to go by: the relay on Linux misses some when frames come close together
     return {name + '.ready': ready, name + '.seen': seen, name + '.matched': [100 * len(ready) / keys]}
 
 def t_typing(w): return typed(w, 'typing')
@@ -274,16 +261,10 @@ def t_scroll(w):
 def t_rest(w):
     # After everything else, so there is plenty of saved output, and typing should be no slower for it.
     got = typed(w, 'typing-later', 40)
-    w.rest(4); a = cpu(w.p.pid); t = now(); w.rest(5); b = cpu(w.p.pid)
-    m = re.search(r'phys_footprint:\s+([\d.]+) (\w+)', sp.run(['footprint', str(w.p.pid)], capture_output=True, text=True).stdout)
+    w.rest(4); a = host.cpu(w.p.pid); t = now(); w.rest(5); b = host.cpu(w.p.pid)
     got['rest.cpu'] = [(b - a) / (now() - t) * 100]
-    if m: got['rest.memory'] = [float(m[1]) * {'KB': 1 / 1024, 'MB': 1, 'GB': 1024}[m[2]]]
+    if m := host.memory(w.p.pid): got['rest.memory'] = [m]
     return got
-def cpu(pid):
-    t = 0
-    for i, x in enumerate(reversed(sh('ps', '-o', 'cputime=', '-p', str(pid)).split(':'))): t += float(x) * 60 ** i
-    return t
-
 # --- the results. (name, heading, unit, better)
 
 ROWS = [('Opening', None), ('start.window', 'Open a window', 'ms'), ('start.line', 'Open it and run a first line', 'ms'),
@@ -308,14 +289,9 @@ def table(res, old=None):
     s = '\n'.join(L) + '\n'
     return re.sub(r'\n### [^\n]*\n\n\|[^\n]*\n\|[-|]*\n(?=\n|$)', '', s).strip()
 
-def locked():
-    r = plistlib.loads(sp.run(['ioreg', '-n', 'Root', '-d1', '-a'], capture_output=True).stdout)
-    return bool(r.get('IOConsoleLocked'))
 def facts(size):
-    g = plistlib.load(open('/Applications/Ghostty.app/Contents/Info.plist', 'rb'))['CFBundleShortVersionString'] if os.path.exists('/Applications/Ghostty.app') else None
     return {'when': time.strftime('%Y-%m-%d %H:%M'), 'marrow': sh('git', '-C', ROOT, 'rev-parse', '--short', 'HEAD') + ('+' if sh('git', '-C', ROOT, 'status', '--porcelain', '--', 'app') else ''),
-            'ghostty': g, 'blood': BLOOD_TAG, 'fish': sh('fish', '--version').split()[-1] if shutil.which('fish') else None, 'macos': sh('sw_vers', '-productVersion'), 'chip': sh('sysctl', '-n', 'machdep.cpu.brand_string'),
-            'on_battery': 'Battery' in sh('pmset', '-g', 'batt').split('\n')[0], 'cells': size}
+            'blood': BLOOD_TAG, 'fish': sh('fish', '--version').split()[-1] if shutil.which('fish') else None, **host.facts(), 'cells': size}
 
 def main():
     global PY
@@ -326,9 +302,9 @@ def main():
     o = p.parse_args(); envs, tests = o.only.split(','), o.tests.split(',')
     if set(envs) - set(ENVS) or set(tests) - set(TESTS): p.error('choose from ' + ', '.join(ENVS) + ' and ' + ', '.join(TESTS))
     prepare(envs)
-    if locked() and not o.even_if_locked: sys.exit('The screen is locked. Nothing is drawn then, so unlock it first.')
+    if host.locked() and not o.even_if_locked: sys.exit('The screen is locked. Nothing is drawn then, so unlock it first.')
     work = tempfile.mkdtemp(prefix='speed-', dir='/tmp') # short, because socket paths must be
-    awake = sp.Popen(['caffeinate', '-dimsu', '-w', str(os.getpid())])
+    awake = host.stay_awake()
     res, problems, size = {e: {} for e in envs}, [], None
     try:
         warm_up(envs, work)
