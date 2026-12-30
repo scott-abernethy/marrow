@@ -126,8 +126,7 @@ fn App.hold_keys(mut app: App, from: u64) needs { Native } {
     let keys = Vec.filled<u8>(65536, 0)
     let n = Native.take(app.terms[from].fd, mut keys)
     let all = std.slice.to_vec(keys[0..n])
-    let unsent = std.mem.replace(mut app.terms[from].tx, [])
-    all.push_bytes(unsent)
+    all.push_bytes(app.unsent(from))
     if app.waiting is .Some(w) { all.push_bytes(w) }
     app.waiting = .Some(all)
     app.release_at = 0
@@ -220,7 +219,7 @@ fn App.ended(mut app: App, i: u64, status: i64, changed: bool) needs { Native, s
 fn App.let_go(mut app: App, i: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     app.terms[i].free = true
     app.terms[i].shown = true
-    if app.waiting is .None { app.waiting = .Some(std.mem.replace(mut app.terms[i].tx, [])) }
+    if app.waiting is .None { app.waiting = .Some(app.unsent(i)) }
     app.back(0, "")
     if !app.flesh.on { app.hold(std.sys.Clock.now()) }
     app.session.failures = 0

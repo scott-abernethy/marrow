@@ -76,7 +76,9 @@ pub struct Term {
     pane: Vec<ui.terminal.PaneState> = []
     marks: core.Splitter
     /// Bytes the terminal wasn't ready to accept.
+    /// What is still to be sent to it. The first `sent` bytes have been.
     tx: Vec<u8> = []
+    sent: u64 = 0
     ended: bool = false
     /// Names its files: its number, or a letter and a number when it is running a card again.
     name: str = ""
@@ -549,10 +551,23 @@ fn App.send(mut app: App, i: u64, b: [u8]) needs { Native } {
 }
 
 fn App.flush(mut app: App, i: u64) needs { Native } {
-    if app.terms[i].tx.len() == 0 { return }
+    let len = app.terms[i].tx.len()
+    if len == 0 { return }
+    let n = Native.write(app.terms[i].fd, app.terms[i].tx[app.terms[i].sent..len])
+    if n >= 0 { app.terms[i].sent += n.to_u64() }
+    if n >= 0 && app.terms[i].sent < len {
+        // It takes about 1 KB at a time, so waiting for a set time after each would make a big paste very slow.
+        Native.room(app.terms[i].fd)
+        return
+    }
+    let _ = app.unsent(i)
+}
+
+/// Takes back what a terminal hasn't been sent yet.
+fn App.unsent(mut app: App, i: u64) -> Vec<u8> {
+    let from = std.mem.replace(mut app.terms[i].sent, 0)
     let tx = std.mem.replace(mut app.terms[i].tx, [])
-    let n = Native.write(app.terms[i].fd, tx)
-    if n >= 0 && n.to_u64() < tx.len() { app.terms[i].tx = std.slice.to_vec(tx[n.to_u64()..tx.len()]) }
+    if from == 0 { tx } else { std.slice.to_vec(tx[from..tx.len()]) }
 }
 
 /// Sends the user's keys, unless the terminal they are for isn't ready.

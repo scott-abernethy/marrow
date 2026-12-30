@@ -79,8 +79,8 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | Fork the shell onto a new PTY for each command | Rejected, because it is too fragile. The app used it at first |
 | Marrow owns the session, and runs each command in a fresh copy of the user's shell | Decided. [In use for zsh](session.md#in-the-app). The prototype also works for bash and fish, and [`flesh`](own-prompt.md) uses fish |
 | If that fails, write a Marrow shell | Decided |
-| Marrow draws its own prompt, and carries over only the folder and exported variables | [On trial](own-prompt.md) as `flesh`, which is off by default |
-| Marrow runs the lines too, in a small language modelled on fish's | [Prototype](flesh-shell.md), off by default. Decide after the trial of `flesh` |
+| Marrow draws its own prompt, and carries over only the folder and exported variables | Built as [`flesh`](own-prompt.md), which is off by default |
+| Marrow runs the lines too, in a small language modelled on fish's | [On trial](flesh-shell.md) as `flesh-shell` since 31 December 2026, off by default |
 | Keep that language in this repo for now | Decided. It changes together with the window, and nothing else uses it |
 | Give that language its own package, and perhaps later its own repo | To evaluate, if it survives the trial. The package would sit beside `lang` and hold the code that runs lines, now in `app/marrow`. A repo makes sense only if another program wants it, or people want to run its scripts without Marrow |
 | Save command output to disk by default, on this machine only | Decided |

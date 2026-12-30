@@ -592,6 +592,14 @@ def own_terminals(r):
     yield 'own shell: and lines start with ordinary settings', [i for i in (1, 3, 5) if '-icanon' in o[i] or '-echo ' in o[i]], []
 
 @own
+def own_long_input(r):
+    # Far more than a terminal takes at once, and the program wants only some of it.
+    text = ''.join(f'{i:05} ' for i in range(2000))
+    r.drive(f'idle\ntype stty raw -echo; dd bs=1 count=12000 of=got 2>/dev/null; stty sane\nenter\nwait 700\ntype {text}echo rest\nenter\nwait 1500\nidle\n')
+    yield 'own shell: a program gets all of a long input', open(r.home + '/got').read() == text, True
+    yield 'own shell: and what it leaves goes to the prompt', (r.cmds()[-1]['input'], last(r)), ('echo rest', 'rest\n')
+
+@own
 def own_typing(r):
     r.drive('idle\ntype for i in 1 2\nenter\ntype echo $i\nenter\ntype end\nenter\nidle\n'); yield 'own shell: Return goes on with an unfinished line', (r.cmds()[-1]['input'], last(r)), ('for i in 1 2\necho $i\nend', '1\n2\n')
     s = r.drive('idle\ntype set P 1; sleep 0.8 | cat; set Q 2\nenter\nwait 400\nkey 122 CTRL\nwait 400\nbadges\n' + typed('echo "[$P$Q]"')[5:] + 'type fg\nenter\nwait 1500\nidle\n' + typed('echo "[$P$Q]"')[5:])
@@ -739,7 +747,7 @@ def go(t):
 fleshed = [flesh_lines, flesh_state, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again] if FISH else []
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH: print('skipped: flesh in fish, which needs fish')
-owned = [own_state, own_together, own_terminals, own_typing] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
+owned = [own_state, own_together, own_terminals, own_long_input, own_typing] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
 tests = fleshed + owned + [unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, together, inline, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0

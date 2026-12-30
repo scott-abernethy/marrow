@@ -1,6 +1,6 @@
 # flesh's own shell
 
-**Status:** a prototype, built on 30 December 2026. It is off by default, and nobody has used it for real work.
+**Status:** a prototype, built on 30 December 2026. It is off by default, and on trial in daily use since 31 December 2026.
 
 [`flesh`](own-prompt.md) runs each line in a fresh fish, so `set FOO bar` is forgotten by the next line. Here Marrow runs the lines itself. The language is modelled on fish's, so there is little new to learn.
 

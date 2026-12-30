@@ -227,11 +227,22 @@ static void change(int fd, int what) {
     struct epoll_event ev = { .events = EPOLLIN, .data.u64 = (uint32_t)fd };
     epoll_ctl(kq, what, fd, &ev);
 }
+/* Wakes the window once, when a terminal that was full can take more. */
+void marrow_room(int32_t fd) {
+    struct epoll_event ev = { .events = EPOLLIN | EPOLLOUT, .data.u64 = (uint32_t)fd };
+    epoll_ctl(kq, EPOLL_CTL_MOD, fd, &ev); /* fails if paused, and then the window looks again by itself */
+}
 #else
 enum { START = EV_ADD, PAUSE = EV_DISABLE, RESUME = EV_ENABLE, STOP = EV_DELETE };
 static void change(int fd, int what) {
     struct kevent ev;
     EV_SET(&ev, fd, EVFILT_READ, what, 0, 0, NULL);
+    kevent(kq, &ev, 1, NULL, 0, NULL);
+}
+/* Wakes the window once, when a terminal that was full can take more. */
+void marrow_room(int32_t fd) {
+    struct kevent ev;
+    EV_SET(&ev, fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, NULL);
     kevent(kq, &ev, 1, NULL, 0, NULL);
 }
 #endif
@@ -393,7 +404,10 @@ static int wait_once(void) {
         int fd = (int)(uint32_t)ev[i].data.u64;
         char skip[4096];
         if (ev[i].data.u64 & A_FILE) while (read(fd, skip, sizeof skip) > 0) {}
-        else collect(fd);
+        else {
+            if (ev[i].events & EPOLLOUT) change(fd, EPOLL_CTL_MOD); /* once is enough */
+            if (ev[i].events & ~(uint32_t)EPOLLOUT) collect(fd);
+        }
     }
 #else
     struct kevent ev[16];
