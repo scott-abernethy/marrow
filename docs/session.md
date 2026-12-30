@@ -81,6 +81,8 @@ The code is in [`session.blood`](../app/marrow/session.blood) and [`app/shell`](
 
 Almost all of it is comparing the shell's state before and after a line: 1,800 functions and 200 variables here. Programs can't change the shell, and see only what they inherit, so for the first kind of line Marrow compares just exported variables, the folder, limits, aliases and options. It does this only when it is sure. Other changes wait for the next full comparison.
 
+`cd` can't be skipped the same way, because it runs `chpwd` hooks, and those can change anything. Each comparison takes about 14 ms with this setup: functions 4.5, variables 7 and key bindings 2. Doing a practice comparison first, to wake the processor, made no measurable difference.
+
 After a short pause, the processor slows down and the comparison takes about twice as long, so timings taken in a tight loop look too good.
 
 **The prompt doesn't wait.** When a program has run for 80 ms without wanting the keyboard, Marrow tells the prompt shell that the line is over, and starts the next runner. What the line changes is sent to the prompt shell through another pipe when it ends, and loaded while the user edits. See [Keep typing while a command runs](step-2.md#keep-typing-while-a-command-runs).

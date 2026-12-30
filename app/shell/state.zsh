@@ -11,7 +11,7 @@ typeset -g +x _mw_key="$(<$_mw_dir/key.${MARROW_RUN:-0})"
 command rm -f $_mw_dir/key.${MARROW_RUN:-0}
 typeset -gA _mw_f0 _mw_a0 _mw_g0 _mw_s0 _mw_h0 _mw_o0 _mw_o1 _mw_o2 _mw_own _mw_m0
 typeset -g _mw_d0 _mw_u0 _mw_e0 _mw_e1 _mw_vt1 _mw_x1 _mw_as _mw_tf _mw_ta _mw_te
-typeset -ga _mw_tv _mw_x0 _mw_t0 _mw_t1 _mw_vt0 _mw_l0 _mw_fs; typeset -gaU _mw_n0 _mw_n1
+typeset -ga _mw_types _mw_tv _mw_x0 _mw_t0 _mw_t1 _mw_vt0 _mw_l0 _mw_fs; typeset -gaU _mw_n0 _mw_n1
 # Shell variables with special meaning that people do set. The rest belong to one shell.
 typeset -ga _mw_special=(PATH FPATH CDPATH MANPATH MODULE_PATH FIGNORE IFS PS1 PS2 PS3 PS4 RPS1 RPS2 PSVAR SPROMPT WORDCHARS
   KEYTIMEOUT HOME TERM TERMINFO LANG LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_NUMERIC LC_TIME HISTSIZE SAVEHIST HISTCHARS
@@ -19,7 +19,10 @@ typeset -ga _mw_special=(PATH FPATH CDPATH MANPATH MODULE_PATH FIGNORE IFS PS1 P
 
 _mw_names() { # the variables that are part of the session, in _mw_n1
   emulate -L zsh -o extended_glob
-  local -a _mw_all=(${(k)parameters})
+  # The answer depends only on which variables there are and their types, and usually those are as before.
+  local -a _mw_all=("${(j: :)${(@kv)parameters[(I)^_mw_*]}}")
+  (( ${#_mw_all:|_mw_types} )) || return 0
+  _mw_types=("$_mw_all[1]") _mw_all=(${(k)parameters})
   _mw_n1=(${(k)parameters[(R)^*(local|special|undefined)*]} ${_mw_special:*_mw_all})
   _mw_n1=(${(o)_mw_n1:#(_mw_*|_|MARROW_*|SHLVL|PWD|OLDPWD|TTY|HISTCMD|RPROMPT|PROMPT|compstate|widgets|[^A-Za-z_]*)})
 }
