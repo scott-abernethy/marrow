@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.svg">
-  <img src="brand/logo-light.svg" alt="Marrow: a slice of bone, its thick shell packed with small round cells" width="420">
+  <img src="brand/logo-light.svg" alt="Marrow: a slice of bone, its thick shell packed with small round cells, on a slate blue tile" width="420">
 </picture>
 
 Marrow is a fast, experimental terminal built around commands and their results, not a stream of characters. Written in Blood, for macOS first.

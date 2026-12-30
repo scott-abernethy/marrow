@@ -74,12 +74,10 @@ def fullest(hollow, sizes, gap, seed, tries=12):
     return max(packs, key=lambda t: sum(r * r for _, _, r, _ in t))
 
 
-def mark(hollow, sizes, gap, seed, edge=None):
+def mark(hollow, sizes, gap, seed):
     cells = fullest(hollow, sizes, gap, seed)
-    def slab(grow, color):
-        return "".join(f'<path d="{SHELL.path(grow)}" transform="translate(0 {y})" fill="{color}"/>'
-                       for y in range(THICK, -1, -11))
-    return (f'<g transform="translate(0 {-THICK // 2})">{slab(9, edge) if edge else ""}{slab(0, SIDE)}'
+    slab = "".join(f'<path d="{SHELL.path()}" transform="translate(0 {y})" fill="{SIDE}"/>' for y in range(THICK, -1, -11))
+    return (f'<g transform="translate(0 {-THICK // 2})">{slab}'
             f'<path d="{SHELL.path()}" fill="{BONE}"/><path d="{hollow.path(9)}" fill="{LIP}"/>'
             f'<path d="{hollow.path()}" fill="{CAVITY}"/>{dots(cells)}</g>')
 
@@ -165,23 +163,23 @@ def wordmark(color, x):
     return f'<path d="{path}" fill="none" stroke="{color}" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>', x - 46
 
 
-def logo(mark, color):
+def logo(icon, color):
+    """The app icon beside the name. The view crops the icon to its tile, without the margin macOS wants."""
     word, end = wordmark(color, 0)
-    return svg(f"0 0 {end * 1.7 + 820:.0f} 680", f'<g transform="translate(340 340)">{mark}</g>'
-               f'<g transform="translate(780 255) scale(1.7)">{word}</g>')
+    tile = icon.strip().replace('viewBox="0 0 1024 1024"', 'x="40" y="40" width="600" height="600" viewBox="100 100 824 824"', 1)
+    return svg(f"0 0 {end * 1.7 + 780:.0f} 680", f'{tile}<g transform="translate(740 255) scale(1.7)">{word}</g>')
 
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     fine, mid, wide = mark(marrow(166), FINE, 4, 7), marrow(176), marrow(200)
-    # The icons use fewer, larger cells than the logo, and the small ones fewer still.
+    # The icons use fewer, larger cells than the mark, and the small ones fewer still.
     cells, coarse = fullest(mid, MEDIUM, 5, 21, 40), fullest(wide, COARSE, 7, 90)
     beads, red = fullest(wide, BEADS, 4, 30, 80), ("#E8505B", "#7A1226")
-    # Ivory vanishes on white, so the logo for light backgrounds has a dark edge.
-    edged = mark(marrow(166), FINE, 4, 7, INK_DARK)
-    art = {"icon": icon(mid, cells, .94), "icon-small": icon(wide, coarse),
+    app = icon(mid, cells, .94)
+    art = {"icon": app, "icon-small": icon(wide, coarse),
            "icon-stylized": icon(wide, beads, .94, red, True), "icon-stylized-small": icon(wide, coarse, 1, red, True),
            "mark": svg("-360 -360 720 720", fine),
-           "logo-dark": logo(fine, INK_LIGHT), "logo-light": logo(edged, INK_DARK)}
+           "logo-dark": logo(app, INK_LIGHT), "logo-light": logo(app, INK_DARK)}
     for name, text in art.items():
         (OUT / f"{name}.svg").write_text(text)
