@@ -137,4 +137,4 @@ _mw_escape() {
   REPLY=${1//(#m)[[:cntrl:];%]/%${(l:2::0:)$(( [##16] #MATCH ))}}
 }
 # Made now, while the umask is Marrow's: the user's may not let these be read back.
-for _mw_k in um ed lim line; do : >| $_mw_dir/$_mw_k.$_mw_me; done; unset _mw_k
+for _mw_k in um ed lim; do : >| $_mw_dir/$_mw_k.$_mw_me; done; unset _mw_k

@@ -9,6 +9,8 @@ const WATCHING_W: f32 = 90.0
 /// The bar is also the title bar, so its left end belongs to the close, minimise and zoom buttons.
 const BUTTONS_W: f32 = 84.0
 const HEAD: f32 = 30.0
+priv const ASK_HEAD: f32 = 24.0
+priv const ASK_ROWS: u64 = 4
 const GAP: f32 = 8.0
 const CLOSED_ROWS: u64 = 12
 const ACTION_W: f32 = 58.0
@@ -26,6 +28,10 @@ pub struct Layout {
     cut: f32 = 0.0
     total: f32 = 0.0
     prompt_h: f32 = 0.0
+    /// The part of it that says another command needs an answer.
+    notice_h: f32 = 0.0
+    /// Rows shown of a command that has the input area.
+    ask_rows: u64 = 0
     /// A full-screen program has the whole window.
     full: bool = false
 }
@@ -34,7 +40,7 @@ fn App.live(app: App) -> Option<u64> { app.term_at(app.cur) }
 
 fn App.live_cmd(app: App) -> Option<u64> {
     let .Some(i) = app.live() else { return .None }
-    if app.terms[i].phase == .Running { app.find(app.terms[i].cmd) } else { .None }
+    if app.terms[i].phase == .Running && !app.terms[i].free { app.find(app.terms[i].cmd) } else { .None }
 }
 
 priv fn App.live_rows(app: App, with_cursor: bool) -> u64 {
@@ -50,22 +56,28 @@ fn App.shows_git(app: App, c: u64) -> Option<u64> {
     if app.cmds[c].git is .Some(g) { .Some(std.num.max(1, g.changes.len()) + 1) } else { .None }
 }
 
+/// The last rows of a command that has the input area are shown there, and not in its card.
+fn App.asked_rows(app: App, i: u64) -> u64 {
+    if app.query is .Some(_) || app.terms[i].fd != app.cur || !app.terms[i].free { return 0 }
+    if app.terms[i].pane.get_view(0) is .Some(p) { std.num.min(ASK_ROWS, used_rows(p, true)) } else { 0 }
+}
+
 /// The rows a run in progress needs. It starts as tall as the last result, so the list keeps still.
 fn App.run_rows(app: App, c: u64) -> Option<u64> {
     let .Some(r) = app.run_at(app.cmds[c].rec.id) else { return .None }
-    let p = app.runs[r].pane[0]
+    let .Some(p) = app.terms[r].pane.get_view(0) else { return .None }
     let used = if p.term.scrollback_len() > 0 { app.rows } else { used_rows(p, true) }
     if p.term.is_alt_screen() { return .Some(used) }
     let least: u64 = 0
-    if app.find(app.runs[r].root) is .Some(f) {
+    if app.find(app.terms[r].root) is .Some(f) {
         let i = c
         // The run before this one is the last finished record of the same card.
         while i > f {
             i -= 1
-            if i == f || app.cmds[i].rec.again == app.runs[r].root { least = app.cmds[i].rec.lines; break }
+            if i == f || app.cmds[i].rec.again == app.terms[r].root { least = app.cmds[i].rec.lines; break }
         }
     }
-    .Some(std.num.min(app.cap(c), std.num.max(used, least)))
+    .Some(std.num.min(app.cap(c), std.num.max(used - std.num.min(used, app.asked_rows(r)), least)))
 }
 
 fn App.body_h(app: App, c: u64, live: Option<u64>) -> f32 {
@@ -105,10 +117,14 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
     if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) {
         l.full = app.query is .None && p.term.is_alt_screen() && app.terms[i].phase == .Running
     }
-    if !l.full && app.query is .None && app.at_prompt() {
+    if !l.full && app.query is .None && app.asker() is .Some(i) {
+        l.ask_rows = app.asked_rows(i)
+        l.prompt_h = ASK_HEAD + l.ask_rows.to_f32() * app.look.metrics.cell_h + 18.0
+    } else if !l.full && app.query is .None && app.cur == app.session.home {
         // Keep the last height until the prompt is whole, so the list doesn't jump.
         if app.prompt_ready { app.prompt_rows = std.num.max(1, app.live_rows(true)) }
-        l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + 18.0
+        if app.asking() is .Some(_) { l.notice_h = ASK_HEAD }
+        l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + 18.0 + l.notice_h
     }
     let order = app.order(live)
     // Loading output can change a card's height, so go round again if anything was loaded.
@@ -200,7 +216,6 @@ fn App.step(mut app: App, by: i64) {
     let at = order.len().to_i64()
     for i in 0..order.len() { if app.cmds[order[i]].rec.id == app.selected { at = i.to_i64() } }
     at += by
-    app.typing = false
     if at >= order.len().to_i64() {
         app.selected = ""
         app.up = 0.0
@@ -333,7 +348,7 @@ priv fn draw_card(app: App, s: Spot, live: bool, last: bool, mut v: ui.View<u8>)
                 if live {
                     if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
                 } else if app.run_at(c.rec.id) is .Some(r) {
-                    draw_run(app, app.runs[r].pane[0], body, mut v)
+                    if app.terms[r].pane.get_view(0) is .Some(p) { draw_run(app, p, app.run_rows(s.ix) ?? 0, app.asked_rows(r), mut v) }
                 } else if app.shows_git(s.ix) is .Some(_) {
                     if c.git is .Some(g) { draw_git(g, m, k, mut v) }
                 } else if c.view.get_view(0) is .Some(p) {
@@ -348,13 +363,19 @@ priv fn draw_card(app: App, s: Spot, live: bool, last: bool, mut v: ui.View<u8>)
     }
 }
 
-/// Draws the end of a run's output, when there is more than its card has room for.
-priv fn draw_run(app: App, p: ui.terminal.PaneState, body: f32, mut v: ui.View<u8>) {
+/// Draws the last `rows` rows of a run's output, leaving out the `skip` rows at the very end.
+priv fn draw_run(app: App, p: ui.terminal.PaneState, rows: u64, skip: u64, mut v: ui.View<u8>) {
     let m = app.look.metrics
     let used = if p.term.scrollback_len() > 0 { p.term.rows() } else { used_rows(p, true) }
-    let h = std.f32.max(body, used.to_f32() * m.cell_h + m.pad_y * 2.0)
+    let shown = used - std.num.min(used, skip)
+    let h = m.pad_y + shown.to_f32() * m.cell_h
     let clip = v.style(ui.Style { clip_children: true })
-    v.col("end", ui.Box { h: .Fixed { pt: body }, justify: .End, style: clip }) { mut v =>
+    if shown <= rows {
+        v.col("run", ui.Box { h: .Fixed { pt: h }, style: clip }) { mut v => draw_pane(app, p, mut v) }
+        return
+    }
+    v.rect("above", ui.Box { h: .Fixed { pt: m.pad_y } })
+    v.col("end", ui.Box { h: .Fixed { pt: rows.to_f32() * m.cell_h }, justify: .End, style: clip }) { mut v =>
         v.col("run", ui.Box { h: .Fixed { pt: h }, style: clip }) { mut v => draw_pane(app, p, mut v) }
     }
 }
@@ -373,13 +394,14 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     let c = app.cmds[ix]
     let r = c.rec
     // A watch runs too often for its colour to follow.
-    let busy = if app.run_of(root_of(r)) is .Some(i) { !app.runs[i].watch } else { false }
+    let busy = if app.run_of(root_of(r)) is .Some(i) { !app.terms[i].watch } else { false }
     let x: f32 = app.look.metrics.pad_x
     let color = if live || busy || r.state == .Running { k.blue } else if r.state == .Lost { k.amber } else if r.failed() { k.red } else { k.green }
     if r.source == .Agent {
         put(mut v, "Agent", x, 0.0, 40.0, HEAD, k.dim, 11.5, ui.FACE_MEDIUM)
         x += 42.0
     }
+    let here = if app.asker() is .Some(i) { app.terms[i].cmd == r.id } else { false }
     let acts = app.acts(ix)
     let buttons = if picked && !live { ACTION_W * acts.len().to_f32() + 10.0 } else { 0.0 }
     let (notes, time) = status_text(app, c, live, busy)
@@ -395,7 +417,7 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     }
     if buttons > 0.0 {
         for i in 0..acts.len() {
-            put(mut v, act_label(acts[i], c.open, app.typing), action_x(app.win_w, acts.len(), i), 0.0, ACTION_W, HEAD, if acts[i] == .Delete { k.red } else { k.blue }, 12.0, ui.FACE_MEDIUM)
+            put(mut v, act_label(acts[i], c.open, here), action_x(app.win_w, acts.len(), i), 0.0, ACTION_W, HEAD, if acts[i] == .Delete { k.red } else { k.blue }, 12.0, ui.FACE_MEDIUM)
         }
     }
 }
@@ -409,6 +431,7 @@ priv fn act_label(a: Act, open: bool, typing: bool) -> str {
         .Unwatch | .Stop => "Stop"
         .Faster => "Faster"
         .Slower => "Slower"
+        .Resume => "Resume"
         .Type => if typing { "Leave" } else { "Type" }
         .Reuse => "Reuse"
         .Pipe => "Pipe"
@@ -423,7 +446,10 @@ priv fn every_text(s: u64) -> str { if s < 60 { "every ${s} s" } else { "every $
 /// What is always worth saying about a command, and then how long it took and when it ran.
 priv fn status_text(app: App, c: Cmd, live: bool, busy: bool) -> (str, str) {
     let r = c.rec
-    if app.typing && busy && r.id == app.selected { return ("typing here", "") }
+    if app.run_at(r.id) is .Some(i) {
+        if app.terms[i].fd == app.cur { return ("typing here", "") }
+        if app.terms[i].asking { return ("needs an answer", "") }
+    }
     if live || busy || r.state == .Running { return ("running", "") }
     if r.state == .Lost { return ("interrupted", c.when.clone()) }
     let notes: Vec<str> = []
@@ -462,12 +488,38 @@ priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, k: Colors, mut v
     }
 }
 
+priv fn App.input_of(app: App, i: u64) -> str {
+    if app.find(app.terms[i].cmd) is .Some(c) { app.cmds[c].rec.input.clone() } else { "" }
+}
+
+/// Says which command something is about, and the key that moves the keyboard.
+priv fn draw_notice(app: App, i: u64, what: str, does: str, color: u32, mut v: ui.View<u8>) {
+    let k = app.colors()
+    let m = app.look.metrics
+    let input = fit(app.input_of(i), std.f32.max(8.0, (app.win_w - 360.0) / m.cell_w).to_u64())
+    put(mut v, input, m.pad_x, 0.0, app.win_w - 340.0, ASK_HEAD, color, 12.0, app.look.bold)
+    put(mut v, what, m.pad_x + (input.len() + 2).to_f32() * m.cell_w * 0.93, 0.0, 160.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR)
+    put(mut v, "${if on_mac() { "Cmd-Return" } else { "Ctrl-Shift-Return" }} $does", app.win_w - 234.0, 0.0, 220.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR, .Right)
+}
+
+/// A command that has the input area: the end of its output, where its question is.
+priv fn draw_question(app: App, i: u64, mut v: ui.View<u8>) {
+    let m = app.look.metrics
+    v.stack("asker", ui.Box { h: .Fixed { pt: ASK_HEAD } }) { mut v => draw_notice(app, i, "", "for the prompt", app.colors().blue, mut v) }
+    if app.terms[i].pane.get_view(0) is .Some(p) { draw_run(app, p, app.layout.ask_rows, 0, mut v) }
+}
+
 priv fn draw_prompt(app: App, mut v: ui.View<u8>) {
     let k = app.colors()
     let l = app.layout
     let clip = v.style(ui.Style { clip_children: true })
     v.col("prompt", ui.Box { h: .Fixed { pt: l.prompt_h }, style: clip }) { mut v =>
         fill(mut v, 0.0, 0.0, app.win_w, 1.0, k.line, 0.0)
+        if app.asker() is .Some(i) {
+            draw_question(app, i, mut v)
+            return
+        }
+        if l.notice_h > 0.0 && app.asking() is .Some(i) { v.stack("notice", ui.Box { h: .Fixed { pt: l.notice_h } }) { mut v => draw_notice(app, i, "needs an answer", "to answer", k.amber, mut v) } }
         v.rect("space", ui.Box { h: .Fixed { pt: 6.0 } })
         if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
     }

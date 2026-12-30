@@ -63,6 +63,31 @@ pub struct Term {
     /// Bytes the terminal wasn't ready to accept.
     tx: Vec<u8> = []
     ended: bool = false
+    /// Names its files: its number, or a letter and a number when it is running a card again.
+    name: str = ""
+    /// The prompt is free while this runs, so it has the keys only if `cur` says so.
+    free: bool = false
+    /// The first run of the card this is running again. Empty for an ordinary line.
+    root: str = ""
+    begun_at: u64 = 0
+    output_at: u64 = 0
+    printed: bool = false
+    /// Shown in its card. A card that is running again keeps its last result for a moment.
+    shown: bool = false
+    /// Started by a watch, which only keeps a result that differs, and until then keeps it here.
+    watch: bool = false
+    out: Vec<u8> = []
+    /// What it was last seen doing with the keyboard, and when it last wanted it: see runs.blood.
+    asking: bool = false
+    wanted_at: u64 = 0
+    /// The program that took over the screen or keyboard. It keeps them until it ends.
+    owner: i32 = 0
+    /// The user took the keys away, so it doesn't get them again unless they say so.
+    left: bool = false
+    /// Stop has been pressed once, so pressing it again ends it by force.
+    stopping: bool = false
+    /// Forget it entirely.
+    discard: bool = false
 }
 
 pub struct Look {
@@ -88,9 +113,11 @@ pub struct App {
     up: f32 = 0.0
     layout: Layout = Layout {}
     selected: str = ""
-    /// Keys go to the selected card, which is running again.
-    typing: bool = false
-    runs: Vec<Run> = []
+    /// Something has been typed at this prompt.
+    touched: bool = false
+    /// When a command took the keys by itself.
+    taken_at: u64 = 0
+    looked_at: u64 = 0
     watches: Vec<Watch> = []
     /// The card to run again, once the event is dealt with.
     wanted: str = ""
@@ -198,7 +225,7 @@ priv fn App.sweep(mut app: App) needs { Native, std.sys.Clock, std.sys.Fs } {
     }
 }
 
-priv fn App.close_file(mut app: App, c: u64) needs { Native } {
+fn App.close_file(mut app: App, c: u64) needs { Native } {
     Native.close(app.cmds[c].file)
     app.cmds[c].file = -1
 }
@@ -226,7 +253,10 @@ priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Na
         }
         .Mark(.Start) => {
             app.terms[i].begun = true
-            app.release()
+            app.terms[i].begun_at = now
+            app.terms[i].wanted_at = now
+            // Keys stay held until it is known whether the line wants them: see `App.look`.
+            if !app.terms[i].root.is_empty() && app.find(app.terms[i].cmd) is .Some(c) { app.cmds[c].rec.started_ms = now_ms() }
         }
         .Mark(.Done { status, changed }) => app.ended(i, status, changed)
         .Mark(.Prompt) => {
@@ -239,7 +269,8 @@ priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Na
         .Mark(.Edit) => {
             app.prompt_ready = true
             app.held_until = 0
-            app.release()
+            app.touched = false
+            if app.cur == app.session.home { app.release() }
             app.dirty = true
         }
         .Mark(.Ready) => app.ready()
@@ -252,14 +283,16 @@ priv fn App.output(mut app: App, i: u64, b: [u8], now: u64) needs { Native, std.
     if phase == .Empty || (phase == .Running && !app.terms[i].begun) { return }
     if phase == .Running || phase == .Left {
         if app.find(app.terms[i].cmd) is .Some(c) {
-            app.keep(c, b)
+            app.terms[i].printed = true
+            app.terms[i].output_at = now
+            if app.terms[i].watch { app.keep_watch(i, c, b) } else { app.keep(c, b) }
             if phase == .Left && !app.cmds[c].private { app.cmds[c].view = [] }
         }
     }
     let actions: Vec<ui.terminal.PaneAction> = []
     if app.terms[i].pane.len() > 0 { app.terms[i].pane[0].feed_deferred(b, now, mut actions) }
     app.act(i, move actions)
-    app.dirty = true
+    if !app.terms[i].free || app.terms[i].shown { app.dirty = true }
 }
 
 /// Saves output as it arrives, so a crash loses nothing that was on screen.
@@ -285,7 +318,6 @@ fn App.start(mut app: App, i: u64, id: str, private: bool, cwd: str, input: str)
     }
     c.face = app.cmds.len()
     app.cmds.push(c)
-    app.typing = false
     app.welcome = false
     app.terms[i].phase = .Running
     app.terms[i].cmd = id.clone()
@@ -308,6 +340,8 @@ fn App.finish(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std
         if app.cmds[c].private {
             hide_cursor(mut pane[0])
             app.cmds[c].view = move pane
+        } else {
+            app.cmds[c].view = []
         }
     }
     if !app.cmds[c].private { app.store.save(app.cmds[c].rec) }
@@ -363,6 +397,7 @@ fn App.keys(mut app: App, b: [u8]) needs { Native } {
         all.push_bytes(b)
         app.waiting = .Some(all)
     } else if app.live() is .Some(i) {
+        if app.cur == app.session.home && b.len() > 0 { app.touched = true }
         app.send(i, b)
     }
 }
@@ -483,10 +518,6 @@ fn App.apply_size(mut app: App) needs { Native } {
         if app.terms[i].phase == .Left { continue }
         Native.resize(app.terms[i].fd, rows.to_u32(), cols.to_u32())
         if app.terms[i].pane.len() > 0 { let _ = set_size(mut app.terms[i].pane[0], app.look.metrics, rows, cols) }
-    }
-    for i in 0..app.runs.len() {
-        Native.resize(app.runs[i].fd, rows.to_u32(), cols.to_u32())
-        let _ = set_size(mut app.runs[i].pane[0], app.look.metrics, rows, cols)
     }
     for i in 0..app.cmds.len() { if !app.cmds[i].private { app.cmds[i].view = [] } }
     app.dirty = true

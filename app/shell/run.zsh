@@ -61,8 +61,14 @@ _mw_end() {
   local _mw_x; builtin read -r _mw_x < $_mw_dir/go.$_mw_gen
   # Stay for any jobs. Without the trap, a job killed by Ctrl-C would also end this loop.
   TRAPINT() { return 0 }
+  local _mw_go; exec {_mw_go}<>$_mw_dir/go.$_mw_gen
   while (( $#jobstates )); do
-    { zselect -t 20 } always { TRY_BLOCK_ERROR=0 TRY_BLOCK_INTERRUPT=0 }
+    {
+      if builtin read -t 0.2 -r -u $_mw_go _mw_x; then # Marrow asks for the paused job to go on
+        builtin fg %${${(onk)jobstates}[-1]}
+        _mw_mark "done;$?;0"
+      fi
+    } always { TRY_BLOCK_ERROR=0 TRY_BLOCK_INTERRUPT=0 }
   done
   builtin kill -KILL $$ # not "exit", which would run the user's exit hooks after every command
 }
@@ -77,7 +83,7 @@ _mw_wait() {
   # Marrow sends the last status, this command's ID, and any changes the prompt shell made since.
   local _mw_x; IFS=' ' builtin read -r _mw_last MARROW_ID _mw_x < $_mw_dir/go.$_mw_gen
   export MARROW_ID
-  _mw_line=$(<$_mw_dir/line.prompt)
+  _mw_line=$(<$_mw_dir/line.$_mw_gen)
   [[ -z $_mw_x ]] || { _mw_load $_mw_x; _mw_late=1 }
 }
 typeset -g _mw_late= _mw_line= _mw_last=0 _mw_s=0 _mw_theirs= _mw_ours=

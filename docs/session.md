@@ -74,13 +74,15 @@ The code is in [`session.blood`](../app/marrow/session.blood) and [`app/shell`](
 
 **Speed:** with the user's full setup, a command takes 32 to 40 ms longer from start to next prompt than it did with forking (medians of 25 commands, run three times). We haven't tried to reduce it yet.
 
+**The prompt doesn't wait.** When a program has run for 80 ms without wanting the keyboard, Marrow tells the prompt shell that the line is over, and starts the next runner. What the line changes is sent to the prompt shell through another pipe when it ends, and loaded while the user edits. See [Keep typing while a command runs](step-2.md#keep-typing-while-a-command-runs).
+
 **State files** hold the values of shell variables, including any secrets in them. They are in a private folder that is deleted when the window closes. If Marrow itself crashes, the folder stays until the system clears its temporary files.
 
 ## Limits
 
 | What | Why, and what we could do |
 |---|---|
-| `jobs`, `fg` and `wait` don't see earlier jobs | As in step 1, the shell that started a job owns it. Marrow must handle these |
+| `jobs`, `wait` and `fg %1` don't see earlier jobs | As in step 1, the shell that started a job owns it. In the app, Marrow handles `fg` and `bg` on their own |
 | `history` and `fc` find nothing | History is in the prompt shell. Marrow could supply it |
 | Files opened with `exec` close after each command | This worked with forking. We see no fix |
 | `set -e` has no effect on later commands | The prompt shell uses that option to skip lines |
@@ -90,7 +92,7 @@ The code is in [`session.blood`](../app/marrow/session.blood) and [`app/shell`](
 | Handing over a line leaves our command on the screen (bash and fish) | Marrow would hide it, because it shows the command itself |
 | A command that redefines something like `print` could break the hooks | Fixed in the app for `print`, `read` and `kill`. Turning them off with `disable` still breaks it |
 
-**Not tested:** Linux, bash 4 to 5.2, `direnv` itself, a full fish setup with plugins, and long real use.
+**Not tested:** the prototype on Linux, bash 4 to 5.2, `direnv` itself, a full fish setup with plugins, and long real use.
 
 ## Lessons for the app
 
@@ -101,7 +103,7 @@ The code is in [`session.blood`](../app/marrow/session.blood) and [`app/shell`](
 
 ## Decision
 
-Replace forking with this design in the app. Fish and a newer bash were the most likely to break it, and they didn't. This is done for zsh on macOS. Linux still has to be checked.
+Replace forking with this design in the app. Fish and a newer bash were the most likely to break it, and they didn't. This is done for zsh. The app's tests pass on Linux too.
 
 **If it doesn't work out, the next choice is our own shell**, not forking and not one shared terminal. Little would be wasted, because a Marrow shell would need the same parts: Marrow owning the session, a terminal for each command, and jobs and history handled by Marrow. It would also still run existing scripts in the shell they were written for.
 

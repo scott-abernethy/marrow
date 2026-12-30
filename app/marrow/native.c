@@ -11,6 +11,7 @@
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
@@ -22,6 +23,7 @@
 #ifdef __linux__
 #include <sys/epoll.h>
 #include <sys/inotify.h>
+#include <sys/syscall.h>
 #else
 #include <mach-o/dyld.h>
 #include <objc/message.h>
@@ -93,6 +95,58 @@ int32_t marrow_ended(int32_t pid) {
     do r = waitpid(pid, &st, WNOHANG); while (r < 0 && errno == EINTR);
     if (r == 0) return -1;
     return r < 0 ? 0 : WIFSIGNALED(st) ? 256 + WTERMSIG(st) : WEXITSTATUS(st);
+}
+/* What the program in a terminal is doing with the keyboard, as bits: 1 it takes single keys, 2 typing is
+   hidden, 4 it is waiting for a line, 8 it is a program and not the shell itself, 16 it belongs to someone
+   else (such as root), so we can't see whether it is waiting. *group says which program. */
+#ifdef __linux__
+static int reads_tty(int pid, int group, int *unknown) {
+    char path[64], text[512], link[64];
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    FILE *f = fopen(path, "re");
+    if (!f) return 0;
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    int pgrp = 0;
+    char *end = strrchr(text, ')'); /* the name can hold anything */
+    if (end && sscanf(end + 1, " %*c %*d %d", &pgrp) == 1 && pgrp == group) {
+        long call = -1;
+        unsigned long from = 0;
+        snprintf(path, sizeof path, "/proc/%d/syscall", pid);
+        if ((f = fopen(path, "re"))) { if (fscanf(f, "%ld %lx", &call, &from) != 2) call = -1; fclose(f); }
+        else if (errno == EACCES || errno == EPERM) *unknown = 1;
+        if (call == SYS_read || call == SYS_splice) { /* newer versions of cat use splice */
+            snprintf(path, sizeof path, "/proc/%d/fd/%lu", pid, from);
+            ssize_t k = readlink(path, link, sizeof link - 1);
+            if (k > 0) { link[k] = 0; if (!strncmp(link, "/dev/pts/", 9) || !strcmp(link, "/dev/tty")) return 1; }
+        }
+    }
+    snprintf(path, sizeof path, "/proc/%d/task/%d/children", pid, pid);
+    if (!(f = fopen(path, "re"))) return 0;
+    int kid, found = 0;
+    while (!found && fscanf(f, "%d", &kid) == 1) found = reads_tty(kid, group, unknown);
+    fclose(f);
+    return found;
+}
+#endif
+int32_t marrow_asks(int32_t fd, int32_t pid, int32_t *group) {
+    struct termios t;
+    int bits = 0;
+    *group = tcgetpgrp(fd);
+    if (tcgetattr(fd, &t) == 0) bits = !(t.c_lflag & ICANON) ? 1 : !(t.c_lflag & ECHO) ? 2 : 0;
+#ifdef __linux__
+    int unknown = 0;
+    if (reads_tty(pid, *group, &unknown)) bits |= 4;
+    else if (unknown) bits |= 16;
+#endif
+    return bits | (*group > 0 && *group != pid ? 8 : 0);
+}
+/* Ends everything in a terminal at once. */
+void marrow_kill(int32_t fd, int32_t pid) {
+    pid_t g = tcgetpgrp(fd);
+    if (g > 1 && g != pid) kill(-g, SIGKILL);
+    if (pid > 1) kill(-pid, SIGKILL);
 }
 /* Takes back keys that were sent to a terminal and not read by anything there. */
 uint64_t marrow_take(int32_t m, uint8_t *b, size_t n) {
@@ -197,7 +251,6 @@ void marrow_resize(int32_t fd, uint32_t rows, uint32_t cols) {
     ioctl(fd, TIOCSWINSZ, &ws);
 }
 void marrow_nonblock(int32_t fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
-int32_t marrow_dup(int32_t fd) { return fcntl(fd, F_DUPFD_CLOEXEC, 0); }
 void marrow_close(int32_t fd) {
     if (fd < 0) return;
     pthread_mutex_lock(&lock);

@@ -141,6 +141,45 @@ def watching(r):
     c = r.cmds(); yield 'and keeps only results that differ', [r.out(x).strip() for x in c], [str(i) for i in range(ran // 2 + 1)]
     yield 'with nothing left over', len(os.listdir(r.store + '/out')), len(c)
 
+def lines(*lines): return ''.join(f'type {l}\nenter\n' for l in lines)
+def together(r):
+    r.drive('idle\n' + lines('sleep 0.8; echo slow') + 'prompt\n' + lines('echo quick') + 'idle\n')
+    c = r.cmds(); yield 'the prompt comes back while a command runs', (c[1]['ended_ms'] < c[0]['ended_ms'], [r.out(x) for x in c]), (True, ['slow\r\n', 'quick\r\n'])
+    r.drive('idle\n' + lines('mkdir -p far; sleep 0.5; cd far; v=late') + 'prompt\n' + lines('echo $PWD:$v') + 'idle\nwait 300\n' + lines('echo $PWD:$v') + 'idle\n')
+    a, b = [r.out(x).strip().replace(os.path.realpath(r.home), '~') for x in r.cmds()[-2:]]; yield 'what it changes arrives when it ends', (a, b), ('~:', '~/far:late')
+    r.drive('idle\n' + lines('sleep 0.5; cd /usr; v=2') + 'prompt\n' + lines('cd /tmp') + 'idle\nwait 300\n' + lines('echo $PWD:$v') + 'idle\n')
+    yield 'but someone who has moved on stays there', last(r), os.path.realpath('/tmp') + ':2\n'
+    r.drive('idle\n' + lines('sleep 0.3; false') + 'idle\n' + lines('echo $?') + 'idle\n' + lines('x=$(sleep 0.4; echo sub)', 'echo $x') + 'idle\n')
+    c = r.cmds(); yield 'the last status is still right', r.out(c[-3]), '1\r\n'
+    yield 'a shell that is still working keeps its place', r.out(c[-1]), 'sub\r\n'
+    r.drive('idle\n' + lines('sleep 20') + 'prompt\n' + 'type echo no\nkey 99 CTRL\nwait 100\nkey 99 CTRL\nidle\n')
+    c = r.cmds()[-1]; yield 'Ctrl-C clears the line first, and then stops the command', (c['input'], c['exit']), ('sleep 20', 130)
+    t = time.time(); r.drive('idle\n' + lines('sleep 20; exit 4') + 'prompt\n' + lines('exit') + 'wait 3000\n'); yield 'leaving ends what is running', (time.time() - t < 6, r.cmds()[-2]['exit']), (True, 137)
+
+def asks_later(r):
+    r.drive('idle\n' + lines('sleep 0.4; read a; sleep 0.4; echo got $a') + 'prompt\nwait 900\ntype yes\nenter\nprompt\n' + lines('echo free') + 'idle\n')
+    c = r.cmds(); yield 'a question takes the input area, and gives it back', ([x['input'] for x in c][1:], r.out(c[0]).replace('\r', ''), c[1]['ended_ms'] < c[0]['ended_ms']), (['echo free'], 'yes\ngot yes\n', True)
+    r.drive('idle\n' + lines('sleep 0.4; read a; echo got $a') + 'prompt\ntype echo mi\nwait 900\ntype ne\nenter\nwait 200\nkey 13 OWN\ntype sure\nenter\nidle\n')
+    c = r.cmds()[-2:]; yield 'but not from someone who is typing', (c[1]['input'], r.out(c[0]).replace('\r', '')), ('echo mine', 'sure\ngot sure\n')
+    r.drive('idle\n' + lines('cat') + 'wait 400\nkey 13 OWN\nprompt\n' + lines('echo out') + 'wait 200\nkey 13 OWN\ntype in\nenter\nwait 100\nkey 100 CTRL\nidle\n')
+    c = r.cmds()[-2:]; yield 'a key moves the keyboard away and back', (c[1]['input'], r.out(c[0]).replace('\r', '').startswith('in\nin\n')), ('echo out', True)
+    r.drive('idle\n' + lines("stty -echo; read p; stty echo; sleep 0.5; echo len ${#p}") + 'wait 300\ntype hidden\nenter\nprompt\n' + lines('echo x') + 'idle\n')
+    c = r.cmds()[-2:]; yield 'a password goes to what asked for it', (r.out(c[0]).strip(), c[1]['input']), ('len 6', 'echo x')
+
+def asks_unseen(r):
+    # Linux doesn't say what another user's program is waiting for, such as one started with sudo.
+    f = r.home + '/ask.py'; open(f, 'w').write('import ctypes, sys, time\nif sys.platform == "linux": ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\ntime.sleep(0.4)\nprint("got", input("Continue? [Y/n] "))\n')
+    r.drive('idle\n' + lines(f'{sys.executable} {f}') + 'prompt\nwait 1800\ntype sure\nenter\nidle\n')
+    c = r.cmds(); yield 'a question from a program Marrow can\'t look into is noticed', (len(c), r.out(c[0]).split()[-2:]), (1, ['got', 'sure'])
+
+def resumes(r):
+    r.drive('idle\n' + lines('sh -c "sleep 1; echo woke"') + 'prompt\nkey 122 CTRL\nwait 300\n' + lines('echo between') + 'prompt\n' + lines('fg') + 'wait 1600\nidle\n')
+    c = r.cmds(); yield 'fg goes on with a paused command, in its card', ([x['input'] for x in c], c[0]['exit'], 'between' in r.out(c[1])), (['sh -c "sleep 1; echo woke"', 'echo between'], 0, True)
+
+def session_again(r):
+    r.drive(typed('echo $v') + typed('v=set')[5:] + 'key 63232 OWN\nkey 63232 OWN\nkey 13 OWN\nwait 800\n')
+    c = r.cmds(); yield 'running again sees the session', [r.out(x).strip() for x in c if x['input'] == 'echo $v'], ['', 'set']
+
 def big(r):
     r.drive(typed("yes abcdefghijklmnopqrstuvwxyz | head -n 900000", 'echo after'))
     c = r.cmds(); yield 'saved output is capped', (c[0]['bytes'], c[0]['cut'], os.path.getsize(f"{r.store}/out/{c[0]['id']}")), (16777216, True, 16777216)
@@ -294,7 +333,7 @@ def go(t):
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, again, turning, answering, watching, big, restart, agent, ends, resize, grows, settings, places, shell, state, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, again, turning, answering, watching, together, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

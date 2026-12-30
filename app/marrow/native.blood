@@ -3,6 +3,8 @@ namespace marrow
 
 pub extern service Native {
     fn spawn(mut args: [u8], mut env: [u8], rows: u32, cols: u32, mut pid: i32) -> i32 = "marrow_spawn"
+    fn asks(fd: i32, pid: i32, mut group: i32) -> i32 = "marrow_asks"
+    fn kill(fd: i32, pid: i32) = "marrow_kill"
     fn ended(pid: i32) -> i32 = "marrow_ended"
     fn take(fd: i32, mut into: [u8]) -> u64 = "marrow_take"
     fn remember(fd: i32) = "marrow_remember"
@@ -11,7 +13,6 @@ pub extern service Native {
     fn write(fd: i32, bytes: [u8]) -> i64 = "marrow_write"
     fn resize(fd: i32, rows: u32, cols: u32) = "marrow_resize"
     fn nonblock(fd: i32) = "marrow_nonblock"
-    fn dup(fd: i32) -> i32 = "marrow_dup"
     fn close(fd: i32) = "marrow_close"
     fn append(path: [u8]) -> i32 = "marrow_append"
     fn lock(path: [u8]) -> i32 = "marrow_lock"

@@ -34,6 +34,8 @@ fn Store.save(s: Store, r: core.Record) needs { Native } {
     Native.close(lock)
 }
 
+fn Store.save_if(s: Store, r: core.Record, really: bool) needs { Native } { if really { s.save(r) } }
+
 fn Store.load(s: Store) -> Vec<core.Record> needs { std.sys.Fs } {
     core.decode_all(read_text(s.index()))
 }

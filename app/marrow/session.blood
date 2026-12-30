@@ -20,6 +20,10 @@ pub struct Session {
     last: i64 = 0
     /// Where the prompt shell waits for an answer.
     answer: i32 = -1
+    /// Where it hears about changes made by lines that were let go.
+    pokes: i32 = -1
+    /// Runners started for cards that are running again.
+    extra: u64 = 0
     /// The shell to run, and the environment that runners start with.
     shell: str = ""
     env: Vec<str> = []
@@ -36,8 +40,15 @@ const KEYS_NS: u64 = 300_000_000
 /// Starts the runner for the next line, which loads the state while the user types.
 fn App.prepare(mut app: App) needs { Native, std.sys.Fs } {
     let n = app.session.count + 1
+    if app.runner_for("$n") is .Some(i) { app.terms[i].n = n } else { app.session.failures += 1 }
+}
+
+/// Starts a runner, which waits to be given a line. Its files are named after it.
+fn App.runner_for(mut app: App, n: str) -> Option<u64> needs { Native, std.sys.Fs } {
     let dir = app.dir.clone()
-    if !app.session.whole.is_empty() && (try { std.sys.Fs.exists(app.session.whole)? } catch { std.sys.IoError { .. } => false }) {
+    // One that is still loading may be about to read the files that this removes.
+    let loading = app.terms.any({ t => t.free && t.phase == .Running && !t.begun })
+    if !loading && !app.session.whole.is_empty() && (try { std.sys.Fs.exists(app.session.whole)? } catch { std.sys.IoError { .. } => false }) {
         // The runner that wrote it had loaded the others, so nothing needs them now.
         let log: Vec<str> = [app.session.whole.clone()]
         for i in 0..app.session.log.len() {
@@ -49,7 +60,7 @@ fn App.prepare(mut app: App) needs { Native, std.sys.Fs } {
     let env: Vec<str> = []
     for e in app.session.env { env.push(e.clone()) }
     env.push("MARROW_RUN=$n")
-    if app.session.log.len() > COMPACT && app.session.whole.is_empty() {
+    if !loading && app.session.log.len() > COMPACT && app.session.whole.is_empty() {
         app.session.whole = "$dir/whole.$n"
         app.session.whole_len = app.session.log.len()
         env.push("MARROW_FULL=${app.session.whole}")
@@ -57,6 +68,7 @@ fn App.prepare(mut app: App) needs { Native, std.sys.Fs } {
     // Each runner has a key of its own, so one command can't learn the key of a later one.
     let key = random_key()
     std.sys.write_text("$dir/key.$n", key) ?? ()
+    std.sys.write_text("$dir/line.$n", "") ?? () // made now, because the user's umask may be too strict
     std.sys.write_text("$dir/state.$n", std.text.join(app.session.log, "\n")) ?? ()
     let go = Native.pipe(cstr("$dir/go.$n"))
     let args = cstrs([app.session.shell.clone(), "-il"])
@@ -64,17 +76,17 @@ fn App.prepare(mut app: App) needs { Native, std.sys.Fs } {
     let pid: i32 = -1
     let fd = Native.spawn(mut args, mut vars, app.rows.to_u32(), app.cols.to_u32(), mut pid)
     if fd < 0 {
-        app.session.failures += 1
         app.discard(n, go)
-        return
+        return .None
     }
     let _ = Native.watch(fd)
-    app.terms.push(Term { fd, pid, n, go, marks: core.Splitter.new(key) })
+    app.terms.push(Term { fd, pid, name: n.clone(), go, marks: core.Splitter.new(key) })
+    .Some(app.terms.len() - 1)
 }
 
-priv fn App.discard(mut app: App, n: u64, go: i32) needs { Native, std.sys.Fs } {
+priv fn App.discard(mut app: App, n: str, go: i32) needs { Native, std.sys.Fs } {
     Native.close(go)
-    for f in ["key", "state", "go"] { std.sys.Fs.remove("${app.dir}/$f.$n") ?? () }
+    for f in ["key", "state", "go", "line"] { std.sys.Fs.remove("${app.dir}/$f.$n") ?? () }
 }
 
 priv fn App.runner(app: App, n: u64) -> Option<u64> {
@@ -125,9 +137,21 @@ fn App.line(mut app: App, home: u64, n: u64, private: bool, changed: bool, cwd: 
     if changed { app.session.log.push(late.clone()) } else { std.sys.Fs.remove("${app.dir}/late.$n") ?? () }
     app.session.count = n
     app.hold_keys(home)
+    app.hold(std.sys.Clock.now())
     app.terms[home].phase = .Away
     app.terms[home].pane = [app.new_pane(app.rows, app.cols)]
     app.prompt_ready = false
+    if app.resume_word(input) {
+        // Nothing to run, so this runner isn't needed.
+        if app.runner(n) is .Some(i) {
+            app.terms[i].n = 0
+            Native.kill(app.terms[i].fd, app.terms[i].pid)
+        }
+        app.answer("0", "")
+        app.session.last = 0
+        app.prepare()
+        return
+    }
     let id = "${std.time.wall_ns() / 1000}"
     if app.runner(n) is .Some(i) {
         app.start(i, id, private, cwd, input)
@@ -146,17 +170,45 @@ fn App.line(mut app: App, home: u64, n: u64, private: bool, changed: bool, cwd: 
 /// A line has ended. Gives the prompt shell its answer, and starts the next runner.
 fn App.ended(mut app: App, i: u64, status: i64, changed: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
     if app.terms[i].phase != .Running { return }
+    if app.terms[i].free {
+        app.ended_free(i, status, changed)
+        return
+    }
     app.finish(i, status)
     app.terms[i].phase = .Left
     app.hold_keys(i)
-    let file = if changed { "${app.dir}/delta.${app.terms[i].n}" } else { "" }
-    if changed { app.session.log.push(file.clone()) } else { std.sys.Fs.remove("${app.dir}/delta.${app.terms[i].n}") ?? () }
+    let file = if changed { "${app.dir}/delta.${app.terms[i].name}" } else { "" }
+    if changed { app.session.log.push(file.clone()) } else { std.sys.Fs.remove("${app.dir}/delta.${app.terms[i].name}") ?? () }
     Native.remember(app.terms[i].fd)
     let _ = Native.write(app.terms[i].go, std.bytes.of_str("taken\n"))
     app.back(status, file)
     app.hold(std.sys.Clock.now())
     app.session.failures = 0
     app.prepare()
+}
+
+/// Gives the prompt back while a line is still running. The line carries on in its card.
+fn App.let_go(mut app: App, i: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    app.terms[i].free = true
+    app.terms[i].shown = true
+    if app.waiting is .None { app.waiting = .Some(std.mem.replace(mut app.terms[i].tx, [])) }
+    app.back(0, "")
+    app.hold(std.sys.Clock.now())
+    app.session.failures = 0
+    app.prepare()
+}
+
+/// A line that was let go has ended. The prompt shell may be busy, so its changes wait there.
+priv fn App.ended_free(mut app: App, i: u64, status: i64, changed: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let file = "${app.dir}/delta.${app.terms[i].name}"
+    if changed && app.terms[i].root.is_empty() {
+        let cwd = if app.find(app.terms[i].cmd) is .Some(c) { app.cmds[c].rec.cwd.clone() } else { "" }
+        let _ = Native.write(app.session.pokes, std.bytes.of_str("$file $cwd\n"))
+    } else {
+        std.sys.Fs.remove(file) ?? ()
+    }
+    let _ = Native.write(app.terms[i].go, std.bytes.of_str("taken\n"))
+    app.settle(i, status)
 }
 
 priv fn App.back(mut app: App, status: i64, file: str) needs { Native } {
@@ -171,8 +223,10 @@ fn App.gone(mut app: App, i: u64) -> bool needs { Native, std.sys.Fs, std.sys.Cl
     let how = Native.ended(app.terms[i].pid)
     if how < 0 { return false }
     let n = app.terms[i].n
-    app.discard(n, app.terms[i].go)
-    if app.terms[i].phase == .Running {
+    app.discard(app.terms[i].name.clone(), app.terms[i].go)
+    if app.terms[i].phase == .Running && app.terms[i].free {
+        app.settle(i, if how >= 256 { how.to_i64() - 128 } else { how.to_i64() })
+    } else if app.terms[i].phase == .Running {
         // It ended without reporting. If it left by itself, the user has left the shell. If something
         // killed it, that costs only what this line changed.
         let status = if how >= 256 { how.to_i64() - 128 } else { how.to_i64() }

@@ -7,7 +7,8 @@
 ///     move 100 60         move the pointer to a point; -1 -1 is outside the window
 ///     scroll 120          scroll up by points
 ///     size 700 400        resize the window, in points
-///     idle                wait for the prompt to come back
+///     idle                wait for the prompt, and for every line to end
+///     prompt              wait for the prompt only
 ///     wait 300            wait for milliseconds
 ///     shot /tmp/a.png     save a picture
 ///     frames              print how many frames have been drawn
@@ -33,7 +34,7 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
     let cut = line.find(" ") ?? line.len()
     let verb = line[0..cut].clone()
     let rest = if cut < line.len() { line[cut + 1..line.len()].clone() } else { "" }
-    if verb == "idle" {
+    if verb == "idle" || verb == "prompt" {
         if d.started == 0 { d.started = now }
         if now > d.started + STUCK_NS {
             std.os.print("stuck at step ${d.at + 1}\n") ?? ()
@@ -41,7 +42,8 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         }
         // After Return, the old prompt stays until the prompt shell hands the line over.
         let moving = d.entered > 0 && app.session.count == d.from && now < d.entered + MOVE_NS
-        if moving || !app.at_prompt() || !app.prompt_ready || app.waiting is .Some(_) {
+        let going = verb == "idle" && app.terms.any({ t => t.free && t.phase == .Running && t.n > 0 })
+        if moving || going || !app.at_prompt() || !app.prompt_ready || app.waiting is .Some(_) {
             d.settled = 0
             return true
         }

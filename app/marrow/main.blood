@@ -133,6 +133,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     let app = App { store, dir: dir.clone(), look: Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, theme: settings.theme }, saving: settings.save_output, win_w: w, win_h: h }
     let _ = Native.watch_start(if headless { 0 } else { sh.host_handle() })
     app.session.answer = Native.pipe(cstr("$dir/result"))
+    app.session.pokes = Native.pipe(cstr("$dir/poke"))
     app.apply_size()
     app.restore()
     let watched: i32 = -1
@@ -150,7 +151,6 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     let input = Input { tracker: ui.terminal.InputTracker.new() }
     let events = std.buf.filled<ui.engine.HostEvent>(256, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let drawn_at: u64 = 0
-    let kids: Vec<pty.Pty> = []
     let steps = Drive.new(script ?? "")
 
     while !app.quit {
@@ -159,7 +159,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
         let now = std.sys.Clock.now()
         app.pump(now)
         app.sync()
-        app.tend(mut kids, now)
+        app.tend(now)
         if watched < 0 { watched = Native.watch_file(cstr(app.store.index())) }
         if app.release_at > 0 && now >= app.release_at { app.release() }
         if app.resize_at > 0 && now >= app.resize_at {
@@ -195,8 +195,8 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
             continue
         }
         let wait: u64 = if app.more { 0 } else if app.dirty { frame_wait(due, std.sys.Clock.now()) } else if app.resize_at > 0 || app.release_at > 0 { 20 } else if app.unsettled() { 5 } else { 60_000 }
-        // A run's shell can exit without printing, and a watch is due at a set time.
-        if app.runs.len() > 0 { wait = std.num.min(wait, 50) }
+        // Programs don't say when they want the keyboard, and a watch is due at a set time.
+        if app.busy() { wait = std.num.min(wait, if app.waiting is .Some(_) { 10 } else { 50 }) }
         if app.watches.len() > 0 { wait = std.num.min(wait, 250) }
         if scripted { wait = std.num.min(wait, 5) }
         let n = {
@@ -211,7 +211,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
             i += 1
         }
     }
-    app.end_runs(move kids)
+    app.end_runs()
     0
 }
 
@@ -226,6 +226,7 @@ fn App.show_live(mut app: App) needs { std.sys.Clock, Native } {
     let .Some(i) = app.live() else { return }
     let actions: Vec<ui.terminal.PaneAction> = []
     if app.terms[i].pane.len() > 0 {
+        app.terms[i].pane[0].focused = true
         app.terms[i].pane[0].tick(std.sys.Clock.now(), mut actions)
         app.terms[i].pane[0].flush_snapshot()
         app.terms[i].pane[0].dirty = false
@@ -278,6 +279,7 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
         return
     }
     if k == ui.engine.EV_KEY && app.shortcut(ev, now) { return }
+    if (k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT) && app.query is .None && app.redirect(ev, now) { return }
     if app.query is .Some(_) && (k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT) {
         app.search_key(ev, text)
         return
@@ -291,11 +293,6 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
     }
     if k == ui.engine.EV_SCROLL {
         app.wheel(mut input, ev, now)
-        return
-    }
-    if app.typing_run() is .Some(r) {
-        let size = app.runs[r].pane[0].term.size()
-        if translate(ev, app.look.metrics, size, input.x, input.y, text, mut input.tracker) is .Some(t) { app.to_run(r, t, now) }
         return
     }
     let .Some(i) = app.live() else { return }
@@ -316,6 +313,7 @@ priv fn translate(ev: ui.engine.HostEvent, m: ui.terminal.CellMetrics, size: vt.
     ui.terminal.translate_host_event(ev, m, size, x, y, ctx, text, mut t)
 }
 
+fn on_linux() -> bool { std.os.target() is .Linux }
 fn on_mac() -> bool { ui.terminal.HostPlatform.current() is .MacOs }
 
 /// Marrow's own keys. True if it was used. All need Cmd on a Mac and Ctrl-Shift elsewhere, so that
@@ -326,7 +324,7 @@ priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool ne
     let mac = on_mac()
     let held = if mac { mods.super_key && !mods.ctrl } else { mods.ctrl && mods.shift && !mods.super_key }
     let arrow = ev.a == ui.engine.HOST_KEY_UP || ev.a == ui.engine.HOST_KEY_DOWN
-    let plain = !mac && arrow && mods.ctrl && !mods.shift && !mods.super_key && app.at_prompt() && app.typing_run() is .None
+    let plain = !mac && arrow && mods.ctrl && !mods.shift && !mods.super_key && app.at_prompt()
     if !(held || plain) || mods.alt { return false }
     let chosen = app.find(app.selected)
     let key = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
@@ -341,7 +339,9 @@ priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool ne
     else if key == 102 || key == 107 { app.query = .Some("") } // F, K
     else if key == 119 { app.quit = true } // W
     else if key == 99 { app.copy_key(chosen, now) } // C
-    else if chosen is .Some(c) && key == ui.engine.HOST_KEY_ENTER { app.action(c, if app.run_of(root_of(app.cmds[c].rec)) is .Some(_) { .Type } else { .Rerun }, now) }
+    else if key == ui.engine.HOST_KEY_ENTER {
+        if !app.swap(chosen) { if chosen is .Some(c) { app.action(c, if app.paused_at(app.cmds[c].rec.id) is .Some(_) { .Resume } else { .Rerun }, now) } }
+    }
     else if chosen is .Some(c) && key == 111 { app.action(c, .Open, now) } // O
     else if chosen is .Some(c) && key == 101 { app.action(c, if app.watching(c) is .Some(_) { .Unwatch } else { .Watch }, now) } // E
     else if chosen is .Some(c) && (key == 45 || key == 95) { app.pace(c, false, now) } // -
@@ -382,8 +382,9 @@ priv fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, s
         .Unwatch => app.unwatch(root_of(app.cmds[c].rec))
         .Faster => app.pace(c, false, now)
         .Slower => app.pace(c, true, now)
-        .Type => app.take_keys(c)
-        .Stop => app.stop(root_of(app.cmds[c].rec))
+        .Type => { let _ = app.swap(.Some(c)) }
+        .Resume => { if app.paused_at(app.cmds[c].rec.id) is .Some(i) { app.resume(i, true) } }
+        .Stop => app.stop(c)
         .Reuse => app.insert(app.cmds[c].rec.input.clone(), now)
         .Pipe => { if !app.cmds[c].private { app.insert("out ${app.cmds[c].rec.id} | ", now) } }
         .Copy => { app.copy = .Some(app.output_text(c)) }
@@ -399,16 +400,6 @@ priv fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, s
         app.up = 0.0
     }
     app.dirty = true
-}
-
-/// Sends the keys to a card that is running again, or back to the prompt.
-priv fn App.take_keys(mut app: App, c: u64) {
-    app.typing = !app.typing
-    // It may not have printed anything yet, so its card still shows the last result.
-    if app.typing && app.run_of(root_of(app.cmds[c].rec)) is .Some(r) {
-        app.runs[r].shown = true
-        app.regroup()
-    }
 }
 
 /// Loads an opened card first, so that its real height is known when moving to it.
@@ -480,7 +471,8 @@ priv fn moved(ev: ui.engine.HostEvent, top: f32) -> ui.engine.HostEvent {
 priv fn App.live_top(app: App, y: f32) -> Option<f32> {
     if app.layout.full { return if y >= BAR { .Some(BAR) } else { .None } }
     if app.layout.prompt_h > 0.0 {
-        let top = BAR + app.layout.list_h + 6.0
+        if app.asker() is .Some(_) { return .None }
+        let top = BAR + app.layout.list_h + app.layout.notice_h + 6.0
         return if y >= top { .Some(top) } else { .None }
     }
     if app.hit(y) is .Some(s) && app.live_cmd() == .Some(s.ix) && y >= s.y + HEAD { .Some(s.y + HEAD) } else { .None }
@@ -491,7 +483,10 @@ priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now
     if down {
         input.drag = .None
         input.live_drag = app.live_top(input.y) is .Some(_)
-        if input.live_drag { app.typing = false }
+        if app.layout.notice_h > 0.0 && input.y >= BAR + app.layout.list_h && input.y < BAR + app.layout.list_h + app.layout.notice_h {
+            let _ = app.swap(.None)
+            return
+        }
         if input.y < BAR && app.watches.len() > 0 && input.x >= BUTTONS_W && input.x < BUTTONS_W + WATCHING_W && app.query is .None { app.show_watch() }
         if !input.live_drag && app.hit(input.y) is .Some(s) {
             app.press(mut input, s, now)
@@ -542,7 +537,6 @@ priv fn App.press(mut app: App, mut input: Input, s: Spot, now: u64) needs { Nat
     let c = s.ix
     let id = app.cmds[c].rec.id.clone()
     let was = app.selected == id
-    if !was { app.typing = false }
     if app.live_cmd() == .Some(c) { return }
     if input.y < s.y + HEAD {
         if was {

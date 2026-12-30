@@ -3,7 +3,7 @@
 # loads what the line changed.
 source $MARROW_SHELL/state.zsh
 unset MARROW_DIR MARROW_SHELL
-typeset -g _mw_gen=0 _mw_ret=0 _mw_f= _mw_begun= _mw_s=0
+typeset -g _mw_gen=0 _mw_ret=0 _mw_f= _mw_begun= _mw_s=0 _mw_pokes=
 
 # Error output is hidden in these so that "set -x" doesn't show them.
 _mw_preexec() {
@@ -34,7 +34,7 @@ _mw_hand_over() {
   local REPLY _mw_cwd _mw_int= _mw_private=0 _mw_text=${1:-$2} # $1 is empty if the user has turned history off
   _mw_unwrap
   (( _mw_gen++ ))
-  builtin print -rn -- $_mw_text >| $_mw_dir/line.prompt
+  builtin print -rn -- $_mw_text >| $_mw_dir/line.$_mw_gen
   _mw_diff $_mw_dir/late.$_mw_gen # what the user's hooks and key bindings changed since the last line
   [[ $_mw_text == ' '* ]] && _mw_private=1
   _mw_escape $PWD; _mw_cwd=$REPLY; _mw_escape $_mw_text
@@ -113,10 +113,36 @@ _mw_around() {
   (( ! ${+widgets[_mw_${_mw_w}_$_mw_l]} )) || zle "_mw_${_mw_w}_$_mw_l" -- "$@"
 }
 
+# A command that was let go has ended, and changed the session. Its changes are loaded while the user edits,
+# and the next line's runner hears of them like any others made at the prompt.
+_mw_poke() {
+  {
+    local _mw_x _mw_at _mw_was=$PWD
+    IFS=' ' builtin read -r -u "$1" _mw_x _mw_at || return 0
+    _mw_opts
+    unsetopt local_options
+    _mw_load "$_mw_x"
+    command rm -f "$_mw_x"
+    # Someone who has moved on since shouldn't be moved again.
+    [[ "$_mw_was" == "$_mw_at" ]] || builtin cd -q -- "$_mw_was"
+    _mw_set; _mw_opts
+    _mw_redraw "$_mw_was"
+  } 2>/dev/null
+}
+_mw_redraw() {
+  local _mw_k
+  if [[ "$PWD" != "$1" ]]; then
+    for _mw_k in chpwd "${chpwd_functions[@]}"; do (( ! ${+functions[$_mw_k]} )) || "$_mw_k"; done
+  fi
+  for _mw_k in precmd "${precmd_functions[@]}"; do [[ "$_mw_k" == _mw_* ]] || (( ! ${+functions[$_mw_k]} )) || "$_mw_k"; done
+  zle reset-prompt
+}
+
 # Runs at the first prompt, after the user's own files, so that these hooks are outermost.
 _mw_init() {
   precmd_functions=(_mw_first ${precmd_functions:#_mw_init} _mw_last)
   unsetopt local_options prompt_sp # every prompt and every result starts on a clean line
+  exec {_mw_pokes}<>$_mw_dir/poke && zle -F $_mw_pokes _mw_poke
   _mw_first; _mw_last # not called this time round, because zsh is using the old list
 }
 precmd_functions+=(_mw_init)

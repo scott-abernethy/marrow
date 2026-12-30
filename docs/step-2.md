@@ -15,7 +15,7 @@ See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, 
 | Mac | Linux | What they do |
 |---|---|---|
 | Cmd-Up, Cmd-Down | Ctrl-Up, Ctrl-Down | Select a command |
-| Cmd-Return | Ctrl-Shift-Return | Run the selected command again, or type into it while it runs again |
+| Cmd-Return | Ctrl-Shift-Return | Run the selected command again. While something runs, move the keyboard between it and the prompt |
 | Cmd-E | Ctrl-Shift-E | Watch the selected command, or stop watching |
 | Cmd-Minus, Cmd-Plus | Ctrl-Shift-Minus, Ctrl-Shift-Plus | Watch with a shorter or longer wait |
 | Cmd-Left, Cmd-Right | Ctrl-Shift-Left, Ctrl-Shift-Right | Show an earlier or later run |
@@ -35,15 +35,30 @@ A command is green if it worked, red if it failed, blue while it runs and amber 
 
 `out` prints the last result and `out 3` prints the third most recent, so `out | grep error` works.
 
+## Keep typing while a command runs
+
+A program that runs for more than about a tenth of a second is *let go*: it carries on in its card, and the prompt comes back.
+
+- **Questions:** if the command you just started needs an answer, it takes over the input area, and gives it back when it has what it needs. If you have started typing, or have run something else since, a line above the prompt says which command is waiting. Press Cmd-Return (Ctrl-Shift-Return on Linux) or click it to answer.
+- **Full-screen programs**, and ones that read single keys, such as `vim`, `less` and `ssh`, keep the keyboard until they end. The same keys take you back to the prompt.
+- **Changes to the session**, such as `cd` or a new variable, arrive when the line ends. A command you start before then doesn't see them. If you have changed folder yourself in the meantime, you stay where you are.
+- **Order:** the next line doesn't wait for the last one. To run one thing after another, put them on one line: `make && ./app`.
+- **Work done by the shell itself**, such as `x=$(slow)`, holds the prompt for up to a second.
+- **Ctrl-C** at an empty prompt stops the command you just started. If you have typed something, it clears that first. For older commands, select the card and choose Stop.
+- **Ctrl-Z** pauses. `fg` or Resume carries on in the same card, and `bg` does so without giving it the keyboard. `fg` also gives the keyboard to a command that is running.
+- **Closing Marrow** ends everything that is still running.
+
+On Linux, Marrow can see that a program is waiting for a line. On macOS, and for programs run as another user, it guesses: output has stopped part way along a line. A program that waits without printing anything is missed, so use the keys above.
+
 ## Run a command again, or watch it
 
 Both happen in the command's own card, and the prompt stays free.
 
 - **Again:** the last result stays until the new one is ready. Earlier runs are kept.
 - **Watch:** the command runs again 5 seconds after each run ends, or 1 second to 15 minutes if you change it. Changed lines get a blue bar. Only results that differ are kept, and about the last 20 to 40 of those. "Watching" at the top of the window takes you to it. Closing Marrow ends it.
-- **Typing:** keys go to the prompt until you choose Type on the card.
+- **Typing:** keys go to the prompt until you choose Type on the card. If it needs an answer, a line above the prompt says so.
 
-Each run starts a new shell in the folder the command first ran in. It reads your `.zshrc`, but doesn't have variables or functions you set by hand since, and it can't change your session. Running `cd` again therefore does nothing useful: use Reuse.
+Each run starts in the folder the command first ran in, with your session's variables and functions as they are now. It can't change your session. Running `cd` again therefore does nothing useful: use Reuse.
 
 `out 2` still means the second most recent command. It prints that command's latest run.
 
@@ -128,7 +143,8 @@ These are from two runs of 95 keys for each version, typed at a plain zsh prompt
 
 ## What is missing
 
-- `fg`, `jobs` and `wait` don't see jobs started by earlier commands, and a paused job has no resume button.
+- `jobs`, `wait` and `fg %1` don't see other commands. Only `fg` and `bg` on their own do.
+- `sudo` can keep the keyboard until it ends, even when it isn't asking anything.
 - Search covers the command and its folder, not its output.
 - Only Bash commands are recorded from agents.
 - There are no tabs or clickable links, and only two [settings](#settings).
