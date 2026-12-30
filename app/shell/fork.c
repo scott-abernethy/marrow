@@ -26,14 +26,13 @@ int finish_(void *m) { return 0; }
 
 /* Keys can reach the old terminal right up to the moment Marrow learns that the command has moved.
    Marrow then writes END there, and sends nothing more. The original shell collects everything
-   before END, so that Marrow can type it into the new terminal. No key depends on timing. */
+   before END, so that Marrow can type it into the new terminal. No key depends on timing.
+   Call it with the terminal already quiet, or END is echoed into the last command's output. */
 static const char END[] = "\033]7133;end\007";
 static void take_typed(const struct termios *was) {
     size_t n = 0, cap = 4096, e = sizeof END - 1;
     char *b = malloc(cap), *hex;
-    struct termios raw = *was;
-    raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG); /* Ctrl-C is for the command, not for us */
-    if (!b || tcsetattr(SHTTY, TCSANOW, &raw) < 0) { free(b); return; }
+    if (!b) { tcsetattr(SHTTY, TCSANOW, was); return; }
     struct pollfd p = { .fd = SHTTY, .events = POLLIN };
     while (n < e || memcmp(b + n - e, END, e)) {
         if (n == cap) { char *more = realloc(b, cap *= 2); if (!more) break; b = more; }
@@ -66,21 +65,28 @@ int boot_(void *m) {
     unlink(path); /* each terminal is used once */
     int fd = got > 0 ? open(tty, O_RDWR | O_NOCTTY) : -1;
     if (fd < 0) return 0;
-    struct termios modes;
+    struct termios modes, raw;
     int have_modes = tcgetattr(SHTTY, &modes) == 0;
     /* The original must not leave until the copy is safely on its new terminal. */
     int ok[2], err = 0;
     if (pipe(ok) < 0) { close(fd); return 0; }
+    /* Marrow can write END as soon as the copy has moved, so the old terminal is made quiet first. */
+    int quiet = 0;
+    if (have_modes) {
+        raw = modes;
+        raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG); /* Ctrl-C is for the command, not for us */
+        quiet = tcsetattr(SHTTY, TCSANOW, &raw) == 0;
+    }
     pid_t pid = fork();
-    if (pid < 0) { close(ok[0]); close(ok[1]); close(fd); return 0; }
+    if (pid < 0) { if (quiet) tcsetattr(SHTTY, TCSANOW, &modes); close(ok[0]); close(ok[1]); close(fd); return 0; }
     if (pid) {
         close(ok[1]);
         close(fd);
         ssize_t n;
         do n = read(ok[0], &err, sizeof err); while (n < 0 && errno == EINTR);
         close(ok[0]);
-        if (n != sizeof err || err) return 0;
-        if (have_modes) take_typed(&modes);
+        if (n != sizeof err || err) { if (quiet) tcsetattr(SHTTY, TCSANOW, &modes); return 0; }
+        if (quiet) take_typed(&modes);
         return 1;
     }
     close(ok[0]);
