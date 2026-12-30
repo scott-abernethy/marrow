@@ -23,6 +23,19 @@ test "themes can be chosen by name" {
     assert find_theme("catppuccin") is .None
 }
 
+priv fn channel(c: u32) -> f64 {
+    let x = (c & 255).to_f64() / 255.0
+    if x <= 0.03928 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+priv fn luminance(c: u32) -> f64 { 0.2126 * channel(c >> 16) + 0.7152 * channel(c >> 8) + 0.0722 * channel(c) }
+
+test "the light theme's text can be read on the window and on a selected card" {
+    let k = LATTE.colors()
+    for text in [k.ink, k.dim, k.red, k.green, k.blue, k.amber] {
+        for behind in [k.ground, k.raised] { assert (luminance(behind) + 0.05) / (luminance(text) + 0.05) >= 4.5 }
+    }
+}
+
 test "a wrong theme falls back to dark" {
     assert parsed("theme = \"ligth\"") == "dark save problem"
     assert parsed("theme = 3\nsave_output = false") == "dark off problem"
@@ -32,4 +45,16 @@ test "nothing is saved if the file might have said not to" {
     assert parsed("theme = \"light\"\nsave_output = \"no\"") == "light off problem"
     assert parsed("save_ouput = false") == "dark off problem"
     assert parsed("save_output = off") == "dark off problem"
+}
+
+test "long commands and folders are cut to fit" {
+    assert wrap("echo one two", 9, 5) == ["echo one ", "two"]
+    assert wrap("aaaaaaaaaaaa b", 5, 5) == ["aaaaa", "aaaaa", "aa b"]
+    assert wrap("a\n\nb", 9, 5) == ["a", "", "b"]
+    assert wrap("héé héé", 4, 5) == ["héé ", "héé"]
+    assert wrap("one\ntwo\nthree", 9, 2) == ["one", "two…"]
+    assert short_dir("/u/me", "/u/me", 40) == "~"
+    assert short_dir("/u/me/a/b", "/u/me", 40) == "~/a/b"
+    assert short_dir("/u/meow", "/u/me", 40) == "/u/meow"
+    assert short_dir("/u/me/projects", "/u/me", 6) == "…jects"
 }

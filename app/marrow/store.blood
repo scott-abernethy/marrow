@@ -71,18 +71,43 @@ priv fn Store.rewrite(s: Store, keep: |u64, core.Record| -> bool) needs { std.sy
     for i in 0..rs.len() {
         if keep(i, rs[i]) { text.push(core.encode(rs[i])) } else { gone.push(rs[i].id.clone()) }
     }
-    if gone.len() > 0 {
-        let tmp = "${s.index()}.new"
-        std.sys.Fs.remove(tmp) ?? ()
-        let fd = Native.append(cstr(tmp))
-        let ok = fd >= 0 && Native.write(fd, std.bytes.of_str(text)) == text.len().to_i64()
+    if gone.len() > 0 && s.replace(text) { for id in gone { std.sys.Fs.remove(s.out(id)) ?? () } }
+    Native.close(lock)
+}
+
+/// Swaps the list for a new one. The old one stays if the new one could not be written in full.
+priv fn Store.replace(s: Store, text: str) -> bool needs { std.sys.Fs, Native } {
+    let tmp = "${s.index()}.new"
+    std.sys.Fs.remove(tmp) ?? ()
+    let fd = Native.append(cstr(tmp))
+    let ok = fd >= 0 && Native.write(fd, std.bytes.of_str(text)) == text.len().to_i64()
+    Native.close(fd)
+    if ok { std.sys.Fs.rename(tmp, s.index()) ?? () }
+    ok
+}
+
+/// Saves deleted commands again, oldest first, each in its old place: `prune` relies on the order.
+fn Store.put_back(s: Store, back: [core.Record], outputs: [Vec<u8>]) needs { std.sys.Fs, Native } {
+    let lock = Native.lock(cstr("${s.dir}/lock"))
+    for i in 0..back.len() {
+        let fd = Native.append(cstr(s.out(back[i].id)))
+        if fd >= 0 { let _ = Native.write(fd, outputs[i]) }
         Native.close(fd)
-        // The old list stays if the new one could not be written in full.
-        if ok {
-            std.sys.Fs.rename(tmp, s.index()) ?? ()
-            for id in gone { std.sys.Fs.remove(s.out(id)) ?? () }
-        }
     }
+    let text = ""
+    let at: u64 = 0
+    for r in s.load() {
+        while at < back.len() && back[at].started_ms < r.started_ms {
+            text.push(core.encode(back[at]))
+            at += 1
+        }
+        text.push(core.encode(r))
+    }
+    while at < back.len() {
+        text.push(core.encode(back[at]))
+        at += 1
+    }
+    let _ = s.replace(text)
     Native.close(lock)
 }
 

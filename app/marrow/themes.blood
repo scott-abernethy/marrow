@@ -51,11 +51,19 @@ fn find_theme(name: str) -> Option<Palette> {
 }
 
 /// Marrow's own colours. Quiet by default: only the state of a command and the selection stand out.
+/// Latte's are too pale to read as small text, so its colours are darkened here until each has a
+/// contrast of at least 4.5 to 1, on the window and on a selected card. Programs still get Latte's own.
 struct Colors { ink: u32, dim: u32, line: u32, ground: u32, raised: u32, red: u32, green: u32, blue: u32, amber: u32 }
 
 fn Palette.colors(p: Palette) -> Colors {
+    if p.light {
+        return Colors {
+            ink: p.text, dim: p.subtext1, line: p.surface0, ground: p.base, raised: 0xDCE0E8,
+            red: 0xC30E35, green: 0x2D701E, blue: 0x1A59D5, amber: 0x885712,
+        }
+    }
     Colors {
-        ink: p.text, dim: p.subtext0, line: p.surface0, ground: p.base, raised: if p.light { p.mantle } else { p.surface0 },
+        ink: p.text, dim: p.subtext0, line: p.surface0, ground: p.base, raised: p.surface0,
         red: p.red, green: p.green, blue: p.blue, amber: p.yellow,
     }
 }

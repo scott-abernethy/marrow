@@ -19,7 +19,7 @@ pub struct Watch {
 }
 
 @derive(Copy, Eq)
-pub enum Act { Rerun, Watch, Unwatch, Faster, Slower, Go, Type, Stop, Resume, Reuse, Pipe, Copy, Open, Delete }
+pub enum Act { Rerun, Watch, Unwatch, Faster, Slower, Go, Type, Stop, Resume, Reuse, Pipe, Copy, Open, Plain, More, Delete }
 
 /// Seconds between the end of one run and the start of the next.
 priv const EVERY: [u64; 8] = [1, 2, 5, 10, 30, 60, 300, 900]
@@ -102,9 +102,13 @@ priv fn App.leave(mut app: App) {
 }
 
 /// Esc clears a line that hasn't been sent. If there is none, it goes back to the prompt. True if it did
-/// either: a program that reads single keys gets Esc itself.
+/// either: a program that reads single keys gets Esc itself. At the prompt it lets go of the selected card.
 fn App.back_out(mut app: App) -> bool needs { Native } {
-    if !app.inline { return false }
+    if !app.inline {
+        if !app.at_prompt() || app.find(app.selected) is .None { return false }
+        app.deselect()
+        return true
+    }
     let .Some(i) = app.live() else { return false }
     let key = Native.clear_key(app.cur)
     if key == 0 { return false }
@@ -294,22 +298,41 @@ fn App.turn(mut app: App, c: u64, by: i64) {
     app.dirty = true
 }
 
-/// What can be done with a card, in the order of its buttons.
+/// True if opening a card would show more of it.
+fn App.has_more(app: App, c: u64) -> bool {
+    let r = app.cmds[c].rec
+    app.cmds[c].open || app.is_long(c) || (app.shows_git(c) is .None && r.lines > (if r.source == .Agent { 0 } else { CLOSED_ROWS }))
+}
+
+/// The buttons on a card. The ones that are always there come last, so that they stay in one place.
 fn App.acts(app: App, c: u64) -> Vec<Act> {
     let root = root_of(app.cmds[c].rec)
     let out: Vec<Act> = if app.cmds[c].queued {
         [.Go, .Delete]
     } else if app.watch_of(root) is .Some(_) {
-        [.Faster, .Slower, .Unwatch, .Copy, .Open]
+        [.Copy, .Unwatch, .More]
     } else if app.run_of(root) is .Some(_) {
         [.Type, .Stop]
     } else if app.paused_at(app.cmds[c].rec.id) is .Some(_) {
         [.Resume, .Stop]
     } else {
-        [.Rerun, .Watch, .Reuse, .Pipe, .Copy, .Open, .Delete]
+        [.Copy, .Rerun, .More]
     }
-    // In a narrow window these are left to the keyboard.
-    if app.win_w < 640.0 { out = out.filter({ a => a != .Reuse && a != .Pipe && a != .Copy }) }
+    if out[out.len() - 1] == .More && app.has_more(c) {
+        let all: Vec<Act> = [.Open]
+        for a in out { all.push(a) }
+        return all
+    }
+    out
+}
+
+/// What is under More.
+fn App.more_acts(app: App, c: u64) -> Vec<Act> {
+    let out: Vec<Act> = if app.watch_of(root_of(app.cmds[c].rec)) is .Some(_) { [.Faster, .Slower] } else { [.Watch] }
+    out.push(.Reuse)
+    if !app.cmds[c].private { out.push(.Pipe) }
+    if app.cmds[c].git is .Some(_) { out.push(.Plain) }
+    out.push(.Delete)
     out
 }
 
@@ -418,6 +441,10 @@ priv fn App.look(mut app: App, i: u64, now: u64) needs { Native, std.sys.Fs, std
     let whole = alt || bits % 2 == 1
     let line = (bits / 2) % 4 != 0 || ((!on_linux() || (bits / 16) % 2 == 1) && app.seems_to_ask(i, now))
     if whole { app.terms[i].owner = group } else if app.terms[i].owner != group { app.terms[i].owner = 0 }
+    if (line && !whole) != app.terms[i].stuck {
+        app.terms[i].stuck = !app.terms[i].stuck
+        app.dirty = true
+    }
     let wants = whole || line
     if wants { app.terms[i].wanted_at = now }
     let has_keys = app.terms[i].fd == app.cur

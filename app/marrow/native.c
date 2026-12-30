@@ -265,6 +265,82 @@ void marrow_close(int32_t fd) {
     pthread_mutex_unlock(&lock);
 }
 
+/* True if `line` has the word at `w`, which is in lower case. Only ASCII letters match in either case. */
+static int has_word(const uint8_t *line, size_t n, const uint8_t *w, size_t len) {
+    if (len > n) return 0;
+    for (size_t i = 0; i + len <= n; i++) {
+        const uint8_t *at = memchr(line + i, w[0], n - len - i + 1);
+        if (!at) return 0;
+        i = (size_t)(at - line);
+        if (!memcmp(at, w, len)) return 1;
+    }
+    return 0;
+}
+
+/* True if saved output has every one of `words`, which each end in NUL. Like core.plain, it looks at what
+   a line said in the end: without colours, and without what a progress bar wrote over. */
+int32_t marrow_search(const uint8_t *path, size_t path_n, const uint8_t *words, size_t words_n) {
+    const uint8_t *word[64];
+    size_t len[64], count = 0;
+    for (size_t i = 0; i < words_n && count < 64; i += len[count++] + 1) {
+        word[count] = words + i;
+        len[count] = strlen((const char *)words + i);
+    }
+    int fd = open((const char *)path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    struct stat st;
+    if (fd < 0) return 0;
+    uint8_t *b = NULL, *line = NULL;
+    size_t n = 0, used = 0, left = count;
+    if (!fstat(fd, &st) && st.st_size > 0) {
+        b = malloc((size_t)st.st_size);
+        line = malloc((size_t)st.st_size);
+    }
+    if (b && line) for (ssize_t r; n < (size_t)st.st_size && (r = read(fd, b + n, (size_t)st.st_size - n)) != 0;) {
+        if (r > 0) n += (size_t)r;
+        else if (errno != EINTR) break;
+    }
+    close(fd);
+    int cr = 0;
+    size_t slow = 0; /* a special character comes before this, so go one at a time until then */
+    for (size_t i = 0; i <= n && left && line; i++) {
+        while (!cr && i >= slow && i + 16 <= n) {
+            int special = 0;
+            for (int j = 0; j < 16; j++) {
+                uint8_t c = b[i + j];
+                special |= (c < 32) | (c == 127);
+                line[used + j] = (uint8_t)(c + (((uint8_t)(c - 'A') < 26) << 5));
+            }
+            if (special) { slow = i + 16; break; }
+            i += 16;
+            used += 16;
+        }
+        uint8_t c = i < n ? b[i] : '\n';
+        if (c == '\n') {
+            for (size_t k = 0; k < count; k++) if (word[k] && has_word(line, used, word[k], len[k])) { word[k] = NULL; left--; }
+            used = 0;
+            cr = 0;
+        } else if (c == '\r') cr = 1;
+        else if (c == '\b') {
+            while (used && (line[--used] & 0xc0) == 0x80) {}
+        } else if (c == 27 && i + 1 < n) {
+            uint8_t kind = b[++i];
+            if (kind == '[') { do i++; while (i < n && (b[i] < 64 || b[i] > 126)); }
+            else if (kind == ']' || kind == 'P' || kind == '_' || kind == '^' || kind == 'X') {
+                do i++; while (i < n && b[i] != 7 && b[i] != 27);
+                if (i < n && b[i] == 27) i++;
+            } else if (kind >= 32 && kind <= 47) { do i++; while (i < n && b[i] >= 32 && b[i] <= 47); }
+            if (i >= n) i = n - 1; /* so that the last line is still looked at */
+        } else if ((c >= 32 && c != 127) || c == '\t') {
+            if (cr) used = 0;
+            cr = 0;
+            line[used++] = c >= 'A' && c <= 'Z' ? c + 32 : c;
+        }
+    }
+    free(b);
+    free(line);
+    return !left;
+}
+
 /* Opens a private file for appending. */
 int32_t marrow_append(const uint8_t *path, size_t n) {
     return cloexec(open((const char *)path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600));
@@ -378,5 +454,19 @@ void marrow_icon(const uint8_t *path) {
     id app = send((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
     ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setApplicationIconImage:"), image);
     ((void (*)(id, SEL))objc_msgSend)(image, sel_registerName("release"));
+#endif
+}
+
+/* True if nothing should move by itself: the user has turned on Reduce Motion, or no window can be seen.
+   Call it on the main thread. Linux has no one setting for this, so there it is always false. */
+int32_t marrow_still(void) {
+#ifndef __linux__
+    id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    id space = send((id)objc_getClass("NSWorkspace"), sel_registerName("sharedWorkspace"));
+    if (((BOOL (*)(id, SEL))objc_msgSend)(space, sel_registerName("accessibilityDisplayShouldReduceMotion"))) return 1;
+    id app = send((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    return !(((unsigned long (*)(id, SEL))objc_msgSend)(app, sel_registerName("occlusionState")) & 2); /* NSApplicationOcclusionStateVisible */
+#else
+    return 0;
 #endif
 }

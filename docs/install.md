@@ -67,7 +67,7 @@ The [step 2 page](step-2.md#use-it) lists the keyboard shortcuts, and how to sho
 - Start a command with a space to leave it out of Marrow's history.
 - Press Cmd-Shift-S (Ctrl-Shift-S on Linux) to pause saving, and again to resume. The top right of the window shows whether saving is on.
 - To start every window with saving off, put `save_output = false` in `~/.config/marrow/config.toml`. See [settings](step-2.md#settings).
-- Select a command and press Cmd-Delete (Ctrl-Shift-Backspace on Linux) to delete it and its output.
+- Select a command and press Cmd-Delete (Ctrl-Shift-Backspace on Linux) to delete it and its output. They leave the disk at once. Marrow remembers them for 10 seconds, in case you undo it.
 - To delete everything saved, quit Marrow and delete `~/.local/share/marrow`.
 
 Your shell still keeps its own history as usual.

@@ -19,6 +19,8 @@ pub enum Mark {
     Accept
     /// The user's files have been read, so commands can start from the state they left.
     Ready
+    /// The folder the prompt is in. Sent before each prompt, and when a command that was let go moves it.
+    At { cwd: str }
     /// From a runner: everything after this is the line's own output. It starts in the folder `cwd`.
     Start { cwd: str }
     /// The line ended. `changed` says whether it changed any state.
@@ -102,6 +104,7 @@ priv fn parse(b: [u8]) -> Option<Mark> {
         if n < 1 { return .None }
         return .Some(.Line { n: n.to_u64(), private: f[2] == "1", changed: f[3] != "0", cwd: unescape(f[4]), input: unescape(f[5]) })
     }
+    if f[0] == "at" && f.len() == 2 { return .Some(.At { cwd: unescape(f[1]) }) }
     if f[0] == "start" && f.len() == 2 { return .Some(.Start { cwd: unescape(f[1]) }) }
     if f[0] == "typed" && f.len() == 2 { return .Some(.Typed(from_hex(f[1]))) }
     .None

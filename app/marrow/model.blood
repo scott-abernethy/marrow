@@ -16,6 +16,13 @@ pub struct Cmd {
     plain: bool = false
     git: Option<core.GitStatus> = .None
     file: i32 = -1
+    /// The last search that looked at this card, whether it has the words, and whether that took its output.
+    sought: u64 = 0
+    hit: bool = false
+    inside: bool = false
+    /// Where the words are in `view`, and the search they are for.
+    marks: Vec<vt.SearchMatch> = []
+    marked: u64 = 0
     /// When it ran, in words. Worked out when first shown.
     when: str = ""
     /// Not saved, so `view` is the only copy.
@@ -35,6 +42,8 @@ pub struct Cmd {
     trouble: str = ""
     /// Waiting for earlier lines to end. It isn't saved until it starts.
     queued: bool = false
+    /// It was here before this window opened.
+    old: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -85,6 +94,8 @@ pub struct Term {
     out: Vec<u8> = []
     /// What it was last seen doing with the keyboard, and when it last wanted it: see runs.blood.
     asking: bool = false
+    /// It is waiting for a line, whether or not it has the keyboard. This is only for its icon.
+    stuck: bool = false
     wanted_at: u64 = 0
     /// The program that took over the screen or keyboard. It keeps them until it ends.
     owner: i32 = 0
@@ -98,9 +109,21 @@ pub struct Term {
     discard: bool = false
 }
 
+/// The last card deleted. Nothing of it is on disk, so it is only here, and only for a moment.
+pub struct Deleted {
+    input: str
+    cmds: Vec<Cmd> = []
+    /// Where each was in the list, and what it had printed.
+    places: Vec<u64> = []
+    outputs: Vec<Vec<u8>> = []
+    until: u64
+}
+
 pub struct Look {
     metrics: ui.terminal.CellMetrics
     bold: u8 = ui.FACE_MONO
+    /// How wide each button label is.
+    widths: Vec<(str, f32)> = []
     theme: Palette = MOCHA
 }
 
@@ -135,9 +158,33 @@ pub struct App {
     watches: Vec<Watch> = []
     /// The card to run again, once the event is dealt with.
     wanted: str = ""
-    /// How far down the pointer is, or less than 0 when it is outside the window.
+    /// Where the pointer is. Less than 0 when it is outside the window.
+    mouse_x: f32 = -1.0
     mouse_y: f32 = -1.0
+    /// The card whose menu is open, by its first run.
+    menu: str = ""
+    /// The folder the prompt is in, the user's home folder, and the git branch if there is one.
+    here: str = ""
+    home: str = ""
+    branch: str = ""
+    /// The last card from before this window opened.
+    seam: Option<u64> = .None
+    /// When the frame was made, and the seconds that running commands had taken by then.
+    now: u64 = 0
+    ticks: u64 = 0
+    /// Nothing moves by itself. `beat` is how far the pulse of running commands has got, from 0 to PULSE.
+    still: bool = false
+    beat: u64 = 0
     query: Option<str> = .None
+    /// The list of everything Marrow can do, while it is open.
+    palette: Option<Finder> = .None
+    /// The words of the search, or of the last one, and how many searches there have been.
+    words: Vec<str> = []
+    searches: u64 = 0
+    /// Not all output has been looked through yet.
+    seeking: bool = false
+    /// The result opened from a search. Its matches stay marked while it is selected.
+    kept: str = ""
     /// Keys pressed while no terminal is ready for them, and when to stop waiting for a slow prompt.
     waiting: Option<Vec<u8>> = .None
     release_at: u64 = 0
@@ -158,6 +205,9 @@ pub struct App {
     dirty: bool = true
     more: bool = false
     quit: bool = false
+    /// Asked to quit while something runs, and waiting to be told again.
+    leaving: bool = false
+    deleted: Option<Deleted> = .None
     frame: u64 = 0
 }
 
@@ -165,6 +215,8 @@ const FONT_PT: f32 = 13.0
 const BUDGET: u64 = 1_048_576
 /// Too short to notice as a delay, but longer than most commands and prompts take.
 priv const HOLD_NS: u64 = 100_000_000
+/// How long a deleted card can be brought back.
+priv const UNDO_NS: u64 = 10_000_000_000
 
 fn App.new_pane(app: App, rows: u64, cols: u64) -> ui.terminal.PaneState {
     let kind: ui.terminal.ThemeKind = if app.look.theme.light { .Light } else { .Dark }
@@ -293,6 +345,12 @@ priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Na
             app.dirty = true
         }
         .Mark(.Ready) => app.ready()
+        .Mark(.At { cwd }) => {
+            if app.terms[i].fd == app.session.home {
+                app.here = cwd
+                app.look_around()
+            }
+        }
     }
 }
 
@@ -369,6 +427,74 @@ fn App.finish(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std
         }
     }
     if !app.cmds[c].private { app.store.save(app.cmds[c].rec) }
+    app.look_around() // it may have switched branches
+}
+
+/// Finds out which git branch the prompt's folder is on.
+priv fn App.look_around(mut app: App) needs { std.sys.Fs } {
+    let is_now = branch_of(app.here)
+    if is_now != app.branch { app.dirty = true }
+    app.branch = is_now
+}
+
+/// The branch, or the start of the commit if there is none. Empty outside a repository. This reads git's
+/// own file, because running git for every prompt would be slow.
+fn branch_of(dir: str) -> str needs { std.sys.Fs } {
+    let at = dir.clone()
+    while at.starts_with("/") {
+        let head = std.sys.Fs.read_text("$at/.git/HEAD") ?? ""
+        if head.is_empty() {
+            // In a worktree or submodule, .git is a file that says where the folder is.
+            let link = (std.sys.Fs.read_text("$at/.git") ?? "").trim().clone()
+            if link.starts_with("gitdir: ") {
+                let to = link[8..link.len()].clone()
+                head = std.sys.Fs.read_text(if to.starts_with("/") { "$to/HEAD" } else { "$at/$to/HEAD" }) ?? ""
+            }
+        }
+        let said = head.trim().clone()
+        if said.starts_with("ref: refs/heads/") { return said[16..said.len()].clone() }
+        if said.len() >= 7 { return said[0..7].clone() }
+        if at == "/" { return "" }
+        at = std.path.parent(at) ?? "/"
+    }
+    ""
+}
+
+/// Asks for a frame each time a running command has taken another second.
+fn App.tick(mut app: App, now: u64) {
+    app.now = now
+    let sum: u64 = 0
+    for i in 0..app.terms.len() { sum += app.seconds(i) }
+    if sum != app.ticks { app.dirty = true }
+    app.ticks = sum
+}
+
+/// A running command's dot fades and comes back in this many steps, each a frame.
+const PULSE: u64 = 16
+priv const BEAT_NS: u64 = 100_000_000
+
+/// Asks for a frame when the pulse has moved on.
+fn App.pulse(mut app: App, now: u64) {
+    let beat = if app.still || !app.pulses() { 0 } else { now / BEAT_NS % PULSE }
+    if beat != app.beat { app.dirty = true }
+    app.beat = beat
+}
+
+/// True if a command is running, and its card is in view.
+fn App.pulses(app: App) -> bool {
+    if app.layout.full || !app.busy() { return false }
+    for i in 0..app.terms.len() {
+        let t = app.terms[i]
+        if t.phase != .Running || !t.begun || t.watch { continue }
+        for s in app.layout.spots { if (app.cmds[s.ix].rec.id == t.cmd || root_of(app.cmds[s.ix].rec) == t.root) && app.badge(s.ix) == .Running { return true } }
+    }
+    false
+}
+
+/// How long a command has been running. A watch comes and goes too quickly for that to say anything.
+fn App.seconds(app: App, i: u64) -> u64 {
+    let t = app.terms[i]
+    if t.phase != .Running || !t.begun || t.watch || app.now < t.begun_at { 0 } else { (app.now - t.begun_at) / 1_000_000_000 }
 }
 
 fn hide_cursor(mut p: ui.terminal.PaneState) {
@@ -422,7 +548,11 @@ fn App.keys(mut app: App, b: [u8]) needs { Native } {
         app.waiting = .Some(all)
     } else if app.live() is .Some(i) {
         if b.len() > 0 {
-            if app.cur == app.session.home { app.touched = true } else {
+            if app.cur == app.session.home {
+                app.touched = true
+                // Someone who types at the prompt has finished with the card, so Marrow's keys are about the line.
+                app.deselect()
+            } else {
                 // Return, Ctrl-C, Ctrl-D, Ctrl-U and Ctrl-Z leave nothing waiting to be sent.
                 let z = b[b.len() - 1]
                 app.terms[i].typed = Native.clear_key(app.cur) != 0 && z != 13 && z != 10 && z != 3 && z != 4 && z != 21 && z != 26
@@ -430,6 +560,12 @@ fn App.keys(mut app: App, b: [u8]) needs { Native } {
         }
         app.send(i, b)
     }
+}
+
+fn App.deselect(mut app: App) {
+    if app.selected.is_empty() { return }
+    app.selected = ""
+    app.dirty = true
 }
 
 fn App.at_prompt(app: App) -> bool {
@@ -476,6 +612,7 @@ fn App.restore(mut app: App) needs { std.sys.Fs } {
     app.sync()
     for i in 0..app.cmds.len() {
         if app.cmds[i].rec.state == .Running && app.cmds[i].rec.source == .You { app.cmds[i].rec.state = .Lost }
+        app.cmds[i].old = true
     }
     app.welcome = app.cmds.len() == 0
 }
@@ -502,6 +639,8 @@ fn App.load_view(mut app: App, c: u64, rows: u64) needs { std.sys.Fs } {
     set_size(mut p, app.look.metrics, std.num.max(1, std.num.min(rows, total_rows(p))), app.cols)
     hide_cursor(mut p)
     app.cmds[c].view = [move p]
+    app.cmds[c].marks = []
+    app.cmds[c].marked = 0
 }
 
 /// Resizes an emulator at once, skipping the pause meant for dragging a window's edge.
@@ -521,21 +660,90 @@ fn App.output_text(mut app: App, c: u64) -> str needs { std.sys.Fs } {
     core.plain(app.store.output(app.cmds[c].rec.id))
 }
 
-fn App.delete(mut app: App, c: u64) needs { std.sys.Fs, Native } {
+fn App.delete(mut app: App, c: u64) needs { std.sys.Fs, std.sys.Clock, Native } {
     if app.cmds[c].rec.state == .Running && !app.cmds[c].queued { return }
     // The whole card goes, with every run of it.
     let root = root_of(app.cmds[c].rec)
     app.abandon(root)
+    let kept = Deleted { input: app.cmds[c].rec.input.clone(), until: std.sys.Clock.now() + UNDO_NS }
     let ids: Vec<str> = []
     for i in 0..app.cmds.len() {
         if root_of(app.cmds[i].rec) != root { continue }
         app.close_file(i)
         ids.push(app.cmds[i].rec.id.clone())
+        // A run in progress ends here, so there is nothing of it to bring back.
+        if app.cmds[i].rec.state == .Running && !app.cmds[i].queued { continue }
+        kept.places.push(i)
+        kept.outputs.push(if app.cmds[i].private || app.cmds[i].queued { [] } else { app.store.output(app.cmds[i].rec.id) })
     }
     app.store.forget(ids)
+    // From the end, so that the places stay right.
+    let n = kept.places.len()
+    while n > 0 {
+        n -= 1
+        try { kept.cmds.push(app.cmds.remove(kept.places[n])?) } catch { std.NotFound { .. } => return }
+    }
+    kept.cmds.reverse()
     app.drop_cmds(ids)
+    app.deleted = .Some(kept)
     app.selected = ""
     app.dirty = true
+}
+
+/// Brings back the card that was just deleted. True if there was one.
+fn App.undelete(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock, Native } {
+    let .Some(d) = std.mem.replace(mut app.deleted, .None) else { return false }
+    let back: Vec<core.Record> = []
+    let outputs: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    for c in move d.cmds {
+        if !c.private && !c.queued {
+            back.push(c.rec.clone())
+            outputs.push(d.outputs[at].clone())
+        }
+        app.selected = c.rec.id.clone()
+        app.cmds.insert(std.num.min(d.places[at], app.cmds.len()), move c) ?? ()
+        at += 1
+    }
+    if back.len() > 0 { app.store.put_back(back, outputs) }
+    app.regroup()
+    app.advance() // it may have been queued, and its turn may have come
+    if app.find(app.selected) is .Some(c) { app.reveal(c) }
+    app.dirty = true
+    true
+}
+
+/// What closing the window would end: commands that are running, paused, watched or queued.
+fn App.unfinished(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in app.terms { if t.phase == .Running && t.root.is_empty() && !t.discard && !t.ended && app.find(t.cmd) is .Some(c) { out.push(app.cmds[c].rec.input.clone()) } }
+    for i in 0..app.cmds.len() {
+        let r = app.cmds[i].rec
+        let first = r.again.is_empty()
+        let more = app.cmds[i].queued || app.paused_at(r.id) is .Some(_) || (first && app.watch_of(r.id) is .Some(_))
+        let again = first && (if app.run_of(r.id) is .Some(t) { !app.terms[t].root.is_empty() } else { false })
+        if more || again { out.push(r.input.clone()) }
+    }
+    out
+}
+
+/// Quits, but asks first if that would end something. Asking twice means yes.
+fn App.leave_app(mut app: App) {
+    if app.leaving || app.unfinished().len() == 0 { app.quit = true }
+    app.leaving = true
+    app.dirty = true
+}
+
+/// Takes back the question or the offer in the bar once it no longer applies.
+fn App.tidy_bar(mut app: App, now: u64) {
+    if app.leaving && !app.quit && app.unfinished().len() == 0 {
+        app.leaving = false
+        app.dirty = true
+    }
+    if app.deleted is .Some(d) && now >= d.until {
+        app.deleted = .None
+        app.dirty = true
+    }
 }
 
 fn App.apply_size(mut app: App) needs { Native } {

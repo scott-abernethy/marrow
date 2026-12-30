@@ -79,12 +79,38 @@ pub fn expired(rs: [Record], now_ms: i64, lim: Limits) -> u64 {
     drop
 }
 
-pub fn Record.matches(r: Record, query: str) -> bool {
+/// The words of a search, in lower case and each once.
+pub fn words(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in std.text.lower(query).split(" ") { if !w.is_empty() && !out.any({ o => o == w }) { out.push(w.clone()) } }
+    out
+}
+
+/// The words that are in neither the command nor its folder.
+pub fn Record.missing(r: Record, words: [str]) -> Vec<str> {
     let hay = std.text.lower("${r.input}\n${r.cwd}")
-    for word in std.text.lower(query).split(" ") {
-        if !word.is_empty() && !hay.contains(word) { return false }
+    let out: Vec<str> = []
+    for w in words { if !hay.contains(w) { out.push(w.clone()) } }
+    out
+}
+
+/// True if whatever has all of `now` must have all of `was` too.
+pub fn narrows(was: [str], now: [str]) -> bool {
+    for w in was {
+        let kept = false
+        for n in now { if n.contains(w) { kept = true } }
+        if !kept { return false }
     }
     true
+}
+
+/// A search without its last word.
+pub fn less_word(q: str) -> str {
+    let end = q.len()
+    while end > 0 && std.text.byte(q, end - 1) == 32 { end -= 1 }
+    let at = end
+    while at > 0 && std.text.byte(q, at - 1) != 32 { at -= 1 }
+    q[0..at].clone()
 }
 
 pub fn Record.failed(r: Record) -> bool { r.state == .Finished && r.exit != 0 }

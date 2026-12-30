@@ -49,6 +49,12 @@ priv fn measure(sh: ui.Window, scale: f32) -> ui.terminal.CellMetrics needs { ui
     m
 }
 
+priv fn label_widths(sh: ui.Window) -> Vec<(str, f32)> needs { ui.WindowHost } {
+    let out: Vec<(str, f32)> = []
+    for l in LABELS { out.push((l.clone(), sh.measure_text(l, 12.0, ui.FACE_MEDIUM, ""))) }
+    out
+}
+
 priv fn scale_of(sh: ui.Window) -> f32 needs { ui.WindowHost } {
     if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale } else { 2.0 }
 }
@@ -130,7 +136,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     let key = random_key()
     std.sys.write_text("$dir/key.0", key)?
     let bold = if sh.font(ui.FACE_USER, "SF Mono", 2) { ui.FACE_USER } else if sh.font(ui.FACE_USER, "Menlo", 3) { ui.FACE_USER } else if !on_mac() && sh.font(ui.FACE_USER, "monospace", 3) { ui.FACE_USER } else { ui.FACE_MONO }
-    let app = App { store, dir: dir.clone(), look: Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, theme: settings.theme }, saving: settings.save_output, win_w: w, win_h: h }
+    let app = App { store, dir: dir.clone(), look: Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, widths: label_widths(sh), theme: settings.theme }, saving: settings.save_output, win_w: w, win_h: h, home: std.sys.Env.var("HOME") ?? "", still: headless }
     let _ = Native.watch_start(if headless { 0 } else { sh.host_handle() })
     app.session.answer = Native.pipe(cstr("$dir/result"))
     app.session.pokes = Native.pipe(cstr("$dir/poke"))
@@ -160,6 +166,11 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
         app.pump(now)
         app.sync()
         app.tend(now)
+        app.tidy_bar(now)
+        app.seek()
+        app.tick(now)
+        if !headless && app.pulses() { app.still = Native.still() != 0 }
+        app.pulse(now)
         if watched < 0 { watched = Native.watch_file(cstr(app.store.index())) }
         if app.release_at > 0 && now >= app.release_at { app.release() }
         if app.resize_at > 0 && now >= app.resize_at {
@@ -197,7 +208,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
         let wait: u64 = if app.more { 0 } else if app.dirty { frame_wait(due, std.sys.Clock.now()) } else if app.resize_at > 0 || app.release_at > 0 { 20 } else if app.unsettled() { 5 } else { 60_000 }
         // Programs don't say when they want the keyboard, and a watch is due at a set time.
         if app.busy() { wait = std.num.min(wait, if app.waiting is .Some(_) { 10 } else { 50 }) }
-        if app.watches.len() > 0 { wait = std.num.min(wait, 250) }
+        if app.watches.len() > 0 || app.deleted is .Some(_) { wait = std.num.min(wait, 250) }
         if scripted { wait = std.num.min(wait, 5) }
         let n = {
             let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 256)
@@ -242,7 +253,9 @@ priv fn App.clipboard(mut app: App, sh: ui.Window, now: u64) needs { ui.WindowHo
     if std.mem.replace(mut app.copy, .None) is .Some(t) { let _ = sh.clipboard_write(t) }
     if app.want_paste {
         app.want_paste = false
-        if sh.clipboard_read() is .Some(t) && !t.is_empty() { app.to_live(.Paste(t), now) }
+        if sh.clipboard_read() is .Some(t) && !t.is_empty() {
+            if app.palette is .Some(_) { app.palette_add(t.replace("\r", " ").replace("\n", " ").replace("\t", " ")) } else if app.query is .Some(q) { app.search(.Some("$q${t.replace("\r", " ").replace("\n", " ").replace("\t", " ")}")) } else { app.to_live(.Paste(t), now) }
+        }
     }
 }
 
@@ -272,15 +285,44 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
     let k = ev.kind
     if k == EV_WAKE || k == ui.engine.EV_TICK { return }
     if k == ui.engine.EV_QUIT {
-        app.quit = true
+        app.leave_app()
         return
     }
     if k == ui.engine.EV_RESIZE {
+        app.menu = ""
+        app.palette = .None
         app.win_w = ev.a.to_f32() / 16.0
         app.win_h = ev.b.to_f32() / 16.0
         app.resize_at = now + 60_000_000
         app.dirty = true
         return
+    }
+    // Any key but the one that quits means the answer is no.
+    if app.leaving && (k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT) && !quit_key(ev) {
+        app.leaving = false
+        app.dirty = true
+        if k == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { return }
+    }
+    if !app.menu.is_empty() && (k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_SCROLL) {
+        app.menu = ""
+        app.dirty = true
+        if k == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { return }
+    }
+    if app.palette is .Some(_) {
+        if (k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT) && app.palette_key(ev, text, now) { return }
+        if k == ui.engine.EV_MOVE || k == ui.engine.EV_DOWN || k == ui.engine.EV_UP {
+            input.x = ev.a.to_f32() / 16.0
+            input.y = ev.b.to_f32() / 16.0
+            app.mouse_x = input.x
+            app.mouse_y = input.y
+            if k != ui.engine.EV_UP { app.palette_pointer(input.x, input.y, k == ui.engine.EV_DOWN, now) }
+            return
+        }
+        if k == ui.engine.EV_SCROLL {
+            let dy = ev.b.to_f32() / 16.0
+            app.palette_wheel(if ui.engine.wheel_precise(ev.mods) { dy } else { dy * 3.0 })
+            return
+        }
     }
     if k == ui.engine.EV_KEY && app.shortcut(ev, now) {
         app.follow(true)
@@ -296,7 +338,7 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
     if k == ui.engine.EV_MOVE || k == ui.engine.EV_DOWN || k == ui.engine.EV_UP {
         input.x = ev.a.to_f32() / 16.0
         input.y = ev.b.to_f32() / 16.0
-        app.hover(input.y)
+        app.hover(input.x, input.y)
         app.pointer(mut input, ev, now)
         if k == ui.engine.EV_DOWN { app.follow(true) }
         return
@@ -326,10 +368,20 @@ priv fn translate(ev: ui.engine.HostEvent, m: ui.terminal.CellMetrics, size: vt.
 fn on_linux() -> bool { std.os.target() is .Linux }
 fn on_mac() -> bool { ui.terminal.HostPlatform.current() is .MacOs }
 
+/// True for the keys that quit. The system handles Cmd-Q, but its key press may be seen first.
+priv fn quit_key(ev: ui.engine.HostEvent) -> bool {
+    let m = ui.terminal.mods_from_host(ev.mods)
+    let held = if on_mac() { m.super_key } else { m.ctrl && m.shift }
+    held && ev.kind == ui.engine.EV_KEY && (ev.a == 119 || ev.a == 87 || ev.a == 113 || ev.a == 81)
+}
+
+/// Set on a key press that comes from holding the key down.
+priv const REPEATED: u32 = 16
+
 /// Marrow's own keys. True if it was used. All need Cmd on a Mac and Ctrl-Shift elsewhere, so that
 /// programs keep plain Ctrl, and tiling window managers keep Super. The exception is Ctrl-Up and
 /// Ctrl-Down, which also select a command while the shell is at its prompt and no program is running.
-priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
     let mods = ui.terminal.mods_from_host(ev.mods)
     let mac = on_mac()
     let held = if mac { mods.super_key && !mods.ctrl } else { mods.ctrl && mods.shift && !mods.super_key }
@@ -346,8 +398,11 @@ priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool ne
     if mac && mods.shift { return false }
     if key == ui.engine.HOST_KEY_UP { app.step(-1) }
     else if key == ui.engine.HOST_KEY_DOWN { app.step(1) }
-    else if key == 102 || key == 107 { app.query = .Some("") } // F, K
-    else if key == 119 { app.quit = true } // W
+    else if key == 102 { app.search(.Some("")) } // F
+    else if key == 107 { app.open_palette() } // K
+    else if key == 118 && app.query is .Some(_) { app.want_paste = true } // V
+    else if key == 119 { if (ev.mods & REPEATED) == 0 { app.leave_app() } } // W
+    else if key == 122 { if !app.undelete() { return false } } // Z
     else if key == 99 { app.copy_key(chosen, now) } // C
     else if key == ui.engine.HOST_KEY_ENTER {
         if !app.swap(chosen) {
@@ -365,7 +420,8 @@ priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool ne
     else if chosen is .Some(c) && key == ui.engine.HOST_KEY_BACKSPACE { app.action(c, .Delete, now) }
     else if chosen is .Some(c) && key == 114 { app.action(c, .Reuse, now) } // R
     else if chosen is .Some(c) && key == 112 { app.action(c, .Pipe, now) } // P
-    else if chosen is .Some(c) && key == 116 { app.cmds[c].plain = !app.cmds[c].plain } // T
+    else if chosen is .Some(c) && key == 116 { app.action(c, .Plain, now) } // T
+    else if mac && key == ui.engine.HOST_KEY_BACKSPACE && app.query is .None && app.at_prompt() { app.keys([21u8]) } // clears the line, as in other apps
     else { return false }
     app.dirty = true
     true
@@ -388,8 +444,8 @@ priv fn App.copy_key(mut app: App, chosen: Option<u64>, now: u64) needs { Native
     }
 }
 
-/// Does what a button on a selected card says.
-priv fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+/// Does what a button on a card, or a row of its menu, says.
+fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     if which == .Reuse || which == .Pipe {
         app.selected = ""
         app.follow(true) // the text is for the prompt
@@ -412,6 +468,8 @@ priv fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, s
             if !app.cmds[c].private { app.cmds[c].view = [] }
             app.show_whole(c)
         }
+        .Plain => { app.cmds[c].plain = !app.cmds[c].plain }
+        .More => { app.menu = root_of(app.cmds[c].rec) }
         .Delete => app.delete(c)
     }
     if which == .Reuse || which == .Pipe { app.up = 0.0 }
@@ -419,38 +477,11 @@ priv fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, s
 }
 
 /// Loads an opened card first, so that its real height is known when moving to it.
-priv fn App.show_whole(mut app: App, c: u64) needs { std.sys.Fs, std.sys.Clock } {
+fn App.show_whole(mut app: App, c: u64) needs { std.sys.Fs, std.sys.Clock } {
     if !app.cmds[c].open { return }
     app.load_view(c, app.cap(c))
+    app.arrange() // the list has to have made room before moving to it
     app.reveal(c)
-}
-
-priv fn App.search_key(mut app: App, ev: ui.engine.HostEvent, text: str) needs { std.sys.Fs, std.sys.Clock } {
-    let q = app.query ?? ""
-    if ev.kind == ui.engine.EV_KEY {
-        if ev.a == ui.engine.HOST_KEY_ESCAPE { app.query = .None }
-        else if ev.a == ui.engine.HOST_KEY_UP { app.step(-1) }
-        else if ev.a == ui.engine.HOST_KEY_DOWN { app.step(1) }
-        else if ev.a == ui.engine.HOST_KEY_SPACE { app.query = .Some("$q ") }
-        else if ev.a == ui.engine.HOST_KEY_BACKSPACE && q.len() > 0 {
-            app.query = .Some(q[0..q.floor_char_boundary(q.len() - 1)].clone())
-        } else if ev.a == ui.engine.HOST_KEY_ENTER {
-            // Opens the selected match, or the latest one.
-            if app.selected.is_empty() || app.find(app.selected) is .None { app.step(-1) }
-            app.query = .None
-            if app.find(app.selected) is .Some(c) {
-                app.cmds[c].open = true
-                app.arrange()
-                app.show_whole(c)
-            }
-        }
-    } else {
-        let add = if ev.kind == ui.engine.EV_TEXT { char_text(ev.b) } else { text.clone() }
-        app.query = .Some("$q$add")
-        app.selected = ""
-        app.up = 0.0
-    }
-    app.dirty = true
 }
 
 priv fn char_text(code: i32) -> str {
@@ -468,14 +499,25 @@ priv fn App.hit(app: App, y: f32) -> Option<Spot> {
 }
 
 /// True if the pointer is over this card.
-fn App.hovers(app: App, s: Spot) -> bool { app.hit(app.mouse_y) is .Some(h) && h.ix == s.ix }
+fn App.hovers(app: App, s: Spot) -> bool {
+    if app.menu_card() is .Some(c) { return c == s.ix }
+    app.hit(app.mouse_y) is .Some(h) && h.ix == s.ix
+}
 
-/// Follows the pointer, and draws again only when it reaches a different card.
-priv fn App.hover(mut app: App, y: f32) {
+/// Follows the pointer, and draws again only when it reaches a different card, or row of the menu.
+priv fn App.hover(mut app: App, x: f32, y: f32) {
+    if !app.menu.is_empty() {
+        if app.menu_row(x, y) != app.menu_row(app.mouse_x, app.mouse_y) { app.dirty = true }
+        app.mouse_x = x
+        app.mouse_y = y
+        return
+    }
+    let button = app.bar_at()
     let was: Option<u64> = if app.hit(app.mouse_y) is .Some(s) { .Some(s.ix) } else { .None }
     let is_now: Option<u64> = if app.hit(y) is .Some(s) { .Some(s.ix) } else { .None }
+    app.mouse_x = x
     app.mouse_y = y
-    if was != is_now { app.dirty = true }
+    if was != is_now || button != app.bar_at() { app.dirty = true }
 }
 
 /// The same event, measured from the top left of an emulator.
@@ -486,31 +528,43 @@ priv fn moved(ev: ui.engine.HostEvent, top: f32) -> ui.engine.HostEvent {
 /// Where the live emulator is drawn, if the point is on it.
 priv fn App.live_top(app: App, y: f32) -> Option<f32> {
     if app.layout.full { return if y >= BAR { .Some(BAR) } else { .None } }
-    if app.layout.prompt_h > 0.0 {
+    if app.layout.prompt_h > 0.0 && !app.layout.away {
         if app.asker() is .Some(_) || app.inline { return .None }
-        let top = BAR + app.layout.list_h + app.layout.notice_h + 6.0
+        let top = app.layout.prompt_y + app.layout.notice_h + 6.0
         return if y >= top { .Some(top) } else { .None }
     }
-    if app.hit(y) is .Some(s) && app.live_cmd() == .Some(s.ix) && y >= s.y + HEAD { .Some(s.y + HEAD) } else { .None }
+    if app.hit(y) is .Some(s) && app.live_cmd() == .Some(s.ix) && y >= s.y + app.head_h(s.ix) { .Some(s.y + app.head_h(s.ix)) } else { .None }
 }
 
 priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     let down = ev.kind == ui.engine.EV_DOWN
     if down {
         input.drag = .None
+        if !app.menu.is_empty() {
+            // Any click closes the menu, and does nothing else unless it was on a row.
+            input.live_drag = false
+            if app.menu_row(input.x, input.y) is .Some(i) && app.menu_card() is .Some(c) { app.action(c, app.more_acts(c)[i], now) }
+            app.menu = ""
+            app.dirty = true
+            return
+        }
+        if input.y < BAR && app.press_bar(input.x) { return }
+        if app.nothing_found() && !app.words.is_empty() && input.y >= BAR + CLEAR_Y && input.y < BAR + CLEAR_Y + HEAD && input.x < 130.0 {
+            app.search(.Some(""))
+            return
+        }
         // A click on the prompt goes back to it.
-        if app.inline && input.y >= BAR + app.layout.list_h + app.layout.notice_h {
+        if app.inline && input.y >= app.layout.prompt_y + app.layout.notice_h {
             app.selected = ""
             app.follow(true)
             app.dirty = true
         }
         input.live_drag = app.live_top(input.y) is .Some(_)
-        if app.layout.notice_h > 0.0 && input.y >= BAR + app.layout.list_h && input.y < BAR + app.layout.list_h + app.layout.notice_h {
+        if app.layout.notice_h > 0.0 && input.y >= app.layout.prompt_y && input.y < app.layout.prompt_y + app.layout.notice_h {
             let _ = app.swap(.None)
             return
         }
-        let end = BAR + app.layout.list_h + app.layout.prompt_h
-        if app.layout.hint_h > 0.0 && input.y >= end - app.layout.hint_h && input.y < end {
+        if app.layout.hint_h > 0.0 && !app.layout.away && input.y >= app.win_h - app.layout.hint_h - PROMPT_FOOT {
             input.live_drag = false
             if app.can_go() { let _ = app.go_now() }
             return
@@ -525,7 +579,7 @@ priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now
         // Selecting text in a finished card.
         let .Some(c) = app.find(id) else { return }
         let top: f32 = 0.0
-        for s in app.layout.spots { if s.ix == c { top = s.y + HEAD } }
+        for s in app.layout.spots { if s.ix == c { top = s.y + app.head_h(c) } }
         let ignored: Vec<ui.terminal.PaneAction> = []
         let m = app.look.metrics
         if app.cmds[c].view.len() > 0 {
@@ -548,6 +602,29 @@ priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now
     if ev.kind == ui.engine.EV_UP { input.live_drag = false }
 }
 
+/// A click on what the bar is asking or offering. True if it was used.
+priv fn App.press_bar(mut app: App, x: f32) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    if app.leaving {
+        if x >= action_x(app.win_w, 2, 1) { app.leaving = false } else if x >= action_x(app.win_w, 2, 0) { app.leave_app() } else { return false }
+        app.dirty = true
+        return true
+    }
+    if app.query is .Some(_) {
+        let f = app.field()
+        if x >= action_x(app.win_w, 1, 0) { app.search(.None) } else if x >= f.x + f.w - CLEAR_W && x < f.x + f.w { app.search(.Some("")) } else { return false }
+        return true
+    }
+    if app.deleted is .Some(_) { return x >= action_x(app.win_w, 1, 0) && app.undelete() }
+    let (find, all) = app.bar_buttons()
+    if app.saving_box() is .Some((from, w)) && x >= from && x < from + w {
+        app.saving = !app.saving
+        app.dirty = true
+        return true
+    }
+    if x >= find && x < all { app.search(.Some("")) } else if x >= all && x < app.win_w - 5.0 { app.open_palette() } else { return false }
+    true
+}
+
 /// Goes to the next watched card after the selected one.
 priv fn App.show_watch(mut app: App) {
     let at: u64 = 0
@@ -566,13 +643,11 @@ priv fn App.press(mut app: App, mut input: Input, s: Spot, now: u64) needs { Nat
     let id = app.cmds[c].rec.id.clone()
     let was = app.selected == id
     if app.live_cmd() == .Some(c) { return }
-    if input.y < s.y + HEAD {
-        if was || app.cmds[c].queued {
-            let acts = app.acts(c)
-            for i in 0..acts.len() {
-                let x = action_x(app.win_w, acts.len(), i)
-                if input.x >= x && input.x < x + ACTION_W {
-                    app.action(c, acts[i], now)
+    if input.y < s.y + app.head_h(c) {
+        if input.y < s.y + HEAD {
+            for (act, _, x, w) in app.buttons(c) {
+                if input.x >= x && input.x < x + w {
+                    app.action(c, act, now)
                     return
                 }
             }
@@ -598,7 +673,7 @@ priv fn App.wheel(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now: 
         let before = app.cmds[s.ix].view[0].term.viewport_offset()
         let ignored: Vec<ui.terminal.PaneAction> = []
         let size = app.cmds[s.ix].view[0].term.size()
-        if translate(ev, m, size, input.x, input.y - s.y - HEAD, "", mut input.tracker) is .Some(t) {
+        if translate(ev, m, size, input.x, input.y - s.y - app.head_h(s.ix), "", mut input.tracker) is .Some(t) {
             app.cmds[s.ix].view[0].handle_input(t, now, mut ignored)
             app.cmds[s.ix].view[0].flush_snapshot()
         }

@@ -9,6 +9,7 @@ priv fn show(ps: [Piece]) -> str {
             .Mark(.Accept) => out.push("<accept>")
             .Mark(.Prompt) => out.push("<prompt>")
             .Mark(.Ready) => out.push("<ready>")
+            .Mark(.At { cwd }) => out.push("<at $cwd>")
             .Mark(.Start { cwd }) => out.push("<start $cwd>")
             .Mark(.Done { status, changed }) => out.push("<done ${status} ${changed}>")
             .Mark(.Line { n, private, changed, cwd, input }) => out.push("<line ${n} ${private} ${changed} ${cwd} ${input}>")
@@ -18,8 +19,8 @@ priv fn show(ps: [Piece]) -> str {
     out
 }
 
-priv const STREAM: str = "\u{1b}]7133;K;accept\u{7}\u{1b}]7133;K;start;/a%3Bb\u{7}a\u{1b}]7133;K;done;0;3\u{7}b\u{1b}]7133;K;line;12;0;0;/tmp;echo %C3%A9%3B x\u{7}\u{1b}]7133;K;typed;6c73\u{7}c\u{1b}]7133;X;done;9;0\u{7}d"
-priv const WANT: str = "<accept><start /a;b>a<done 0 true>b<line 12 false false /tmp echo é; x><typed ls>c\u{1b}]7133;X;done;9;0\u{7}d"
+priv const STREAM: str = "\u{1b}]7133;K;accept\u{7}\u{1b}]7133;K;at;/x%25\u{7}\u{1b}]7133;K;start;/a%3Bb\u{7}a\u{1b}]7133;K;done;0;3\u{7}b\u{1b}]7133;K;line;12;0;0;/tmp;echo %C3%A9%3B x\u{7}\u{1b}]7133;K;typed;6c73\u{7}c\u{1b}]7133;X;done;9;0\u{7}d"
+priv const WANT: str = "<accept><at /x%><start /a;b>a<done 0 true>b<line 12 false false /tmp echo é; x><typed ls>c\u{1b}]7133;X;done;9;0\u{7}d"
 
 test "a stream splits at its marks, and a wrong key is just output" {
     let s = Splitter.new("K")
@@ -75,9 +76,14 @@ test "old and oversized history is dropped, oldest first" {
 }
 
 test "search needs every word, in any order and case" {
-    assert rec("1", 0, 0).matches("TEST make")
-    assert rec("1", 0, 0).matches("app")
-    assert !rec("1", 0, 0).matches("make build")
+    assert rec("1", 0, 0).missing(words("TEST make ")).is_empty()
+    assert rec("1", 0, 0).missing(words("app")).is_empty()
+    assert rec("1", 0, 0).missing(words("make build")) == ["build"]
+    assert words("  a B b ") == ["a", "b"]
+    assert narrows(["er"], ["error", "x"])
+    assert !narrows(["error"], ["er"])
+    assert less_word("one two ") == "one "
+    assert less_word("é") == ""
 }
 
 test "git status becomes a list, and surprises fall back" {

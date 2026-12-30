@@ -1,0 +1,208 @@
+/// Search: which cards have every word in their command, folder or saved output, and where in the output.
+///
+/// Commands and folders are looked at as each key is typed. Output is read from disk, newest first and a
+/// little at a time, so that typing never waits for it.
+namespace marrow
+
+priv const SEEK_NS: u64 = 8_000_000
+
+/// Starts a search, changes it, or with `.None` ends it.
+fn App.search(mut app: App, q: Option<str>) {
+    let was: Option<Vec<str>> = if app.query is .Some(_) && !app.words.is_empty() { .Some(app.words.clone()) } else { .None }
+    app.query = q.clone()
+    app.dirty = true
+    let .Some(text) = q else { return } // the words stay, for the result that was opened
+    app.selected = ""
+    app.kept = ""
+    app.up = 0.0
+    let words = core.words(text)
+    // What didn't match before can't match now if the search only got longer. What did match stays in
+    // the list until it has been looked at again, so the list doesn't flicker.
+    let related = false
+    let narrower = false
+    if was is .Some(w) {
+        if w == words { return }
+        narrower = core.narrows(w, words)
+        related = narrower || core.narrows(words, w)
+    }
+    let last = app.searches
+    app.searches += 1
+    app.words = words
+    for i in 0..app.cmds.len() {
+        if app.cmds[i].hidden { continue }
+        let f = app.cmds[i].face
+        if narrower && app.cmds[f].sought == last && !app.cmds[f].hit {
+            app.cmds[f].sought = app.searches
+            continue
+        }
+        if !related { app.cmds[f].hit = false }
+        if app.cmds[i].rec.missing(app.words).is_empty() {
+            app.cmds[f].sought = app.searches
+            app.cmds[f].hit = true
+            app.cmds[f].inside = false
+        }
+    }
+}
+
+/// Looks through the output of commands that haven't been looked at yet, until time is up.
+fn App.seek(mut app: App, budget: u64 = SEEK_NS) needs { Native, std.sys.Clock } {
+    let was = app.seeking
+    app.seeking = false
+    if app.query is .None || app.words.is_empty() { return }
+    let until = std.sys.Clock.now() + budget
+    let i = app.cmds.len()
+    while i > 0 {
+        i -= 1
+        if app.cmds[i].hidden { continue }
+        let f = app.cmds[i].face
+        if app.cmds[f].sought == app.searches { continue }
+        if std.sys.Clock.now() >= until {
+            app.seeking = true
+            app.more = true
+            break
+        }
+        let missing = app.cmds[i].rec.missing(app.words)
+        let hit = missing.is_empty() || app.output_has(f, missing)
+        if hit != app.cmds[f].hit { app.dirty = true }
+        app.cmds[f].hit = hit
+        app.cmds[f].inside = hit && !missing.is_empty()
+        app.cmds[f].sought = app.searches
+    }
+    if was != app.seeking { app.dirty = true }
+}
+
+priv fn App.output_has(app: App, c: u64, words: [str]) -> bool needs { Native } {
+    if app.cmds[c].queued { return false }
+    if app.cmds[c].private {
+        let .Some(p) = app.cmds[c].view.get_view(0) else { return false }
+        for w in words { if vt.search_find_all_icase(p.term.primary, w).is_empty() { return false } }
+        return true
+    }
+    Native.search(cstr(app.store.out(app.cmds[c].rec.id)), cstrs(words)) != 0
+}
+
+/// True if a card belongs in the list while searching.
+fn App.found(app: App, c: u64) -> bool { app.words.is_empty() || app.cmds[c].hit }
+
+/// True if the words searched for are marked in a card: in every result, and then in the one opened.
+fn App.marking(app: App, c: u64) -> bool {
+    !app.words.is_empty() && (app.query is .Some(_) || (!app.kept.is_empty() && app.kept == app.cmds[c].rec.id))
+}
+
+/// Finds the words in a card's output, and brings the last line with the most of them into view.
+fn App.mark(mut app: App, c: u64) {
+    if app.cmds[c].view.len() == 0 { return }
+    if !app.marking(c) {
+        if app.cmds[c].marked == 0 { return }
+        app.cmds[c].marked = 0
+        app.cmds[c].marks = []
+        if !app.cmds[c].open { scroll_to(mut app.cmds[c].view[0], 0) }
+        return
+    }
+    if app.cmds[c].marked == app.searches { return }
+    app.cmds[c].marked = app.searches
+    let marks: Vec<vt.SearchMatch> = []
+    let total = app.cmds[c].view[0].term.total_rows()
+    let seen = Vec.filled<u64>(total, 0)
+    for w in app.words {
+        for m in vt.search_find_all_icase(app.cmds[c].view[0].term.primary, w) {
+            marks.push(m)
+            // The words found on a row come in turn, so a row's count goes up once for each.
+            if m.abs_row < total && seen[m.abs_row] % 64 != marks_word(app.words, w) { seen[m.abs_row] = (seen[m.abs_row] / 64 + 1) * 64 + marks_word(app.words, w) }
+        }
+    }
+    let row: u64 = 0
+    let most: u64 = 0
+    for r in 0..total {
+        if seen[r] / 64 >= most && seen[r] > 0 {
+            most = seen[r] / 64
+            row = r
+        }
+    }
+    let rows = app.cmds[c].view[0].term.rows()
+    let up: u64 = 0
+    if !marks.is_empty() && row + rows < total {
+        let top = std.num.min(row.saturating_sub(rows / 2), total - rows)
+        up = total - rows - top
+    }
+    app.cmds[c].marks = marks
+    scroll_to(mut app.cmds[c].view[0], up)
+}
+
+/// A word's place in the search, from 1 to 63.
+priv fn marks_word(words: [str], w: str) -> u64 {
+    for i in 0..words.len() { if words[i] == w { return i % 63 + 1 } }
+    0
+}
+
+/// Shows the lines that are `up` lines above the end.
+priv fn scroll_to(mut p: ui.terminal.PaneState, up: u64) {
+    if p.term.viewport_offset() == up { return }
+    p.term.scroll(.Bottom)
+    p.term.scroll(.Delta(up.to_i64()))
+    p.snap_dirty = true
+    p.flush_snapshot()
+}
+
+/// Where the marks of a card are in the lines it shows: row, first column, and the one after the last.
+fn App.marks_shown(app: App, c: u64) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let .Some(p) = app.cmds[c].view.get_view(0) else { return out }
+    let rows = p.term.rows()
+    let cols = p.term.size().cols
+    let top = p.term.total_rows().saturating_sub(rows + p.term.viewport_offset())
+    for m in app.cmds[c].marks {
+        if m.abs_row >= top + rows { continue }
+        // A match can go on over the end of a line.
+        let row = m.abs_row
+        let from = m.start_col
+        let to = m.end_col
+        while from < to && row < top + rows {
+            if row >= top { out.push((row - top, from, std.num.min(to, cols))) }
+            if to <= cols { break }
+            to -= cols
+            from = 0
+            row += 1
+        }
+    }
+    out
+}
+
+/// How many results there are, or which one is selected.
+fn App.count_text(app: App) -> str {
+    if app.words.is_empty() { return "" }
+    let order = app.order(app.live_cmd())
+    let n = order.len()
+    if n == 0 { return if app.seeking { "Searching…" } else { "No results" } }
+    for i in 0..n { if app.cmds[order[i]].rec.id == app.selected { return "${i + 1} of $n" } }
+    if app.seeking { "$n so far" } else if n == 1 { "1 result" } else { "$n results" }
+}
+
+/// A key press or text while searching.
+fn App.search_key(mut app: App, ev: ui.engine.HostEvent, text: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let q = app.query ?? ""
+    app.dirty = true
+    if ev.kind != ui.engine.EV_KEY {
+        app.search(.Some("$q${if ev.kind == ui.engine.EV_TEXT { char_text(ev.b) } else { text.clone() }}"))
+        return
+    }
+    let mods = ui.terminal.mods_from_host(ev.mods)
+    if ev.a == ui.engine.HOST_KEY_ESCAPE { app.search(.None) }
+    else if ev.a == ui.engine.HOST_KEY_UP { app.step(-1) }
+    else if ev.a == ui.engine.HOST_KEY_DOWN { app.step(1) }
+    else if ev.a == ui.engine.HOST_KEY_SPACE { app.search(.Some("$q ")) }
+    else if ev.a == ui.engine.HOST_KEY_BACKSPACE && q.len() > 0 {
+        app.search(.Some(if mods.super_key { "" } else if mods.alt || mods.ctrl { core.less_word(q) } else { q[0..q.floor_char_boundary(q.len() - 1)].clone() }))
+    } else if ev.a == ui.engine.HOST_KEY_ENTER {
+        // Opens the selected result, or the latest one.
+        app.seek(200_000_000)
+        if app.order(app.live_cmd()).is_empty() { return }
+        if app.selected.is_empty() || app.find(app.selected) is .None { app.step(-1) }
+        app.query = .None
+        if app.find(app.selected) is .Some(c) {
+            app.kept = app.selected.clone()
+            app.cmds[c].open = true
+            app.show_whole(c)
+        }
+    }
+}

@@ -67,9 +67,11 @@ _mw_last() {
   _mw_s=$?
   _mw_opts
   _mw_check
+  _mw_at
   _mw_wrap
   return "$_mw_s"
 } 2>/dev/null
+_mw_at() { emulate -L zsh; local REPLY; _mw_escape $PWD; _mw_mark "at;$REPLY" }
 _mw_check() {
   emulate -L zsh
   [[ $precmd_functions[-1] == _mw_last ]] || precmd_functions=(${precmd_functions:#_mw_last} _mw_last)
@@ -138,6 +140,7 @@ _mw_redraw() {
     for _mw_k in chpwd "${chpwd_functions[@]}"; do (( ! ${+functions[$_mw_k]} )) || "$_mw_k"; done
   fi
   for _mw_k in precmd "${precmd_functions[@]}"; do [[ "$_mw_k" == _mw_* ]] || (( ! ${+functions[$_mw_k]} )) || "$_mw_k"; done
+  _mw_at
   zle reset-prompt
 }
 

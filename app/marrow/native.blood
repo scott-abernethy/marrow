@@ -24,6 +24,8 @@ pub extern service Native {
     fn exe(mut into: [u8]) -> u64 = "marrow_exe"
     fn random(mut into: [u8]) = "marrow_random"
     fn icon(path: [u8]) = "marrow_icon"
+    fn search(path: [u8], words: [u8]) -> i32 = "marrow_search"
+    fn still() -> i32 = "marrow_still"
 }
 
 fn cstr(s: str) -> Vec<u8> {
