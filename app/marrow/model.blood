@@ -76,6 +76,8 @@ pub struct App {
     /// The prompt is complete, not half printed.
     prompt_ready: bool = false
     prompt_rows: u64 = 1
+    /// Nothing is drawn until this time, unless the prompt comes back first. See `App.hold`.
+    held_until: u64 = 0
     /// Frames drawn, for tests.
     frames: u64 = 0
     saving: bool = true
@@ -93,6 +95,8 @@ pub struct App {
 
 const FONT_PT: f32 = 13.0
 const BUDGET: u64 = 1_048_576
+/// Too short to notice as a delay, but longer than most commands and prompts take.
+priv const HOLD_NS: u64 = 100_000_000
 
 fn App.new_pane(app: App, rows: u64, cols: u64) -> ui.terminal.PaneState {
     let kind: ui.terminal.ThemeKind = if app.look.theme.light { .Light } else { .Dark }
@@ -184,19 +188,28 @@ priv fn App.close_file(mut app: App, c: u64) needs { Native } {
     app.cmds[c].file = -1
 }
 
+/// Keeps the last frame on screen while the shell is between prompts. A quick command then goes
+/// straight to its result, and the prompt doesn't vanish and come back within a few frames.
+priv fn App.hold(mut app: App, now: u64) {
+    app.prompt_ready = false
+    app.held_until = now + HOLD_NS
+}
+
 priv fn App.piece(mut app: App, i: u64, move p: core.Piece, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     match move p {
         .Output(b) => app.output(i, b, now)
         .Mark(.Edit) => {
             app.prompt_ready = true
+            app.held_until = 0
             app.dirty = true
         }
+        .Mark(.Accept) => { if app.terms[i].phase == .Prompt { app.hold(now) } }
         .Mark(.Done { status, .. }) => {
             if app.terms[i].phase == .Running { app.finish(i, status) }
             app.terms[i].phase = .Prompt
             app.terms[i].pane = [app.new_pane(app.rows, app.cols)]
             app.cur = app.terms[i].fd
-            app.prompt_ready = false
+            app.hold(now)
             app.dirty = true
         }
         .Mark(.Start { id, private, cwd, input }) => app.start(i, id, private, cwd, input)

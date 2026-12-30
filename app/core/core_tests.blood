@@ -6,6 +6,7 @@ priv fn show(ps: [Piece]) -> str {
         match p {
             .Output(b) => out.push(std.text.from_utf8_slice(b) ?? "?")
             .Mark(.Edit) => out.push("<edit>")
+            .Mark(.Accept) => out.push("<accept>")
             .Mark(.Done { status, cwd }) => out.push("<done ${status} ${cwd}>")
             .Mark(.Start { id, private, cwd, input }) => out.push("<start ${id} ${private} ${cwd} ${input}>")
             .Mark(.Typed(b)) => out.push("<typed ${std.text.from_utf8_slice(b) ?? "?"}>")
@@ -14,8 +15,8 @@ priv fn show(ps: [Piece]) -> str {
     out
 }
 
-priv const STREAM: str = "a\u{1b}]7133;K;done;0;/tmp\u{7}b\u{1b}]7133;K;start;12;0;/tmp;echo %C3%A9%3B x\u{7}\u{1b}]7133;K;typed;6c73\u{7}c\u{1b}]7133;X;done;9;/\u{7}d"
-priv const WANT: str = "a<done 0 /tmp>b<start 12 false /tmp echo é; x><typed ls>c\u{1b}]7133;X;done;9;/\u{7}d"
+priv const STREAM: str = "\u{1b}]7133;K;accept\u{7}a\u{1b}]7133;K;done;0;/tmp\u{7}b\u{1b}]7133;K;start;12;0;/tmp;echo %C3%A9%3B x\u{7}\u{1b}]7133;K;typed;6c73\u{7}c\u{1b}]7133;X;done;9;/\u{7}d"
+priv const WANT: str = "<accept>a<done 0 /tmp>b<start 12 false /tmp echo é; x><typed ls>c\u{1b}]7133;X;done;9;/\u{7}d"
 
 test "a stream splits at its marks, and a wrong key is just output" {
     let s = Splitter.new("K")

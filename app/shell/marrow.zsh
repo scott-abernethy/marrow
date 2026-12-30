@@ -54,13 +54,15 @@ _marrow_precmd() {
   return s
 }
 _marrow_edit() { _marrow_mark edit }
+# Printed before the newline that Return adds, so Marrow can wait for the result and not draw it.
+_marrow_accept() { _marrow_mark accept }
 
 # Runs at the first prompt, after the user's own files, so that Marrow's hooks are outermost.
 _marrow_init() {
   precmd_functions=(_marrow_precmd ${precmd_functions:#_marrow_init})
   preexec_functions=(${preexec_functions:#_marrow_preexec} _marrow_preexec)
   unsetopt prompt_sp # its "%" would land in the command's result; every prompt starts clean anyway
-  autoload -Uz add-zle-hook-widget && add-zle-hook-widget line-init _marrow_edit
+  autoload -Uz add-zle-hook-widget && add-zle-hook-widget line-init _marrow_edit && add-zle-hook-widget line-finish _marrow_accept
   _marrow_precmd
 }
 precmd_functions+=(_marrow_init)

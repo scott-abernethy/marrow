@@ -140,7 +140,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
             app.apply_size()
         }
         if !headless { app.clipboard(sh, now) } // tests must not touch the real clipboard
-        let due = drawn_at + FRAME_NS
+        let due = std.num.max(drawn_at + FRAME_NS, app.held_until)
         if app.dirty && now >= due {
             app.dirty = false
             app.show_live()

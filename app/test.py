@@ -102,6 +102,13 @@ def hovering(r):
     a, b, c, d = [int(x.split()[1]) for x in s.splitlines()]
     yield 'pointing at a command draws once, and again on leaving', (b - a, c - b, d - c), (1, 0, 1)
 
+def steady(r):
+    # The prompt must not vanish and come back around a quick command: one frame, with the result.
+    s = r.drive(typed('echo one') + ''.join(f'type {c}\nwait 80\nframes\nenter\nidle\nwait 60\nframes\n' for c in ('true', 'echo hi', 'seq 40')) + 'type sleep 0.4\nwait 80\nframes\nenter\nwait 250\nframes\nidle\n')
+    f = [int(x.split()[1]) for x in s.splitlines()]; n = [b - a for a, b in zip(f[::2], f[1::2])]
+    yield 'a quick command goes straight to its result', n[:3], [1, 1, 1]
+    yield 'a slow one is shown while it runs', n[3] >= 1, True
+
 def big(r):
     r.drive(typed("yes abcdefghijklmnopqrstuvwxyz | head -n 900000", 'echo after'))
     c = r.cmds(); yield 'saved output is capped', (c[0]['bytes'], c[0]['cut'], os.path.getsize(f"{r.store}/out/{c[0]['id']}")), (16777216, True, 16777216)
@@ -174,7 +181,7 @@ def go(t):
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, big, restart, agent, ends, resize, grows, settings, places]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, big, restart, agent, ends, resize, grows, settings, places]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

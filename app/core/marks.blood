@@ -14,6 +14,8 @@ pub enum Mark {
     Done { status: i64, cwd: str }
     /// The shell is ready for keys.
     Edit
+    /// The user finished a line. A command, a new prompt or a continuation line follows.
+    Accept
 }
 
 pub enum Piece {
@@ -80,6 +82,7 @@ priv fn parse(b: [u8]) -> Option<Mark> {
     let f = text.split(";")
     if f.len() == 0 { return .None }
     if f[0] == "edit" { return .Some(.Edit) }
+    if f[0] == "accept" { return .Some(.Accept) }
     if f[0] == "done" && f.len() == 3 {
         return .Some(.Done { status: std.num.parse_i64(f[1]) ?? 0, cwd: unescape(f[2]) })
     }
