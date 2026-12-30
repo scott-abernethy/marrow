@@ -10,6 +10,9 @@ What each project tried and what Marrow takes from it. Checked on 30 December 20
 | [Kitty and Ghostty](#kitty-and-ghostty) | Extend it | The bar for speed, and opt-in features |
 | [DomTerm](#domterm) | Extends it with HTML | Rich output, but not HTML |
 | [Wave](#wave) | Extends it with JSON | Typed messages |
+| [Jupyter](#jupyter) | Not related | One result in several formats, always including text |
+| [Nushell](#nushell) | Runs inside a terminal | Typed values, feature negotiation, flow control |
+| [libxo](#libxo) | Not related | Structured output from tools macOS already has |
 | [Docker](#docker) | Not related | The container analogy, and its limits |
 
 ## Arcan
@@ -67,6 +70,42 @@ Programs can send [HTML inside an escape sequence](https://github.com/PerBothner
 
 **Our reading:** the author is right about old programs and right that new messages should be typed. Marrow differs on one point: new messages don't have to travel inside the old stream.
 
+## Jupyter
+
+Notebooks store each input with its outputs, which is close to Marrow's list of commands. From its [messaging spec](https://jupyter-client.readthedocs.io/en/latest/messaging.html):
+
+- **Several formats at once:** a result is a set of versions labelled by MIME type, and the frontend picks one. For execution results, plain text should always be included, and unknown types should be ignored.
+- **Room to grow:** both sides should accept unknown messages and extra fields.
+- **Live updates:** a display can have an ID, and a later message replaces its content. The ID is marked as temporary, so it isn't saved.
+- **No appending:** an update carries the whole content again, and there is no flow control for output.
+- **Prompts:** a request for input can be marked as a password, so the frontend hides what is typed.
+- **Tables:** the spec has no table type. pandas can publish one, [`application/vnd.dataresource+json`](https://github.com/pandas-dev/pandas/blob/main/pandas/io/formats/printing.py), described by the [Table Schema](https://specs.frictionlessdata.io/table-schema/) standard.
+
+**Our reading:** the result model is right, and we should copy it, including the existing table type. The transport isn't for us: it uses five ZeroMQ channels and assumes a long-running kernel. Resending everything is also too slow for a growing log or process list.
+
+## Nushell
+
+A shell whose commands pass typed values, not text. From its [plugin protocol](https://www.nushell.sh/contributor-book/plugin_protocol_reference.html):
+
+- **Opening:** both sides send `Hello` with a version and a list of features. Unknown features are ignored, and a feature can be used only if both sides listed it.
+- **Channel:** plugins can use a local socket, or a named pipe on Windows, which leaves stdin and stdout free for the user's terminal.
+- **Flow control:** each piece of a stream is acknowledged. A slow receiver holds back its acknowledgement, and can say it wants no more.
+- **Typed values:** a file size is a number of bytes and a duration is a number of nanoseconds. Nushell formats them for people.
+- **Hints:** data can carry its MIME type and the names of the columns that hold file paths.
+- **Compatibility:** the version is Nushell's own, and before 1.0 every minor release breaks compatibility.
+- **Ordinary programs:** their output is a stream of bytes with no known type.
+
+**Our reading:** the streaming and typed values are what Jupyter lacks. Give our protocol its own version number, so that a Marrow release doesn't break programs. The last point matters too: even a shell built around structure gets none from ordinary tools, so adapters are needed either way.
+
+## libxo
+
+A [library](https://github.com/Juniper/libxo) from Juniper, used by FreeBSD, for writing a tool's output once and getting text, JSON, XML or HTML from it. The user chooses with `--libxo`.
+
+- **On macOS 27:** `df`, `du`, `last`, `log`, `unvis`, `uptime`, `w` and `wc` link to it. `ls`, `ps` and `netstat` don't.
+- **Text and data together:** its HTML output keeps the original text and labels each value inside it. We removed the tags from the output of `df`, `du`, `last`, `uptime` and `wc`, and got the ordinary text back, ignoring spaces at line ends.
+
+**Our reading:** this is what a good tool looks like: one description, several outputs. For the few tools that have it, a shim could print the original text and send the data from a single run.
+
 ## Docker
 
 The analogy is useful: wrap something old and messy in a standard boundary, and the outside only deals with the boundary.
@@ -77,5 +116,4 @@ It also misleads in two ways. Docker containers are separate, but shell commands
 
 - Arcan's `arcan_tui.h`, for the exact set of events and operations.
 - Arcan's network protocol, A12, for remote use.
-- Nushell and PowerShell, which pass structured data between commands.
-- Jupyter, which has the most widely used model of inputs with stored, rich outputs.
+- PowerShell, which passes objects between commands.

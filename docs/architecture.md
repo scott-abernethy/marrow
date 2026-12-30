@@ -73,20 +73,38 @@ Adapters, shims and native programs should all produce the same thing: a **typed
 A native program would send typed results over the separate channel, beside stdout and stderr:
 
 ```
-program → {"hello": {"versions": [1], "features": ["table", "progress"]}}
-marrow  → {"hello": {"version": 1, "features": ["table"]}}
+program → {"hello": {"protocol": "marrow", "versions": [1],
+                     "features": [{"name": "table"}, {"name": "stream"}]}}
+marrow  → {"hello": {"protocol": "marrow", "version": 1,
+                     "features": [{"name": "table"}, {"name": "stream"}]}}
 
-program → {"put": {"id": "files", "data": {
-             "application/vnd.marrow.table+json": {"columns": […], "rows": […]},
-             "text/plain": "M  README.md\n"}}}
-program → {"patch": {"id": "files", "append_rows": […]}}
-marrow  → {"event": {"id": "files", "type": "activate", "row": 3}}
+program → {"put": {"id": "files", "stream": true, "data": {
+             "application/vnd.dataresource+json": {
+               "schema": {"fields": [{"name": "path", "type": "string", "role": "path"},
+                                     {"name": "size", "type": "integer", "unit": "byte"}],
+                          "primaryKey": "path"},
+               "data": [{"path": "README.md", "size": 4300}]},
+             "text/plain": "README.md  4300\n"}}}
+program → {"append": {"id": "files", "seq": 1, "rows": […], "text": "…"}}
+marrow  → {"ack": {"id": "files", "seq": 1}}
+program → {"end": {"id": "files"}}
+marrow  → {"event": {"id": "files", "type": "activate", "key": "README.md"}}
 ```
 
+Most of this comes from [Jupyter](prior-art.md#jupyter) and [Nushell](prior-art.md#nushell):
+
+- **Results:** a set of versions labelled by MIME type, always with `text/plain`. Sending `put` again with the same `id` replaces the content. The `id` is for live use and isn't saved.
+- **Tables:** use the existing Table Schema type. It allows extra properties on a field, so `unit` and `role` are our additions.
+- **Values, not formatted text:** a size is a number of bytes and a time is a timestamp. Marrow formats them, so sorting works.
+- **Rows have keys:** events name a row by its key, because its position changes when the user sorts.
+- **Streams:** Marrow acknowledges each `append`. A program that gets too far ahead must wait, and Marrow can say it wants no more.
+- **Growth:** unknown messages, fields and types are ignored. A feature is used only if both sides listed it. The version belongs to the protocol, not to a Marrow release.
+- **Encoding:** one JSON message per line to begin with. A binary encoding can come later if measurements show we need it.
 - **Finding the channel:** environment variables give the socket and a token for this command.
 - **When to use it:** a tool sends a view only when its stdout is the command's own terminal, so pipes and redirects behave as usual.
 - **Child processes:** they inherit those variables and often the terminal too, so `git` inside `make` passes that test. Its result must not replace the view of the whole command. How to show results from several processes in one command is an open question.
 - **Exit status:** this comes from the shell, never from the program's claim.
+- **Order:** a separate channel doesn't record where a result falls among ordinary printed lines. A program that mixes the two needs a way to say, which is another open question. Jupyter avoids this by sending both on one channel.
 
 **Order of work:** define the typed result first, and make the `git status` adapter produce it. That tests the format without a socket or any outside tool. The channel waits for [step 3](roadmap.md#step-3-test-the-protocol), and the format isn't final until real programs have used it.
 
@@ -105,7 +123,7 @@ A shim must:
 - Pass straight through to the real tool when its output is piped or it sees a flag it doesn't know.
 - Keep the tool's exit code, and show what really ran.
 
-Shims should stay few. The text they print is recreated, so it may differ from the original, which strains the rule that [the raw text is always one key away](experience.md#principles). They also need a machine-readable mode to call. On macOS 27, `df`, `w` and `wc` have one (`--libxo json`), but `ls` and `ps` don't accept that flag. A shim that reimplements `ls` would repeat [TermKit's trap](prior-art.md#termkit).
+Shims should stay few. The text they print is recreated, so it may differ from the original, which strains the rule that [the raw text is always one key away](experience.md#principles). They also need a machine-readable mode to call. On macOS 27, `df`, `du`, `w`, `wc` and a few others have one through [libxo](prior-art.md#libxo), but `ls` and `ps` don't. libxo's HTML output keeps the original text as well as the data, so for those tools a shim may not need to recreate the text. A shim that reimplements `ls` would repeat [TermKit's trap](prior-art.md#termkit).
 
 ### Proposal: conventions to reuse
 
@@ -115,13 +133,14 @@ We found no complete standard to adopt, but these parts are worth using.
 |---|---|
 | Kitty keyboard protocol, OSC 8 links | Support them in VT guests |
 | OSC 133 prompt marks | Use them for remote shells. Local shells keep Marrow's private marks, whose secret key stops programs forging them |
-| [Jupyter's MIME bundles](https://jupyter-client.readthedocs.io/en/latest/messaging.html) | Copy the idea of several typed versions of one result, with an ID for live updates, but not the whole protocol |
-| [Nushell's plugin protocol](https://www.nushell.sh/contributor-book/plugin_protocol_reference.html) | Copy the opening `Hello`, where both sides exchange versions and features |
+| [Jupyter's MIME bundles](https://jupyter-client.readthedocs.io/en/latest/messaging.html) | Copy several typed versions of one result, with an ID for live updates, but not the transport |
+| [Nushell's plugin protocol](https://www.nushell.sh/contributor-book/plugin_protocol_reference.html) | Copy the opening `Hello`, acknowledged streams and typed values, but not its version rule |
+| [Table Schema](https://specs.frictionlessdata.io/table-schema/) | Use it for tables, with the MIME type pandas already publishes |
 | Arcan's text interface library | Copy the separate event channel, but not the API |
 | [OSC 3008](https://uapi-group.org/specifications/specs/) | Watch it. It marks context changes, such as entering a container or gaining privileges |
 | Warp, Wave and DomTerm sequences | Don't adopt them. They are tied to one product or to HTML |
 
-Jupyter and Nushell need a closer study before we settle the format.
+We have now studied Jupyter and Nushell. What remains is to try the format on real output, starting with `git status`.
 
 ## Speed
 
