@@ -31,6 +31,8 @@ Agents run many commands, and people see a shortened summary or nothing. Marrow 
 2. **A wrapper.** The agent runs commands through a small Marrow program.
 3. **The native protocol.** The agent reports directly. Agents could be the protocol's first real users.
 
+An agent could also run its commands through Marrow, and gain a lasting session and output it can search. See [agents](agents.md).
+
 Useful questions to answer: what is it running now, what failed, what changed files, and can I rerun this myself? Marrow shows only what is reported to it, so this is a convenience and **not** an audit log.
 
 ## Principles

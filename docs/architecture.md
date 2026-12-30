@@ -1,18 +1,54 @@
 # Architecture
 
-A proposed shape, to be tested by the [roadmap](roadmap.md) experiments. [Step 2](step-2.md) built a first version of the core, the VT guest and one adapter. The native channel is not built.
+How the app is built today, and the shape we want. The [roadmap](roadmap.md) experiments test it.
+
+## The layers today
 
 ```
-┌───────────────────────── Marrow ─────────────────────────┐
-│  Interface:  input editor · command list · views         │
+┌─────────────────────── app/marrow ───────────────────────┐
+│  Window:     input · command list · search · palette     │
+│  Session:    state · queue · running lines · saved list  │
+│  Terminals:  one PTY and one VT emulator per command     │
+│              (all three share one struct, `App`)         │
 ├──────────────────────────────────────────────────────────┤
-│  Core:       commands · results · layout · history       │
-│              (knows nothing about VT)                    │
-├───────────────────┬───────────────────┬──────────────────┤
-│  Native channel   │  Adapters         │  VT guest        │
-│  new programs     │  known tools      │  everything else │
-└───────────────────┴───────────────────┴──────────────────┘
+│  Shells:     your zsh  ·  fish  ·  flesh-shell           │
+│              (each line runs in a process of its own)    │
+├────────────────────────────┬─────────────────────────────┤
+│  app/core                  │  app/lang                   │
+│  records · line editing ·  │  flesh's syntax ·           │
+│  `git status` adapter      │  its session as a value     │
+└────────────────────────────┴─────────────────────────────┘
 ```
+
+Only `core` and `lang` are kept apart by the build: neither can touch the machine, a window or VT. The [native channel](#the-native-protocol) isn't built.
+
+## The layers we want
+
+**Status:** proposed. The session should work without a window, so that it can outlive one, and so that something else, such as [an agent](agents.md), can use it.
+
+```
+   Window         Command line        Agent
+      └────────────────┼────────────────┘
+┌──────────────────────┴───────────────────────────────────┐
+│  Session API:  submit · wait · read · search · type ·    │
+│                stop · events                             │
+├──────────────────────────────────────────────────────────┤
+│  Engine:       sessions · queue · running lines ·        │
+│                saved list                                │
+├───────────────────┬───────────────────┬──────────────────┤
+│  VT guest         │  Adapters         │  Native channel  │
+│  the default      │  known tools      │  not built       │
+├───────────────────┴───────────────────┴──────────────────┤
+│  Shells:       flesh-shell · fish · zsh                  │
+├──────────────────────────────────────────────────────────┤
+│  core + lang:  records and language, no machine access   │
+└──────────────────────────────────────────────────────────┘
+```
+
+- **The engine can't import the UI.** As with the core and VT, the build should enforce it.
+- **The emulator belongs to the engine.** Programs ask their terminal questions and wait for the answers, and the engine has to notice when one takes over the screen. Both must work with no window.
+- **The window owns only what you see:** scrolling, selection, the mouse, search marks and the theme.
+- **First in one process.** Whether a background process should own sessions, so that they survive the window, is a later decision: see [open questions](#open-questions).
 
 ## The core
 
@@ -36,7 +72,7 @@ Commands and results go into a **store** that outlives the window, so that yeste
 
 The program gets a real PTY and its own emulator. The core sees a surface that has a size, accepts input, and shows either flowing lines or a full screen. When a program switches to the alternate screen, as `vim` does, its view grows to fill the space.
 
-We use Blood's `pkg/vt` and `pkg/pty`, plus [our own function](../app/marrow/native.c) to open an empty terminal for each command. Shell hooks supply command boundaries through private marks that carry a secret key.
+We use Blood's `pkg/vt` and `pkg/pty`, plus [our own function](../app/marrow/native.c) to open an empty terminal for each command. Command boundaries arrive as private marks that carry a secret key. Shell hooks send them for zsh and fish, and `flesh-shell` sends its own.
 
 ### Adapter: structure for existing tools
 
@@ -175,5 +211,5 @@ Platform code stays below the core. A Linux build of the core and its tests, wit
 4. What happens when `tmux` runs inside Marrow, with its own windows and history?
 5. Do sessions survive Marrow closing? If so, a background process must own them, and that affects the design early.
 6. How much output do we save, and for how long? Should it be encrypted, and can we reliably spot secrets?
-7. How does an agent report its commands, and how do we show hundreds of them without burying yours?
+7. How do we show hundreds of an agent's commands without burying yours? See [agents](agents.md).
 8. Do we use `pkg/ui` as it is, or draw the command list ourselves?

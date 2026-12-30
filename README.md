@@ -20,6 +20,20 @@ In Marrow, the basic unit is a **command**. It has an input, a state, a result a
 > **VT is a guest, never the host.**
 > Remove the VT emulator and Marrow should still start, take input, run native programs and show their results.
 
+## What that gives you
+
+These work today:
+
+- **Use a result again.** `out | grep error` searches what the last command printed, without running it again.
+- **Find it tomorrow.** Search past commands by what they printed, with the folder, time and exit code of each.
+- **Output never mixes.** A background job prints to its own result, not over your prompt.
+- **Keep typing.** A slow command carries on in its own card while you run something else, or line up what comes next.
+- **Run it again, or watch it,** in the same card, with what changed marked.
+
+[`flesh-shell`](docs/flesh-shell.md), a prototype that is off by default, adds one more: **a line that fails can't break your session.** Each line gets a copy, and sends back only what it changed.
+
+The same things could help coding agents, which mostly get text back and lose the rest. That needs Marrow to run without a window, which it can't do yet. See [agents](docs/agents.md).
+
 ## Can it be done?
 
 Yes, with one limit: Marrow can replace VT as its own foundation, but it can't remove VT from the world. `vim`, `htop`, `ssh` and thousands of other programs will keep expecting it.
@@ -59,7 +73,8 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 |---|---|
 | [Feasibility](docs/feasibility.md) | Can the rethink work, and what could stop it? |
 | [Experience](docs/experience.md) | What will make people switch? |
-| [Architecture](docs/architecture.md) | How do native programs and VT guests fit together? |
+| [Architecture](docs/architecture.md) | What are the layers, and how do native programs and VT guests fit together? |
+| [Agents](docs/agents.md) | What could Marrow give coding agents? |
 | [Prior art](docs/prior-art.md) | What did Arcan, TermKit, Warp and others teach us? |
 | [Roadmap](docs/roadmap.md) | What do we build first, and when do we change course? |
 | [Set up Marrow](docs/install.md) | How do I run it on my computer? |
