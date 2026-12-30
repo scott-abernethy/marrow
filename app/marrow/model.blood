@@ -74,6 +74,8 @@ pub struct App {
     /// The prompt is complete, not half printed.
     prompt_ready: bool = false
     prompt_rows: u64 = 1
+    /// Frames drawn, for tests.
+    frames: u64 = 0
     saving: bool = true
     welcome: bool = false
     copy: Option<str> = .None

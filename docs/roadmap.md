@@ -6,7 +6,7 @@ The order is set by risk: answer the questions that could end the project first,
 
 **Question:** is Blood ready enough to build on?
 
-**Result (30 December 2026):** yes, continue. Typing latency is still unmeasured. See [step 0](step-0.md).
+**Result (30 December 2026):** yes, continue. See [step 0](step-0.md). Marrow's typing delay was measured in [step 2](step-2.md#typing).
 
 - Install Blood, pin the version, and build `bterm` on macOS.
 - Run `vim`, `htop`, `tmux` and `ssh` in it, and note what breaks.

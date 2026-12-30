@@ -8,6 +8,7 @@
 ///     idle                wait for the prompt to come back
 ///     wait 300            wait for milliseconds
 ///     shot /tmp/a.png     save a picture
+///     frames              print how many frames have been drawn
 namespace marrow
 
 struct Drive { lines: Vec<str>, at: u64 = 0, until: u64 = 0, settled: u64 = 0, started: u64 = 0, entered: u64 = 0, from: i32 = -1 }
@@ -77,6 +78,8 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, sh: ui.Window, now: 
         d.until = now + nums[0].to_u64() * 1_000_000
     } else if verb == "shot" {
         if !sh.screenshot(rest) { std.os.print("no picture: $rest\n") ?? () }
+    } else if verb == "frames" {
+        std.os.print("frames: ${app.frames}\n") ?? ()
     } else if verb == "copied" {
         std.os.print("copied: ${app.copy ?? "nothing"}\n") ?? ()
     } else if verb == "size" && nums.len() == 2 {

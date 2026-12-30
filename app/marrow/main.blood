@@ -127,7 +127,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
         }
         if !headless { app.clipboard(sh, now) } // tests must not touch the real clipboard
         let due = drawn_at + FRAME_NS
-        if app.dirty && (now >= due || input_now(events)) {
+        if app.dirty && now >= due {
             app.dirty = false
             app.show_live()
             app.arrange()
@@ -140,13 +140,14 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
                 let _ = sh.flush_a11y()
             }
             drawn_at = std.sys.Clock.now()
+            app.frames += 1
         }
         if scripted && !steps.step(mut app, mut input, sh, now) { break }
         if headless {
             std.sys.Clock.sleep(std.time.millis(3))
             continue
         }
-        let wait: u64 = if app.more { 0 } else if app.dirty { 4 } else if app.resize_at > 0 { 20 } else if app.sending() { 5 } else { 60_000 }
+        let wait: u64 = if app.more { 0 } else if app.dirty { frame_wait(due, std.sys.Clock.now()) } else if app.resize_at > 0 { 20 } else if app.sending() { 5 } else { 60_000 }
         if scripted { wait = std.num.min(wait, 5) }
         let n = {
             let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 256)
@@ -190,7 +191,13 @@ priv fn App.clipboard(mut app: App, sh: ui.Window, now: u64) needs { ui.WindowHo
 fn App.to_live(mut app: App, p: ui.terminal.PaneInput, now: u64) needs { Native } {
     let .Some(i) = app.live() else { return }
     let actions: Vec<ui.terminal.PaneAction> = []
-    if app.terms[i].pane.len() > 0 { app.terms[i].pane[0].handle_input(p, now, mut actions) }
+    let typed = p is .Key(_) || p is .Commit { .. }
+    if app.terms[i].pane.len() > 0 {
+        app.terms[i].pane[0].handle_input(p, now, mut actions)
+        // A key press rarely changes anything itself. A frame drawn for it would show nothing new,
+        // and would hold back the frame with the letter, which arrives about a millisecond later.
+        if !typed || app.terms[i].pane[0].dirty || app.terms[i].pane[0].has_pending_snapshot() { app.dirty = true }
+    }
     // Keys go through `keys`, which knows when the shell is between terminals.
     let rest: Vec<ui.terminal.PaneAction> = []
     for a in move actions {
@@ -200,7 +207,6 @@ fn App.to_live(mut app: App, p: ui.terminal.PaneInput, now: u64) needs { Native 
         }
     }
     app.act(i, move rest)
-    app.dirty = true
 }
 
 fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
@@ -237,7 +243,10 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
     let size = p.term.size()
     if translate(ev, app.look.metrics, size, input.x, input.y, text, mut input.tracker) is .Some(t) {
         // Typing returns to the end of the list, as people expect.
-        if k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_KEY { app.up = 0.0 }
+        if app.up > 0.0 && (k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_KEY) {
+            app.up = 0.0
+            app.dirty = true
+        }
         app.to_live(t, now)
     }
 }
@@ -463,8 +472,7 @@ priv fn App.wheel(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now: 
     app.dirty = true
 }
 
-/// True when the last batch of events had something from the user, which is drawn at once.
-priv fn input_now(events: buf<ui.engine.HostEvent>) -> bool {
-    let k = events.get(0).kind
-    k == ui.engine.EV_TEXT || k == ui.engine.EV_KEY || k == ui.engine.EV_COMMIT
+/// Milliseconds until the next frame may be drawn, rounded up.
+priv fn frame_wait(due: u64, now: u64) -> u64 {
+    if now >= due { 0 } else { (due - now + 999_999) / 1_000_000 }
 }

@@ -77,6 +77,16 @@ def stops(r):
     c = r.cmds(); yield 'Ctrl-C reaches the program', c[0]['exit'], 130
     yield 'a program can read what is typed', r.out(c[1]).replace('\r', '').startswith('hi\nhi\n'), True
 
+def drawing(r):
+    # The program doesn't echo, so a key press has nothing to show and must not cost a frame:
+    # it would delay the frame with the letter. See docs/step-2.md.
+    s = r.drive(typed(*['seq 200'] * 4) + 'type stty -echo; read -k 9\nenter\nwait 500\nframes\n' + 'type x\nwait 40\n' * 5 + 'frames\nscroll 300\nwait 60\nframes\ntype x\nwait 60\nframes\n')
+    a, b, c, d = [int(x.split()[1]) for x in s.splitlines()]
+    yield 'a key press alone draws nothing', b - a, 0
+    yield 'scrolling draws, and typing then returns to the end', (c > b, d > c), (True, True)
+    s = r.drive('idle\nwait 100\nframes\ntype x\nwait 60\nframes\n'); a, b = [int(x.split()[1]) for x in s.splitlines()]
+    yield 'a letter that appears is drawn', b > a, True
+
 def big(r):
     r.drive(typed("yes abcdefghijklmnopqrstuvwxyz | head -n 900000", 'echo after'))
     c = r.cmds(); yield 'saved output is capped', (c[0]['bytes'], c[0]['cut'], os.path.getsize(f"{r.store}/out/{c[0]['id']}")), (16777216, True, 16777216)
@@ -115,7 +125,7 @@ def go(t):
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, big, restart, agent, ends, resize]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, big, restart, agent, ends, resize]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

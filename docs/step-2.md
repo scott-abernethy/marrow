@@ -73,7 +73,21 @@ Each figure is the median of six samples from two runs. Marrow was also saving o
 
 The gain came from checking for more output a few times before sleeping, because macOS returns at most 1 KB per read.
 
-A new Marrow window used 0.0% CPU when idle, measured once over 10 seconds.
+A new Marrow window used 0.0–0.1% CPU when idle, over 10 seconds.
+
+### Typing
+
+| Key press to letter on screen | Before | Now |
+|---|---|---|
+| Typical (median) | 42 ms | 27 ms |
+| Slow (95th percentile) | 47 ms | 31 ms |
+| Frames drawn per key | 2 | 1 |
+
+Marrow drew a frame for each key press before the letter came back from the shell, and the letter then waited for the next frame. Now it draws only when something visible has changed.
+
+Of the 27 ms, about 2.5 ms is Marrow and the shell. The rest is macOS and the display.
+
+These are from two runs of 95 keys for each version, typed at a plain zsh prompt. One of the "before" runs matched only 65 keys. The times leave out the keyboard and macOS's delivery of the key press. We have no Ghostty figure, because the tool only works with Marrow. [`typing.py`](../spikes/bench/typing.py) repeats the measurement on an ordinary build.
 
 ## What is missing
 
@@ -82,4 +96,4 @@ A new Marrow window used 0.0% CPU when idle, measured once over 10 seconds.
 - Only Bash commands are recorded from agents.
 - There are no tabs, settings, light theme or clickable links.
 - bash, fish, Linux and Windows don't work yet.
-- Typing latency has not been measured.
+- Typing delay has not been compared with Ghostty's.

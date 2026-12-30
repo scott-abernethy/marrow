@@ -68,7 +68,7 @@ Compression explains only part of the last two rows, and we haven't found the re
 
 ## What Marrow should do
 
-Marrow now does the first two, which made it print faster than Ghostty on most tests: see [step 2](step-2.md#measurements). Its typing delay is still unmeasured.
+Marrow now does the first two, which made it print faster than Ghostty on most tests: see [step 2](step-2.md#measurements). It also avoids `bterm`'s typing delay, by not drawing for a key press that changes nothing visible, so it needs no 4 ms wait.
 
 1. **Use separate threads for reading and parsing.** `two` in [`layers`](../spikes/bench/layers/main.blood) is a working example.
 2. **After a full 1 KiB read, check about 8 more times before sleeping.**
