@@ -22,7 +22,8 @@ See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, 
 | Cmd-E | Ctrl-Shift-E | Watch the selected command, or stop watching |
 | Cmd-Minus, Cmd-Plus | Ctrl-Shift-Minus, Ctrl-Shift-Plus | Watch with a shorter or longer wait |
 | Cmd-Left, Cmd-Right | Ctrl-Shift-Left, Ctrl-Shift-Right | Show an earlier or later run |
-| Cmd-O | Ctrl-Shift-O | Expand or collapse the selected result |
+| Cmd-O | Ctrl-Shift-O | Expand or collapse the selected result, or the last one if none is selected |
+| Cmd-B | Ctrl-Shift-B | Move a running command to the background, so that later lines stop waiting for it: the selected one, or the one they wait for |
 | Cmd-K | Ctrl-Shift-K | List everything you can do. See [Commands](#commands) |
 | Cmd-F | Ctrl-Shift-F | Search commands, folders and saved output, including from before a restart. See [Search](#search) |
 | Cmd-P | Ctrl-Shift-P | Pipe the selected result into a new command |
@@ -51,13 +52,17 @@ An icon in front of each command says how it stands. Only what is running, waiti
 | Dash | It was queued, but not run |
 | ! | Marrow closed before it ended |
 
-Point at a command or select it to see how long it took, when it ran and in which folder. The folder is always shown if it isn't the one your prompt is in. A running command counts the seconds.
+Point at a command or select it to see how long it took, when it ran and in which folder. The folder is always shown if it isn't the one your prompt is in. A running command counts the seconds, and after two minutes only the minutes.
 
-Pointing at a command also shows its buttons: Copy, Re-run, More, and Expand if there is more of it to see. More has the rest, with their keys. Expanding a command also shows all of a long command line.
+Pointing at a command also shows its buttons: Copy, Re-run, three dots, and Expand if there is more of it to see. The dots open a menu with the rest, and their keys.
+
+**The last command is expanded**, and collapses when you run another. If you collapse it, it stays that way. An earlier one that you expand stays open. To expand or collapse any command, click the arrow or icon in front of it. Only commands with more to show have an arrow. Expanding also shows all of a long command line. What an agent or another window ran doesn't count as the last command.
 
 Saving output, at the top of the window, stops and starts saving when you click it. A narrow window shows it only when saving is off.
 
-The prompt stays at the bottom of the window. Under it are its folder, the git branch, and how many commands are running and queued. A line in the list marks where this window's commands begin.
+The prompt stays at the bottom of the window. Under it are its folder, the git branch, and how many commands are queued. A line in the list marks where this window's commands begin.
+
+**Running** and **Background**, at the top of the window, count the commands that are still going, wherever they are in the list. Click one to [search](#search) only those, with their latest output and buttons. Click a command, or press Return, to go to its place in the full list. A search, or an offer to undo a deletion, covers the counts for as long as it is there.
 
 `out` prints the last result and `out 3` prints the third most recent, so `out | grep error` works.
 
@@ -70,8 +75,8 @@ A program that runs for more than about a tenth of a second is *let go*: it carr
 - **Questions:** if the command you just started needs an answer, it takes over the input area, and gives it back when it has what it needs. If you have started typing, or have run something else since, a line above the prompt says that one is waiting, and names it if its card is out of sight. Choose Answer, or press Cmd-Return (Ctrl-Shift-Return on Linux) with no card selected.
 - **Full-screen programs**, and ones that read single keys, such as `vim`, `less` and `ssh`, keep the keyboard until they end. The same keys take you back to the prompt. If you select one's card it stays in the card, and Cmd-Return (Ctrl-Shift-Return on Linux) gives it the whole window.
 - **Order:** a line you enter while another runs is *queued*. It starts when the ones before it have ended, whether or not they worked, and sees what they changed. To run it only if they worked, use one line: `make && ./app`.
-- **Run now:** Cmd-Return (Ctrl-Shift-Return on Linux) runs a line at once instead. It works on the line you are typing, or on the last one queued. Queued cards also have a Run now button.
-- **Servers:** later lines don't wait for a command that you ran with Run now, or left with the same key while it had the keyboard. For one that is already running, enter `bg`.
+- **Run now:** Cmd-Return (Ctrl-Shift-Return on Linux) runs a line at once instead. It works on the line you are typing, or on the last one queued. Queued cards also have a Run now button. Lines you enter later wait for it as well, but ones already queued don't.
+- **Servers:** if a command that won't end, such as a port-forward, is holding up other lines, move it to the *background* with Cmd-B (Ctrl-Shift-B on Linux). What was queued starts, and later lines don't wait for it. The first queued card and the line under the prompt offer the same, and so does Background on its own card. Entering `bg` does it too. A command that you left with Cmd-Return (Ctrl-Shift-Return on Linux) while it had the keyboard is already in the background.
 - **Changes to the session**, such as `cd` or a new variable, arrive when a line ends. A line that you run now doesn't see them before that. If a later line has already run, a `cd` doesn't move you.
 - **Work done by the shell itself**, such as `x=$(slow)`, holds the prompt for up to a second.
 - **Ctrl-C** at an empty prompt stops the command you just started. If you have typed something, it clears that first. For older commands, select the card and choose Stop. Either way, lines queued behind it are not run. `exit` isn't queued.
@@ -88,7 +93,7 @@ Both happen in the command's own card, and the prompt stays free.
 - **Watch:** the command runs again 5 seconds after each run ends, or 1 second to 15 minutes if you change it. Changed lines get a blue bar. Only results that differ are kept, and about the last 20 to 40 of those. "Watching" at the top of the window takes you to it. Closing Marrow ends it.
 - **Typing:** keys go to the prompt until you choose Type here on the card. If it needs an answer, a line above the prompt says so.
 
-Each run starts in the folder the command first ran in, with your session's variables and functions as they are now. It can't change your session. Running `cd` again therefore does nothing useful: choose Edit in prompt instead, under More.
+Each run starts in the folder the command first ran in, with your session's variables and functions as they are now. It can't change your session. Running `cd` again therefore does nothing useful: choose Edit in prompt instead, under the three dots.
 
 `out 2` still means the second most recent command. It prints that command's latest run.
 
@@ -194,11 +199,15 @@ Commands and folders are searched as you type. Output is read from disk, newest 
 
 A result that writes over itself, as a progress bar does, is searched for what it said in the end. Output of over 1 MB shows only its end until you expand it, so it may ask you to do that to see the match.
 
+**The prompt stays in view.** Press Tab or click it to run a command without leaving the search. The command is listed only if it matches. Cmd-F (Ctrl-Shift-F on Linux) or a click goes back to the search, and Esc closes it.
+
+A search that began from Running or Background has a tag that says so. Press Backspace in an empty search to remove the tag and search everything.
+
 ## What is missing
 
 - `jobs`, `wait` and `fg %1` don't see other commands. Only `fg` and `bg` on their own do.
 - `sudo` can keep the keyboard until it ends, even when it isn't asking anything.
-- Search ignores the case of accented letters in commands and folders, but not in output. It leaves out the command that has the keyboard.
+- Search ignores the case of accented letters in commands and folders, but not in output.
 - Only Bash commands are recorded from agents.
 - There are no tabs or clickable links, and only two [settings](#settings).
 - bash, fish and Windows don't work yet. Linux is new and has had little use.

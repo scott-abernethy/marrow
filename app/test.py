@@ -143,8 +143,8 @@ def hovering(r):
     yield 'pointing at a command draws once, and again on leaving', (b - a, c - b, d - c), (1, 0, 1)
 
 def buttons(r):
-    # In a window 980 wide, More is at 951, and what is under it starts below the heading.
-    s = r.drive(typed('echo one', 'echo two') + 'move 100 50\nclick 835 49\nwait 50\ncopied\n')
+    # In a window 980 wide, the three dots are at 951, and what is under it starts below the heading.
+    s = r.drive(typed('echo one', 'echo two') + 'move 100 50\nclick 848 49\nwait 50\ncopied\n')
     yield 'pointing at a card is enough to use its buttons', s.strip(), 'copied: one'
     r.drive('idle\nclick 893 49\nwait 600\ntype echo three\nenter\nidle\n')
     c = r.cmds(); yield 'and running it again leaves the prompt with the keys', ([x['input'] for x in c if x.get('again')], c[-1]['input']), (['echo one'], 'echo three')
@@ -162,7 +162,7 @@ def where(r):
     s = r.drive('idle\nwhere\n' + typed('cd repo/sub')[5:] + 'where\n' + typed('git switch -qc second')[5:] + 'where\n' + typed('cd ../../tree')[5:] + 'where\n' + typed('cd /usr')[5:] + 'where\n')
     yield 'the folder and branch are shown under the prompt', at(s), ['~', '~/repo/sub · first', '~/repo/sub · second', '~/tree · other', '/usr']
     s = r.drive('idle\n' + typed('cd repo')[5:] + lines('sleep 0.5; git switch -q first') + 'prompt\n' + 'type cd /tmp\nenter\nwait 100\nwhere\nidle\nwait 100\nwhere\n')
-    yield 'and what is running and queued', at(s), ['~/repo · second · 1 running · 1 queued', '/tmp']
+    yield 'and what is queued', at(s), ['~/repo · second · 1 queued', '/tmp']
     s = r.drive('idle\n' + typed('cd repo')[5:] + lines('sleep 0.5; git switch -q second') + 'prompt\nwait 900\nwhere\n')
     yield 'a command that was let go can switch the branch', at(s), ['~/repo · second']
 
@@ -179,10 +179,10 @@ def naming(r):
     ask = """sh -c 'sleep 0.4; printf "a? "; read a'"""
     s = r.drive(typed('echo short', 'seq 40') + 'buttons\n' + UP + 'key 111 OWN\nwait 50\nbuttons\n')
     b = [x[9:] for x in s.splitlines() if x[:8] == 'buttons:']
-    yield 'long output can be expanded and collapsed', (b[1], b[-1]), ('Expand; Copy; Re-run; More;', 'Collapse; Copy; Re-run; More;')
+    yield 'long output can be expanded and collapsed', (b[1], b[-1]), ('Collapse; Copy; Re-run; More;', 'Expand; Copy; Re-run; More;')
     s = r.drive(f'idle\ntype {ask}\nenter\nprompt\ntype x\nwait 1300\nbuttons\nkey 127\n{UP}wait 100\nbuttons\n')
     b = [x[9:] for x in s.splitlines() if x[:8] == 'buttons:']
-    yield 'a question has an Answer button, and then the way back', [x for x in b if 'Stop' in x], ['Answer; Stop;', 'Back to prompt; Stop;']
+    yield 'a question has an Answer button, and then the way back', [x for x in b if 'Stop' in x], ['Background; Answer; Stop;', 'Background; Back to prompt; Stop;']
     r.drive('idle\nclick 790 15\nwait 50\n' + typed('echo kept out')[5:] + 'click 790 15\nwait 50\n' + typed('echo kept')[5:])
     yield 'a click stops saving, and starts it again', [x['input'] for x in r.cmds()][-1:] + [any('kept out' in x['input'] for x in r.cmds())], ['echo kept', False]
 
@@ -308,8 +308,6 @@ def queued(r):
     time.sleep(.3); yield 'closing Marrow starts nothing', (len(r.cmds()) - n, os.path.exists(r.home + '/no')), (1, False)
 
 def beside(r):
-    r.drive('idle\n' + now('sleep 20') + 'prompt\n' + lines('echo one') + 'wait 300\n')
-    yield 'later lines don\'t wait for one that was run now', r.out(r.cmds()[-1]), 'one\r\n'
     r.drive('idle\n' + lines('sleep 20') + 'prompt\n' + lines('echo two') + 'prompt\n' + lines('bg') + 'wait 400\n')
     yield 'or for one let go with bg', r.out(r.cmds()[-1]), 'two\r\n'
     r.drive('idle\n' + lines('sleep 0.8; w=late; cd /usr') + 'prompt\n' + now('cd /tmp') + 'prompt\n' + lines('echo $w $PWD') + 'idle\n')
@@ -319,6 +317,75 @@ def beside(r):
         a, b = r.cmds(); yield f'clicking {what} runs a queued line', b['ended_ms'] < a['ended_ms'], True
     n = len(r.cmds()); r.drive('idle\n' + lines('sleep 0.8') + 'prompt\n' + 'enter\n' + now('echo a |') + lines('cat') + 'wait 200\nidle\n')
     a, b = r.cmds()[n:]; yield 'a line of two parts can run now', (r.out(b), b['ended_ms'] < a['ended_ms']), ('a\r\n', True)
+def run_now(r):
+    # Queued lines are saved when they start, so these are found by name.
+    by = lambda *names: [next(x for x in r.cmds() if x['input'] == n) for n in names]
+    twice = 'idle\n' + lines('sleep 20 && echo done') + 'prompt\n' + lines('sleep 20 && echo done') + 'prompt\nwait 100\n'
+    s = r.drive(twice + 'click 880 111\nwait 400\nbar\nbadges\n' + twice[5:] + 'bar\n').splitlines()
+    yield 'a line run now is running, and not in the background', s[:2], ['bar: Running 2;', 'badges: Running Running']
+    yield 'and later lines wait for it', s[2], 'bar: Running 2;'
+    shutil.rmtree(r.store); r.drive('idle\n' + lines('sleep 1') + 'prompt\n' + lines('echo mid') + 'prompt\n' + now('sleep 2.5') + 'idle\n')
+    a, b, c = by('sleep 1', 'echo mid', 'sleep 2.5'); yield 'but what was entered before it does not', a['ended_ms'] <= b['started_ms'] < c['ended_ms'], True
+    shutil.rmtree(r.store); r.drive('idle\n' + lines('sleep 1.5') + 'prompt\n' + lines('echo mid') + 'prompt\n' + now('sleep 20') + 'prompt\nkey 99 CTRL\nidle\n')
+    a, b, c = by('sleep 1.5', 'echo mid', 'sleep 20'); yield 'so stopping it stops nothing else', (a['exit'], r.out(b), c['exit']), (0, 'mid\r\n', 130)
+
+def aside(r):
+    # What a server holds up goes on once the server is in the background, and so does everything after it.
+    server = 'idle\n' + lines('sleep 20') + 'prompt\nwait 200\n'; two = lines('echo one') + 'prompt\n' + lines('echo two') + 'prompt\nwait 100\n'
+    ran = lambda: [r.out(x).strip() for x in r.cmds()[-3:] if x['input'] != 'sleep 20']
+    B = 'key 98 OWN\nwait 700\n'
+    r.drive(server + two + B); yield 'a key moves what is in the way to the background', ran(), ['one', 'two']
+    s = r.drive(server + 'type echo ty\n' + B + 'type ped\nenter\nwait 500\nbar\n'); yield 'also while a line is being typed, which it keeps', (r.cmds()[-1]['input'], ran()[-1], s.strip()), ('echo typed', 'typed', 'bar: Background 1;')
+    s = r.drive(server + UP + 'wait 100\n' + B + lines('echo free') + 'wait 500\n'); yield 'or while its card has the keys', ran()[-1], 'free'
+    shutil.rmtree(r.store); s = r.drive(server + two + 'buttons\nclick 740 111\nwait 700\nbar\n')
+    b = s.splitlines(); yield 'the first queued card offers it by name', b[-3:-1], ['buttons: Background sleep 20; Run now; Delete;', 'buttons: Run now; Delete;']
+    yield 'and its button does it', (ran(), b[-1]), (['one', 'two'], 'bar: Background 1;')
+    shutil.rmtree(r.store); r.drive(server + two + 'click 700 660\nwait 700\n'); yield 'as does the hint under the prompt', ran(), ['one', 'two']
+
+def counts(r):
+    # Two that keep running: one in the background, one not. The bar counts them, and a click searches only those.
+    B = 'wait 200\nkey 98 OWN\nwait 100\n'
+    both = 'idle\n' + lines('seq 40') + 'idle\n' + now('sleep 20') + B + 'prompt\n' + lines('seq 40') + 'wait 200\n' + lines('sleep 21') + 'prompt\nwait 300\n'
+    behind, running, see, esc = 'click 120 15\nwait 100\n', 'click 210 15\nwait 100\n', 'badges\nfound\n', 'key 27\nwait 100\n'
+    s = r.drive(both + 'bar\n' + behind + see + esc + running + see + 'click 930 15\nwait 100\nbadges\n').splitlines()
+    yield 'the bar counts what runs and what is in the background', s[0], 'bar: Background 1; Running 1;'
+    yield 'a click lists only those', [x.split('|')[0] for x in s[1:5]], ['badges: Running', 'found: 1', 'badges: Running', 'found: 1']
+    yield 'and Done brings everything back', s[5], 'badges: Worked Running Worked Running'
+    s = r.drive(both + running + 'type 21\nwait 100\nfound\ntype x\nwait 100\nfound\nkey 127 1\nkey 127\nwait 100\nfound\n').splitlines()
+    yield 'typing searches among them, and deleting past the start searches everything', [x.split('|')[0] for x in s], ['found: 1 result', 'found: No results', 'found: ']
+    go = 'wait 100\nselected\nfound\nbadges\n'
+    s = r.drive(both + behind + 'click 300 49\n' + go + behind + 'enter\n' + go).splitlines()
+    yield 'a click or Return goes to its place in the list', [(s[i], s[i + 1].split('|')[0], len(s[i + 2].split()) > 2) for i in (0, 3)], [('selected: sleep 20', 'found: ', True)] * 2
+    s = r.drive('idle\n' + now('sleep 0.6; read a; echo got $a; sleep 1') + B + 'prompt\n' + behind + 'click 895 49\nwait 900\ntype in\nenter\nwait 300\nselected\n' + behind + 'badges\nwait 1500\nbadges\nbar\n').splitlines()
+    yield 'Type here types into one, and an ended one leaves the list', (r.out(r.cmds()[-1]).split()[-2:], s), (['got', 'in'], ['selected: sleep 0.6; read a; echo got $a; sleep 1', 'badges: Running', 'badges:', 'bar:'])
+    r.drive('idle\n' + now('sleep 20') + B + 'prompt\n' + behind + 'click 945 49\nwait 500\n'); yield 'and Stop stops one', r.cmds()[-1]['exit'], 130
+    s = r.drive('size 420 400\nwait 200\n' + both + 'key 115 3\nwait 50\nbar\n').splitlines(); yield 'a narrow window counts in fewer words', s[0], 'bar: 1 bg; 1 run;'
+
+def beneath(r):
+    # The prompt stays in view under a search. Tab or a click gives it the keys, and the search stays.
+    find = 'key 102 OWN\ntype seq\nwait 100\nfound\n'; f = lambda s: [x.split('|')[0][7:] for x in s.splitlines() if x[:6] == 'found:']
+    s = r.drive(typed('seq 3', 'echo b') + find + 'key 9\n' + typed('echo hidden')[5:] + 'wait 100\nfound\n' + typed('echo seq')[5:] + 'wait 100\nfound\nkey 27\nwait 50\nbadges\n')
+    yield 'a line can be run while searching', [x['input'] for x in r.cmds()], ['seq 3', 'echo b', 'echo hidden', 'echo seq']
+    yield 'and is listed only if it matches', f(s), ['1 result', '1 result', '2 results']
+    yield 'then Esc ends the search', s.splitlines()[-1], 'badges: Worked Worked Worked Worked'
+    s = r.drive('idle\n' + find + 'click 300 630\n' + typed("sh -c 'sleep 0.5; echo SE\"\"Q'")[5:] + 'wait 100\nfound\nkey 102 OWN\ntype  zebra\nwait 100\nfound\n')
+    yield 'one is found by what it printed later, and the search can be gone back to', f(s), ['2 results', '3 results', 'No results']
+    r.drive('idle\n' + find + 'key 9\n' + lines('sleep 0.4; printf "a? "; read a; echo got $a') + 'prompt\nwait 1200\ntype yes\nenter\nidle\n')
+    yield 'and it can ask something', r.out(r.cmds()[-1]).split()[-2:], ['got', 'yes']
+    s = r.drive('idle\nclick 120 15\n' + lines('sleep 20') + 'prompt\nwait 200\nclick 120 15\nkey 9\n' + now('echo quick') + 'wait 400\nbadges\n' + now('sleep 21') + 'wait 300\nbadges\n').splitlines()
+    yield 'also in a search of what is running', s, ['badges: Running', 'badges: Running Running']
+
+def newest(r):
+    s = r.drive(typed('seq 40') + 'open\n' + typed('seq 30')[5:] + 'open\n' + 'key 111 OWN\nwait 50\nopen\nkey 111 OWN\nwait 50\n' + typed('echo a')[5:] + 'open\n').splitlines()
+    yield 'the last result is open, and closes when it is not the last', [x.split()[-2:] for x in s[:2]], [['open:', 'open'], ['closed', 'open']]
+    yield 'a key closes it with nothing selected, and opened again it still closes by itself', [x.split()[1:] for x in s[2:]], [['closed', 'closed'], ['closed', 'closed', 'open']]
+    s = r.drive('idle\n' + typed('seq 30', 'echo b')[5:] + UP * 2 + 'key 111 OWN\nwait 50\n' + typed('echo c')[5:] + 'open\n').splitlines()
+    yield 'one that you opened stays open', s[-1].split()[-3:], ['open', 'closed', 'open']
+    shutil.rmtree(r.store); s = r.drive(typed('seq 14', 'echo b') + 'open\nselected\nclick 12 49\nwait 50\nopen\nselected\nclick 25 49\nwait 50\nopen\n').splitlines()
+    yield 'its arrow and icon open and close it, without selecting it', s, ['open: closed open', 'selected: nothing', 'open: open open', 'selected: nothing', 'open: closed open']
+    r.tool('hook', stdin=json.dumps(dict(hook_event_name='PostToolUse', cwd='/w', tool_name='Bash', tool_use_id='toolu_1', tool_input={'command': 'make'}, tool_response='made')))
+    yield 'what an agent ran does not count as the last', r.drive('idle\nopen\n').split()[1:], ['closed', 'open', 'closed']
+
 def together(r):
     r.drive('idle\n' + lines('sleep 0.8; echo slow') + 'prompt\n' + now('echo quick') + 'idle\n')
     c = r.cmds(); yield 'the prompt comes back while a command runs', (c[1]['ended_ms'] < c[0]['ended_ms'], [r.out(x) for x in c]), (True, ['slow\r\n', 'quick\r\n'])
@@ -775,8 +842,8 @@ def go(t):
 fleshed = [flesh_lines, flesh_state, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again] if FISH else []
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH: print('skipped: flesh in fish, which needs fish')
-owned = [own_state, own_together, own_terminals, own_long_input, own_typing, own(leaves, 'own_leaves')] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
-tests = fleshed + owned + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+owned = [own_state, own_together, own_terminals, own_long_input, own_typing, own(leaves, 'own_leaves'), own(aside, 'own_aside'), own(counts, 'own_counts'), own(newest, 'own_newest'), own(beneath, 'own_beneath'), own(run_now, 'own_run_now')] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
+tests = fleshed + owned + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

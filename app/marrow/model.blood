@@ -25,6 +25,10 @@ pub struct App {
     mouse_y: f32 = -1.0
     /// The card whose menu is open, by its first run.
     menu: str = ""
+    /// The search is only of the commands that one of the bar's counts is about.
+    only: Option<Count> = .None
+    /// The last command run in this window, by its first run. Its card is open unless the user closes it.
+    last: str = ""
     /// The last card from before this window opened.
     seam: Option<u64> = .None
     /// When the frame was made, and the seconds that running commands had taken by then.
@@ -82,11 +86,11 @@ fn App.undelete(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock, engine.
     true
 }
 
-/// Asks for a frame each time a running command has taken another second.
+/// Asks for a frame each time what is said of how long a command has been running changes: see `for_text`.
 fn App.tick(mut app: App, now: u64) {
     app.now = now
     let sum: u64 = 0
-    for i in 0..app.eng.terms.len() { sum += app.seconds(i) }
+    for i in 0..app.eng.terms.len() { let s = app.seconds(i); sum += if s < 120 { s } else { 118 + s / 60 } }
     if sum != app.ticks { app.eng.dirty = true }
     app.ticks = sum
 }
@@ -122,11 +126,15 @@ fn App.seconds(app: App, i: u64) -> u64 {
 /// Replays a finished command so it can be drawn.
 fn App.load_view(mut app: App, c: u64, rows: u64) needs { std.sys.Fs } {
     if app.eng.cmds[c].view.get_view(0) is .Some(p) && p.ui.term.rows() == std.num.max(1, std.num.min(rows, app.eng.cmds[c].rec.lines)) { return }
-    if app.eng.cmds[c].private { return }
+    if app.eng.cmds[c].private {
+        // The view is the only copy, so change its height and not its text.
+        if app.eng.cmds[c].view.len() > 0 { shrink(mut app.eng.cmds[c].view[0].ui, rows, app.eng.cmds[c].view[0].ui.term.size().cols) }
+        return
+    }
     let r = app.eng.cmds[c].rec
     let raw = app.eng.store.output(r.id)
     if core.is_git_status(r.input) { app.eng.cmds[c].card.git = core.git_status(core.plain(raw)) }
-    let from = if raw.len() > 1_048_576 && !app.eng.cmds[c].card.open { raw.len() - 262_144 } else { 0 }
+    let from = if raw.len() > 1_048_576 && !app.is_open(c) { raw.len() - 262_144 } else { 0 }
     let p = app.eng.mold.blank(r.rows, r.cols).ui
     let ignored: Vec<ui.terminal.PaneAction> = []
     if r.source == .Agent {
@@ -136,13 +144,19 @@ fn App.load_view(mut app: App, c: u64, rows: u64) needs { std.sys.Fs } {
     }
     if p.term.is_alt_screen() { p.feed(std.bytes.of_str("\u{1b}[?1049l"), 0, mut ignored) }
     app.eng.cmds[c].rec.lines = engine.total_rows(p.term)
-    // Shrinking keeps the cursor in view, so put it on the last line that has something.
-    p.feed(std.bytes.of_str("\u{1b}[r\u{1b}[?6l\u{1b}[${std.num.max(1, engine.used_rows(p.term, false))};1H"), 0, mut ignored)
-    set_size(mut p, std.num.max(1, std.num.min(rows, engine.total_rows(p.term))), app.eng.cols)
+    shrink(mut p, rows, app.eng.cols)
     hide_cursor(mut p)
     app.eng.cmds[c].view = [Pane { ui: move p, light: app.look.theme.light }]
     app.eng.cmds[c].card.marks = []
     app.eng.cmds[c].card.marked = 0
+}
+
+/// Makes a finished command's emulator as tall as the lines it shows, up to `rows`.
+priv fn shrink(mut p: ui.terminal.PaneState, rows: u64, cols: u64) {
+    let ignored: Vec<ui.terminal.PaneAction> = []
+    // Shrinking keeps the cursor in view, so put it on the last line that has something.
+    p.feed(std.bytes.of_str("\u{1b}[r\u{1b}[?6l\u{1b}[${std.num.max(1, engine.used_rows(p.term, false))};1H"), 0, mut ignored)
+    let _ = set_size(mut p, std.num.max(1, std.num.min(rows, engine.total_rows(p.term))), cols)
 }
 
 /// Quits, but asks first if that would end something. Asking twice means yes.
@@ -175,23 +189,71 @@ fn App.apply_size(mut app: App) needs { engine.Native } {
 }
 
 @derive(Copy, Eq)
-pub enum Act { Rerun, Watch, Unwatch, Faster, Slower, Go, Type, Stop, Resume, Reuse, Pipe, Copy, Open, Plain, More, Delete }
+pub enum Act { Aside, Rerun, Watch, Unwatch, Faster, Slower, Go, Type, Stop, Resume, Reuse, Pipe, Copy, Open, Plain, More, Delete }
 
 /// True if opening a card would show more of it.
 fn App.has_more(app: App, c: u64) -> bool {
     let r = app.eng.cmds[c].rec
-    app.eng.cmds[c].card.open || app.is_long(c) || (app.shows_git(c) is .None && r.lines > (if r.source == .Agent { 0 } else { CLOSED_ROWS }))
+    // A running command's lines aren't counted until it ends.
+    let lines = r.lines
+    if app.eng.run_at(r.id) is .Some(i) && app.eng.terms[i].pane.get_view(0) is .Some(p) { lines = if p.ui.term.scrollback_len() > 0 { app.eng.rows } else { used_rows(p, true) } }
+    app.is_long(c) || (app.shows_git(c) is .None && lines > (if r.source == .Agent { 0 } else { CLOSED_ROWS }))
+}
+
+/// True if a card shows all it can. The last command's does, and closes when it is no longer the last,
+/// unless the user has chosen. A search lists results side by side, so there it is like the others.
+fn App.is_open(app: App, c: u64) -> bool {
+    app.eng.cmds[c].card.open ?? (app.query is .None && !app.last.is_empty() && engine.root_of(app.eng.cmds[c].rec) == app.last)
+}
+
+fn App.set_open(mut app: App, c: u64, open: bool) {
+    // Opening the last one again only puts it back as it was, so it still closes by itself.
+    app.eng.cmds[c].card.open = if open && engine.root_of(app.eng.cmds[c].rec) == app.last { .None } else { .Some(open) }
+}
+
+/// The first run of the last command. Lines still queued don't count, nor does what an agent or another window ran.
+fn App.find_last(app: App) -> str {
+    if app.eng.live_cmd() is .Some(c) { return engine.root_of(app.eng.cmds[c].rec) }
+    let i = app.eng.cmds.len()
+    while i > 0 {
+        i -= 1
+        let c = app.eng.cmds[i]
+        if !c.hidden && !c.queued && !c.other { return engine.root_of(c.rec) }
+    }
+    ""
+}
+
+/// The card that a key is about: the selected one, or else the last command's.
+fn App.chosen_or_last(app: App) -> Option<u64> {
+    if app.eng.find(app.eng.selected) is .Some(c) { return .Some(c) }
+    if app.eng.find(app.last) is .Some(f) { .Some(app.eng.cmds[f].face) } else { .None }
+}
+
+/// What the bar counts.
+@derive(Copy, Eq)
+pub enum Count { Running, Background }
+
+/// The cards of commands that are running, or are running in the background.
+fn App.going(app: App, which: Count) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..app.eng.terms.len() {
+        let t = app.eng.terms[i]
+        if t.phase != .Running || !t.begun || t.watch || t.discard || app.eng.in_background(i) != (which == .Background) { continue }
+        if app.eng.find(if t.root.is_empty() { t.cmd } else { t.root }) is .Some(f) { out.push(app.eng.cmds[f].face) }
+    }
+    out
 }
 
 /// The buttons on a card. The ones that are always there come last, so that they stay in one place.
 fn App.acts(app: App, c: u64) -> Vec<Act> {
     let root = engine.root_of(app.eng.cmds[c].rec)
     let out: Vec<Act> = if app.eng.cmds[c].queued {
-        [.Go, .Delete]
+        // Only the first waits for what is running. The rest wait for each other.
+        if app.eng.first_queued() == .Some(c) && app.eng.blocker(c) is .Some(_) { [.Aside, .Go, .Delete] } else { [.Go, .Delete] }
     } else if app.eng.watch_of(root) is .Some(_) {
         [.Copy, .Unwatch, .More]
-    } else if app.eng.run_of(root) is .Some(_) {
-        [.Type, .Stop]
+    } else if app.eng.run_of(root) is .Some(i) {
+        if app.eng.in_background(i) { [.Type, .Stop] } else { [.Aside, .Type, .Stop] }
     } else if app.eng.paused_at(app.eng.cmds[c].rec.id) is .Some(_) {
         [.Resume, .Stop]
     } else {

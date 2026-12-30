@@ -9,3 +9,12 @@ test "a wheel notch scrolls as far on Linux as on a Mac" {
     let fine = ui.engine.HostEvent { mods: ui.engine.WHEEL_PRECISE, b: 7 * 16, ..notch }
     assert even_wheel(fine, false).b == 7 * 16
 }
+
+test "a running command counts seconds, and after two minutes only minutes" {
+    assert for_text(0) == ""
+    assert for_text(59) == "59 s"
+    assert for_text(119).contains("59")
+    assert for_text(120) == "2m"
+    assert for_text(179) == "2m"
+    assert for_text(180) == "3m"
+}

@@ -5,7 +5,6 @@
 namespace marrow
 
 const BAR: f32 = 34.0
-const WATCHING_W: f32 = 90.0
 /// The bar is also the title bar, so its left end belongs to the close, minimise and zoom buttons.
 const BUTTONS_W: f32 = 84.0
 const HEAD: f32 = 30.0
@@ -31,8 +30,10 @@ const ACTION_W: f32 = 58.0
 /// The least room to leave for a command before giving up on showing its time beside the buttons.
 /// On each side of a card's button, so that they are all the same distance apart.
 priv const BUTTON_PAD: f32 = 9.0
+/// The dots that stand for More.
+priv const DOTS_W: f32 = 15.0
 /// Everything a card's button can say.
-const LABELS: [str; 12] = ["Run now", "Re-run", "Stop", "Resume", "Type here", "Answer", "Back to prompt", "Copy", "Expand", "Collapse", "More", "Delete"]
+const LABELS: [str; 13] = ["Background", "Run now", "Re-run", "Stop", "Resume", "Type here", "Answer", "Back to prompt", "Copy", "Expand", "Collapse", "More", "Delete"]
 priv const MIN_INPUT_W: f32 = 160.0
 
 /// A card in view. `y` is measured from the top of the window.
@@ -73,7 +74,7 @@ priv fn App.live_rows(app: App, with_cursor: bool) -> u64 {
 
 /// An open card fits above a prompt of up to two lines, so that its heading and its last line are both in view.
 fn App.cap(app: App, c: u64) -> u64 {
-    if !app.eng.cmds[c].card.open { return CLOSED_ROWS }
+    if !app.is_open(c) { return CLOSED_ROWS }
     let m = app.look.metrics
     let room = app.win_h - BAR - app.head_h(c) - GAP - m.pad_y * 2.0 - m.cell_h * 2.0 - 18.0 - ASK_HEAD - PROMPT_FOOT
     std.num.max(CLOSED_ROWS, (std.f32.max(0.0, room) / m.cell_h).to_u64())
@@ -87,7 +88,7 @@ fn App.shows_git(app: App, c: u64) -> Option<u64> {
 
 /// The last rows of a command that has the input area are shown there, and not in its card.
 fn App.asked_rows(app: App, i: u64) -> u64 {
-    if app.query is .Some(_) || app.eng.terms[i].fd != app.eng.cur || !app.eng.terms[i].free || app.eng.inline { return 0 }
+    if app.eng.terms[i].fd != app.eng.cur || !app.eng.terms[i].free || app.eng.inline { return 0 }
     if app.eng.terms[i].pane.get_view(0) is .Some(p) { std.num.min(ASK_ROWS, used_rows(p, true)) } else { 0 }
 }
 
@@ -127,7 +128,7 @@ fn App.body_h(app: App, c: u64, live: Option<u64>) -> f32 {
 
 /// An agent's output is out of sight until it is opened, or a search finds something in it.
 priv fn App.folded(app: App, c: u64) -> bool {
-    app.eng.cmds[c].rec.source == .Agent && !app.eng.cmds[c].card.open && !(app.query is .Some(_) && !app.words.is_empty() && app.eng.cmds[c].card.inside)
+    app.eng.cmds[c].rec.source == .Agent && !app.is_open(c) && !(app.query is .Some(_) && !app.words.is_empty() && app.eng.cmds[c].card.inside)
 }
 
 fn App.card_h(app: App, c: u64, live: Option<u64>) -> f32 { app.head_h(c) + app.body_h(c, live) + GAP + app.seam_h(c) }
@@ -152,13 +153,13 @@ priv fn App.line_chars(app: App) -> u64 {
 /// True if a command is too long to read in full beside its status and buttons.
 fn App.is_long(app: App, c: u64) -> bool {
     let s = app.eng.cmds[c].rec.input
-    let room = std.f32.max(0.0, app.win_w - HEAD_ROOM) / app.look.metrics.cell_w
+    let room = std.f32.max(app.win_w * 0.35, app.win_w - HEAD_ROOM) / app.look.metrics.cell_w
     s.contains("\n") || core.length(s) > room.to_u64()
 }
 
 /// How tall a card's heading is. An open card shows a long command in full, on lines of its own.
 fn App.head_h(app: App, c: u64) -> f32 {
-    if !app.eng.cmds[c].card.open || !app.is_long(c) { return HEAD }
+    if !app.is_open(c) || !app.is_long(c) { return HEAD }
     HEAD + app.whole_input(c).len().to_f32() * app.look.metrics.cell_h + 4.0
 }
 
@@ -202,12 +203,14 @@ fn wrap(s: str, chars: u64, most: u64) -> Vec<str> {
 /// The commands to list, oldest first, with the running one always last.
 fn App.order(app: App, live: Option<u64>) -> Vec<u64> {
     let out = Vec.with_capacity<u64>(app.eng.cmds.len())
+    let only = if app.only is .Some(w) { app.going(w) } else { [] }
     for i in 0..app.eng.cmds.len() {
         if live == .Some(i) || app.eng.cmds[i].hidden { continue }
         if app.query is .Some(_) && !app.found(app.eng.cmds[i].face) { continue }
+        if app.only is .Some(_) && !only.contains(app.eng.cmds[i].face) { continue }
         out.push(app.eng.cmds[i].face)
     }
-    if live is .Some(i) && app.query is .None { out.push(i) }
+    if live is .Some(i) && (!app.in_field() || ((app.only is .None || only.contains(i)) && app.found(i))) { out.push(i) }
     out
 }
 
@@ -217,12 +220,12 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
     let live = app.eng.live_cmd()
     let l = Layout { order: app.eng.order }
     if app.eng.live() is .Some(i) && app.eng.terms[i].pane.get_view(0) is .Some(p) {
-        l.full = app.query is .None && !app.eng.inline && p.ui.term.is_alt_screen() && app.eng.terms[i].phase == .Running
+        l.full = !app.in_field() && !app.eng.inline && p.ui.term.is_alt_screen() && app.eng.terms[i].phase == .Running
     }
-    if !l.full && app.query is .None && app.eng.asker() is .Some(i) {
+    if !l.full && app.eng.asker() is .Some(i) {
         l.ask_rows = app.asked_rows(i)
         l.prompt_h = ASK_HEAD + l.ask_rows.to_f32() * app.look.metrics.cell_h + 18.0 + PROMPT_FOOT
-    } else if !l.full && app.query is .None {
+    } else if !l.full {
         l.away = !(app.eng.inline || app.eng.cur == app.eng.session.home)
         // Keep the last height until the prompt is whole, so the list doesn't jump.
         if app.eng.prompt_ready && !l.away { app.prompt_rows = std.num.max(1, if app.eng.flesh.on { app.flesh_rows() } else { app.live_rows(true) }) }
@@ -233,6 +236,7 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
     l.prompt_h = std.f32.min(l.prompt_h, app.win_h - BAR)
     l.prompt_y = app.win_h - l.prompt_h
     app.seam = app.find_seam()
+    app.last = app.find_last()
     let order = app.order(live)
     // Loading output can change a card's height, so go round again if anything was loaded.
     let pass: u64 = 0
@@ -404,14 +408,17 @@ priv fn draw_bar(app: App, mut v: ui.View<u8>) {
             draw_field(app, q, mut v)
             put(mut v, "Done", action_x(app.win_w, 1, 0), 0.0, ACTION_W, BAR, k.blue, 12.0, ui.FACE_MEDIUM)
         } else {
-            if app.eng.watches.len() > 0 { put(mut v, "Watching ${app.eng.watches.len()}", BUTTONS_W, 0.0, WATCHING_W, BAR, k.blue, 11.5, ui.FACE_MEDIUM) }
             let (find, all) = app.bar_buttons()
             let at = app.bar_at()
             let named = true
+            for p in app.pills() {
+                draw_pill(p, app.bar_pill() == .Some(p.what), k, mut v)
+                if p.x + p.w > app.win_w / 2.0 - 34.0 { named = false }
+            }
             if app.saving_box() is .Some((x, w)) {
                 // Not saving matters more than the name, so it takes its place if there isn't room for both.
-                named = x > app.win_w / 2.0
-                draw_button(if app.eng.saving { "Saving output" } else if named { "Not saving output" } else { "Not saving" }, x, w, !app.eng.saving, at == 1, k, mut v)
+                if !app.bar_is_wide() { named = false }
+                draw_button(if app.eng.saving { "Saving output" } else if app.bar_is_wide() { "Not saving output" } else { "Not saving" }, x, w, !app.eng.saving, at == 1, k, mut v)
             }
             draw_button("Search", find, all - find, false, at == 2, k, mut v)
             draw_button("Commands", all, app.win_w - 5.0 - all, false, at == 3, k, mut v)
@@ -444,8 +451,49 @@ priv fn draw_button(label: str, x: f32, w: f32, warns: bool, hovered: bool, k: C
 fn App.saving_box(app: App) -> Option<(f32, f32)> {
     let (find, _) = app.bar_buttons()
     let w: f32 = if app.eng.saving { 94.0 } else { 116.0 }
-    if find - app.win_w / 2.0 >= 180.0 { return .Some((find - w, w)) }
-    if app.eng.saving { .None } else { .Some((app.win_w / 2.0 - 41.0, 82.0)) }
+    if app.bar_is_wide() { return .Some((find - w, w)) }
+    if app.eng.saving { .None } else { .Some((find - 82.0, 82.0)) }
+}
+
+priv fn App.bar_is_wide(app: App) -> bool { app.bar_buttons().0 - app.win_w / 2.0 >= 180.0 }
+
+/// What one of the bar's counts is of.
+@derive(Copy, Eq)
+pub enum Counted { Watching, Going(Count) }
+
+/// A count in the bar, which can be clicked.
+pub struct Pill { what: Counted, label: str, x: f32, w: f32 }
+
+/// The bar's counts of commands that are watched, in the background and running, from the left. What comes
+/// and goes most is last, so the others keep still. In a narrow window they say less, or are left out.
+fn App.pills(app: App) -> Vec<Pill> {
+    let end = if app.saving_box() is .Some((x, _)) { x } else { app.bar_buttons().0 }
+    let (watched, behind, running) = (app.eng.watches.len(), app.going(.Background).len(), app.going(.Running).len())
+    for size in 0..3 {
+        let out: Vec<Pill> = []
+        let x = BUTTONS_W
+        for (what, n, long, short) in [(Counted.Watching, watched, "Watching", "watch"), (Counted.Going(.Background), behind, "Background", "bg"), (Counted.Going(.Running), running, "Running", "run")] {
+            if n == 0 || (size == 2 && what == .Watching) { continue }
+            let label = if size == 0 { "$long $n" } else { "$n $short" }
+            let w = core.length(label).to_f32() * 6.4 + 18.0
+            out.push(Pill { what, label, x, w })
+            x += w + 6.0
+        }
+        if x <= end || size == 2 { return out }
+    }
+    []
+}
+
+priv fn draw_pill(p: Pill, hovered: bool, k: Colors, mut v: ui.View<u8>) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: p.x, y: 7.0, w: p.w, h: BAR - 15.0 }, fill: if hovered { rgb(k.raised) } else { ui.Color.from_rgb(k.blue, 0.12) }, radius: (BAR - 15.0) / 2.0 })
+    put(mut v, p.label, p.x, 7.0, p.w, BAR - 15.0, k.blue, 11.5, ui.FACE_MEDIUM, .Center)
+}
+
+/// The count under the pointer.
+fn App.bar_pill(app: App) -> Option<Counted> {
+    if app.leaving || app.query is .Some(_) || app.eng.deleted is .Some(_) || app.mouse_y < 0.0 || app.mouse_y >= BAR { return .None }
+    for p in app.pills() { if app.mouse_x >= p.x && app.mouse_x < p.x + p.w { return .Some(p.what) } }
+    .None
 }
 
 /// Where the search field is.
@@ -454,11 +502,18 @@ fn App.field(app: App) -> ui.Rect { ui.Rect { x: BUTTONS_W, y: 4.0, w: action_x(
 priv fn draw_field(app: App, q: str, mut v: ui.View<u8>) {
     let k = app.colors()
     let f = app.field()
-    let _ = v.paint_rect(ui.PaintRect { at: f, fill: rgb(k.raised), radius: 6.0, border_w: 1.0, border_color: rgb(k.blue) })
+    let _ = v.paint_rect(ui.PaintRect { at: f, fill: rgb(k.raised), radius: 6.0, border_w: 1.0, border_color: rgb(if app.in_field() { k.blue } else { k.line }) })
     // A magnifying glass.
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: f.x + 9.0, y: f.y + 7.0, w: 8.5, h: 8.5 }, fill: ui.Color.clear(), radius: 4.25, border_w: 1.5, border_color: rgb(k.dim) })
     for i in 0..5 { fill(mut v, f.x + 15.5 + i.to_f32() * 0.8, f.y + 13.5 + i.to_f32() * 0.8, 1.7, 1.7, k.dim, 0.8) }
     let x = f.x + 27.0
+    if app.only is .Some(w) {
+        let label = count_name(w)
+        let tag = core.length(label).to_f32() * 6.4 + 16.0
+        fill(mut v, x, f.y + 4.0, tag, f.h - 8.0, k.blue, (f.h - 8.0) / 2.0)
+        put(mut v, label, x, f.y + 4.0, tag, f.h - 8.0, k.ground, 11.5, ui.FACE_MEDIUM, .Center)
+        x += tag + 8.0
+    }
     let right = f.x + f.w - 9.0
     let undo = if engine.on_mac() { "Cmd-Z" } else { "Ctrl-Shift-Z" }
     let count = if app.eng.deleted is .Some(_) { "Deleted · $undo" } else { app.count_text() }
@@ -472,23 +527,25 @@ priv fn draw_field(app: App, q: str, mut v: ui.View<u8>) {
         right -= w + 8.0
     }
     let room = std.f32.max(20.0, right - x)
-    draw_typed(app, q, if room > 240.0 { "Search commands, folders and output" } else { "Search" }, x, f.y, room, f.h, mut v)
+    draw_typed(app, q, if app.only is .Some(_) { if room > 150.0 { "Search only these" } else { "" } } else if room > 240.0 { "Search commands, folders and output" } else { "Search" }, x, f.y, room, f.h, mut v, app.in_field())
 }
 
 /// What has been typed into a field, or what the field is for, and the cursor.
-fn draw_typed(app: App, q: str, hint: str, x: f32, y: f32, room: f32, h: f32, mut v: ui.View<u8>) {
+fn draw_typed(app: App, q: str, hint: str, x: f32, y: f32, room: f32, h: f32, mut v: ui.View<u8>, cursor: bool = true) {
     let k = app.colors()
     let bar = y + h / 2.0 - 7.5
     if q.is_empty() {
-        fill(mut v, x, bar, 1.0, 15.0, k.ink, 0.0)
+        if cursor { fill(mut v, x, bar, 1.0, 15.0, k.ink, 0.0) }
         put(mut v, hint, x + 4.0, y, room, h, k.dim, 13.0, ui.FACE_REGULAR)
         return
     }
     // The end is where the typing is. Monospaced, so that it is sure to fit.
     let said = core.short_dir(q, "", std.num.max(4, (room / app.look.metrics.cell_w).to_u64()))
     put(mut v, said, x, y, room, h, k.ink, FONT_PT, ui.FACE_MONO)
-    fill(mut v, x + v.measure_text(said, ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Left)), bar, 1.0, 15.0, k.ink, 0.0)
+    if cursor { fill(mut v, x + v.measure_text(said, ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Left)), bar, 1.0, 15.0, k.ink, 0.0) }
 }
+
+fn count_name(w: Count) -> str { if w == .Running { "Running" } else { "Background" } }
 
 /// True if a search is over and there is nothing to list.
 fn App.nothing_found(app: App) -> bool { app.query is .Some(_) && !app.seeking && app.spots().is_empty() }
@@ -499,6 +556,8 @@ priv fn draw_nothing(app: App, mut v: ui.View<u8>) {
         let w = app.win_w - 28.0
         if app.seeking {
             put(mut v, "Searching saved output…", 14.0, 14.0, w, 24.0, k.dim, 13.0, ui.FACE_REGULAR)
+        } else if app.only is .Some(w) && app.going(w).is_empty() {
+            put(mut v, if w == .Running { "Nothing is running now." } else { "Nothing is in the background now." }, 14.0, 14.0, app.win_w - 28.0, 24.0, k.dim, 13.0, ui.FACE_REGULAR)
         } else if app.words.is_empty() {
             put(mut v, "There are no earlier commands to search yet.", 14.0, 14.0, w, 24.0, k.dim, 13.0, ui.FACE_REGULAR)
         } else {
@@ -624,7 +683,7 @@ priv fn draw_card(app: App, s: Spot, live: bool, last: bool, mut v: ui.View<u8>)
                     for e in c.changed {
                         if e < shown { fill(mut v, 5.0, m.pad_y + (shown - 1 - e).to_f32() * m.cell_h, 3.0, m.cell_h, k.blue, 0.0) }
                     }
-                    if c.card.open { draw_thumb(p, app.win_w, body, k, mut v) }
+                    if app.is_open(s.ix) { draw_thumb(p, app.win_w, body, k, mut v) }
                     draw_pane(app, p, mut v, .Some(s.ix))
                 }
             }
@@ -748,6 +807,7 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     let x: f32 = app.look.metrics.pad_x
     let badge = app.badge(ix)
     let color = if badge == .Queued || badge == .NotRun { k.dim } else { k.ink }
+    if !live && app.has_more(ix) { put(mut v, if app.is_open(ix) { "▾" } else { "▸" }, x - 13.0, -1.0, 14.0, HEAD, k.dim, 19.0, ui.FACE_REGULAR) }
     draw_badge(badge, x, app.glow(), k, mut v)
     x += BADGE_W
     if r.source == .Agent {
@@ -759,7 +819,7 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     // Room is kept for the buttons and the time even when they are hidden, so the command doesn't change
     // under the pointer.
     let buttons = if row.is_empty() { 0.0 } else { app.win_w - row[0].2 + 10.0 }
-    let (notes, time) = status_text(app, c, live, busy)
+    let (notes, time) = status_text(app, c, app.is_open(ix), live, busy)
     let full = if notes.is_empty() || time.is_empty() { "$notes$time" } else { "$notes · $time" }
     let status_w = full.len().to_f32() * 6.4 + 28.0
     if buttons > 0.0 && app.win_w - x - buttons - status_w < MIN_INPUT_W { status_w = 0.0 }
@@ -784,7 +844,7 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     let sought = app.marking(ix) && core.words(r.cwd).any({ d => app.words.any({ w => d.contains(w) }) })
     // Without the buttons there is more room to say why this is a result.
     if sought && !pointed { room = std.f32.max(room, app.win_w - x - notes.len().to_f32() * 6.4 - 28.0) }
-    if room > 90.0 && (sought || picked || hovered || c.card.open || (!app.eng.here.is_empty() && r.cwd != app.eng.here)) {
+    if room > 90.0 && (sought || picked || hovered || (!app.eng.here.is_empty() && r.cwd != app.eng.here)) {
         put(mut v, core.short_dir(r.cwd, app.eng.home, (room / 8.0).to_u64()), x, 0.0, room, HEAD, if sought { k.amber } else { k.dim }, 11.5, ui.FACE_REGULAR)
     }
     let ink = badge.color(k)
@@ -795,10 +855,17 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     if status_w > 0.0 { put(mut v, full, app.win_w - buttons - status_w, 0.0, status_w - 14.0, HEAD, ink, 11.5, ui.FACE_REGULAR, .Right) }
     if buttons > 0.0 {
         for (act, label, bx, bw) in row {
+            if act == .More {
+                for n in 0..3 { fill(mut v, bx + BUTTON_PAD + n.to_f32() * 6.0, HEAD / 2.0 - 1.5, 3.0, 3.0, k.blue, 1.5) }
+                continue
+            }
             put(mut v, label, bx + BUTTON_PAD, 0.0, bw, HEAD, if act == .Delete { k.red } else { k.blue }, 12.0, ui.FACE_MEDIUM)
         }
     }
 }
+
+/// True if a point on a card's heading is on its icon or the arrow beside it, which open and close it.
+fn App.on_arrow(app: App, c: u64, x: f32) -> bool { x < app.look.metrics.pad_x + BADGE_W && app.has_more(c) }
 
 /// Where the open menu is, if there is one: under its card's More button, or above it if there is no room.
 fn App.menu_box(app: App) -> Option<ui.Rect> {
@@ -885,9 +952,11 @@ fn App.buttons(app: App, c: u64) -> Vec<(Act, str, f32, f32)> {
     let n = acts.len()
     while n > 0 {
         n -= 1
-        let label = if acts[n] == .Type && !here && app.badge(c) == .Waiting { "Answer" } else { act_label(acts[n], app.eng.cmds[c].card.open, here) }
+        // On a queued card, it is about the command that this one waits for.
+        let label = if acts[n] == .Aside && app.eng.cmds[c].queued && app.eng.blocker(c) is .Some(i) { "Background ${fit(app.input_of(i), if app.win_w < 640.0 { 10 } else { 20 })}" } else if acts[n] == .Type && !here && app.badge(c) == .Waiting { "Answer" } else { act_label(acts[n], app.is_open(c), here) }
         let w = label.len().to_f32() * 7.0
         for (l, known) in app.look.widths { if l == label { w = known } }
+        if acts[n] == .More { w = DOTS_W }
         w += BUTTON_PAD * 2.0
         x -= w
         out.push((acts[n], label, x, w))
@@ -898,6 +967,7 @@ fn App.buttons(app: App, c: u64) -> Vec<(Act, str, f32, f32)> {
 
 priv fn act_label(a: Act, open: bool, typing: bool) -> str {
     match a {
+        .Aside => "Background"
         .Go => "Run now"
         .Rerun => "Re-run"
         .Watch => "Watch"
@@ -918,11 +988,11 @@ priv fn act_label(a: Act, open: bool, typing: bool) -> str {
 
 priv fn every_text(s: u64) -> str { if s < 60 { "every ${s} s" } else { "every ${s / 60} min" } }
 
-/// How long something has been running, in whole seconds. Empty for the first one.
-priv fn for_text(s: u64) -> str { if s == 0 { "" } else if s < 60 { "$s s" } else { core.duration(s.to_i64() * 1000) } }
+/// How long something has been running, in whole seconds, or whole minutes from the second. Empty at first.
+fn for_text(s: u64) -> str { if s == 0 { "" } else if s < 60 { "$s s" } else if s >= 120 { "${s / 60}m" } else { core.duration(s.to_i64() * 1000) } }
 
 /// What is always worth saying about a command, and then how long it took and when it ran.
-priv fn status_text(app: App, c: engine.Cmd<Pane, Shown>, live: bool, busy: bool) -> (str, str) {
+priv fn status_text(app: App, c: engine.Cmd<Pane, Shown>, open: bool, live: bool, busy: bool) -> (str, str) {
     let r = c.rec
     if app.eng.run_at(r.id) is .Some(i) {
         if app.eng.terms[i].fd == app.eng.cur { return ("typing here", for_text(app.seconds(i))) }
@@ -941,14 +1011,14 @@ priv fn status_text(app: App, c: engine.Cmd<Pane, Shown>, live: bool, busy: bool
     if c.of > 1 || c.pinned { notes.push("run ${c.nth}") }
     if c.private { notes.push("not saved") }
     if r.cut { notes.push("output cut short") }
-    if r.source == .Agent && !c.card.open { notes.push("${r.lines} lines") }
+    if r.source == .Agent && !open { notes.push("${r.lines} lines") }
     if c.card.marks.len() > 0 { notes.push(if c.card.marks.len() == 1 { "1 match" } else { "${c.card.marks.len()} matches" }) }
-    else if app.query is .Some(_) && c.card.inside && !c.card.open && r.bytes > 1_048_576 { notes.push("expand to see the match") }
-    if c.card.marks.len() > 0 && !c.card.open && r.lines > CLOSED_ROWS && c.view.get_view(0) is .Some(p) {
+    else if app.query is .Some(_) && c.card.inside && !open && r.bytes > 1_048_576 { notes.push("expand to see the match") }
+    if c.card.marks.len() > 0 && !open && r.lines > CLOSED_ROWS && c.view.get_view(0) is .Some(p) {
         let (from, to, all) = seen_lines(p)
         notes.push("lines $from–$to of $all")
-    } else if r.source == .You && c.card.git is .None && !c.card.open && r.lines > CLOSED_ROWS { notes.push("last ${CLOSED_ROWS} of ${r.lines} lines") }
-    if c.card.open && c.card.git is .None && c.view.get_view(0) is .Some(p) && p.ui.term.scrollback_len() > 0 {
+    } else if r.source == .You && c.card.git is .None && !open && r.lines > CLOSED_ROWS { notes.push("last ${CLOSED_ROWS} of ${r.lines} lines") }
+    if open && c.card.git is .None && c.view.get_view(0) is .Some(p) && p.ui.term.scrollback_len() > 0 {
         let (from, to, all) = seen_lines(p)
         notes.push("lines $from–$to of $all")
     }
@@ -980,7 +1050,7 @@ priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, k: Colors, mut v
     }
 }
 
-priv fn App.input_of(app: App, i: u64) -> str {
+fn App.input_of(app: App, i: u64) -> str {
     if app.eng.find(app.eng.terms[i].cmd) is .Some(c) { app.eng.cmds[c].rec.input.clone() } else { "" }
 }
 
@@ -1050,7 +1120,7 @@ priv fn draw_prompt(app: App, mut v: ui.View<u8>) {
     let clip = v.style(ui.Style { clip_children: true })
     v.col("prompt", ui.Box { h: .Fixed { pt: l.prompt_h }, style: clip }) { mut v =>
         // Its edge is brighter while it has the keys.
-        let edge = if app.eng.inline || l.away { rgb(k.line) } else { ui.Color.from_rgb(k.dim, 0.7) }
+        let edge = if app.eng.inline || l.away || app.in_field() { rgb(k.line) } else { ui.Color.from_rgb(k.dim, 0.7) }
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 5.0, y: 2.0, w: app.win_w - 10.0, h: l.prompt_h - PROMPT_FOOT }, fill: rgb(k.ground), radius: 8.0, border_w: 1.0, border_color: edge })
         if app.eng.asker() is .Some(i) {
             draw_question(app, i, mut v)
@@ -1081,12 +1151,14 @@ priv fn draw_hint(app: App, mut v: ui.View<u8>) {
         return
     }
     if app.layout.away {
-        if app.eng.live() is .Some(i) { put(mut v, "Typing goes to ${app.target_text(i, "the running command")}", m.pad_x, 0.0, app.win_w - m.pad_x * 2.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR) }
+        if !app.in_field() && app.eng.live() is .Some(i) { put(mut v, "Typing goes to ${app.target_text(i, "the running command")}", m.pad_x, 0.0, app.win_w - m.pad_x * 2.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR) }
         return
     }
     let own = if engine.on_mac() { "Cmd-Return" } else { "Ctrl-Shift-Return" }
-    let keys = if app.can_go() {
-        "$own ${if app.eng.touched { "to run it now" } else { "to run the last one now" }}"
+    let keys = if app.in_field() && app.eng.find(app.eng.selected) is .None {
+        "Tab to type here"
+    } else if app.can_go() {
+        "$own ${app.go_text()}"
     } else if app.eng.find(app.eng.selected) is .Some(c) && app.eng.run_of(engine.root_of(app.eng.cmds[c].rec)) is .None && !app.eng.cmds[c].queued && app.eng.asking() is .None {
         "$own ${if app.eng.paused_at(app.eng.cmds[c].rec.id) is .Some(_) { "resumes it" } else { "runs it again" }} · Esc lets go"
     } else if !app.eng.touched && app.eng.asking() is .None && app.win_w >= 640.0 && !app.spots().is_empty() {
@@ -1095,6 +1167,11 @@ priv fn draw_hint(app: App, mut v: ui.View<u8>) {
         ""
     }
     let room = app.win_w - m.pad_x * 2.0 - if keys.is_empty() { 0.0 } else { 270.0 }
+    if app.aside_hint() is .Some((x, w, said)) {
+        room = x - m.pad_x - 14.0
+        put(mut v, said, x, 0.0, w, ASK_HEAD, k.blue, 11.5, ui.FACE_REGULAR, .Right)
+        if !app.aside_beside() { keys = "" }
+    }
     let last = if app.eng.last_queued() is .Some(c) { app.eng.cmds[c].rec.input.clone() } else if app.eng.holder() is .Some(i) { app.input_of(i) } else { "" }
     // The line above has just said which command that is.
     let same = if app.eng.last_queued() is .None && app.eng.holder() is .Some(i) { app.eng.asking() == .Some(i) } else { false }
@@ -1103,14 +1180,29 @@ priv fn draw_hint(app: App, mut v: ui.View<u8>) {
     put(mut v, keys, app.win_w - 284.0, 0.0, 270.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR, .Right)
 }
 
-/// The prompt's folder and git branch, and how many commands are running and queued.
+/// The offer under the prompt to stop waiting for a command: where it is, its width and what it says.
+/// It is there once something waits, or is about to, or the command has run for a second.
+fn App.aside_hint(app: App) -> Option<(f32, f32, str)> {
+    if app.layout.hint_h == 0.0 || app.layout.away || app.eng.inline { return .None }
+    let .Some(i) = app.eng.to_put_aside() else { return .None }
+    if !app.eng.touched && app.eng.first_queued() is .None && app.seconds(i) == 0 { return .None }
+    let said = "${own_key("B")} backgrounds ${fit(app.input_of(i), 20)}"
+    let w = core.length(said).to_f32() * 6.4
+    let right = app.win_w - 14.0
+    if app.aside_beside() { right -= core.length("${own_key("Return")} ${app.go_text()}").to_f32() * 6.0 + 14.0 }
+    .Some((right - w, w, said))
+}
+
+priv fn App.go_text(app: App) -> str { if app.eng.touched { "to run it now" } else { "to run the last one now" } }
+
+/// True if there is something to run now as well, and room to say both.
+priv fn App.aside_beside(app: App) -> bool { !app.in_field() && app.can_go() && app.win_w >= 760.0 }
+
+/// The prompt's folder and git branch, and how many commands are queued. The bar counts those running.
 fn App.where_text(app: App, chars: u64) -> str {
     let queued: u64 = 0
     for c in app.eng.cmds { if c.queued { queued += 1 } }
-    let running: u64 = 0
-    for t in app.eng.terms { if t.phase == .Running && t.begun && !t.watch { running += 1 } }
     let rest = if app.eng.branch.is_empty() { "" } else { " · ${fit(app.eng.branch, 32)}" }
-    if running > 0 { rest = "$rest · $running running" }
     if queued > 0 { rest = "$rest · $queued queued" }
     "${core.short_dir(app.eng.here, app.eng.home, std.num.max(12, chars - std.num.min(chars, core.length(rest))))}$rest"
 }

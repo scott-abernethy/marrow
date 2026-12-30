@@ -48,7 +48,6 @@ priv fn App.card_rows(app: App) -> Vec<Row> {
     let .Some(c) = app.eng.find(app.eng.selected) else {
         return [
             Row { label: "Run it again", key: "Return", code: enter, also: "re-run rerun repeat", on: false },
-            Row { label: "Expand or collapse it", key: "O", code: 111, also: "open close", on: false },
             Row { label: "Copy its output", key: "C", code: 99, on: false },
             Row { label: "Edit it in the prompt", key: "R", code: 114, also: "reuse", on: false },
             Row { label: "Pipe its output into a command", key: "P", code: 112, on: false },
@@ -60,6 +59,7 @@ priv fn App.card_rows(app: App) -> Vec<Row> {
     let r = app.eng.cmds[c].rec
     let root = engine.root_of(r)
     let out: Vec<Row> = []
+    let opens = app.has_more(c) && app.eng.live_cmd() != .Some(c)
     let watched = app.eng.watch_of(root) is .Some(_)
     let paused = app.eng.paused_at(r.id) is .Some(_)
     let running = !watched && app.eng.run_of(root) is .Some(_)
@@ -68,8 +68,9 @@ priv fn App.card_rows(app: App) -> Vec<Row> {
     else if paused { out.push(Row { label: "Resume it", key: "Return", code: enter, also: "continue" }) }
     else { out.push(Row { label: "Run it again", key: "Return", code: enter, also: "re-run rerun repeat" }) }
     if running || paused { out.push(Row { label: "Stop it", act: .Some(.Stop), also: "kill end" }) }
+    if opens && (running || paused) { out.push(Row { label: if app.is_open(c) { "Collapse it" } else { "Expand it" }, key: "O", code: 111, also: "open close" }) }
     if !app.eng.cmds[c].queued && !running && !paused {
-        if app.has_more(c) { out.push(Row { label: if app.eng.cmds[c].card.open { "Collapse it" } else { "Expand it" }, key: "O", code: 111, also: "open close" }) }
+        if opens { out.push(Row { label: if app.is_open(c) { "Collapse it" } else { "Expand it" }, key: "O", code: 111, also: "open close" }) }
         out.push(Row { label: "Copy its output", key: "C", code: 99 })
         out.push(Row { label: "Edit it in the prompt", key: "R", code: 114, also: "reuse" })
         if !app.eng.cmds[c].private { out.push(Row { label: "Pipe its output into a command", key: "P", code: 112 }) }
@@ -101,7 +102,9 @@ priv fn App.window_rows(app: App) -> Vec<Row> {
     // The same key does something else when a command is selected.
     if none && app.eng.asking() is .Some(_) { out.push(Row { label: "Answer the command that is waiting", key: "Return", code: ui.engine.HOST_KEY_ENTER }) }
     else if none && app.can_go() { out.push(Row { label: if app.eng.touched { "Run this line now, without waiting" } else { "Run the last queued line now" }, key: "Return", code: ui.engine.HOST_KEY_ENTER }) }
-    if engine.on_mac() && none && app.eng.touched && app.query is .None && app.eng.at_prompt() { out.push(Row { label: "Clear the line you are typing", key: "Delete", code: ui.engine.HOST_KEY_BACKSPACE }) }
+    if app.eng.to_put_aside() is .Some(i) { out.push(Row { label: "Move ${fit(app.input_of(i), 30)} to the background", key: "B", code: 98, also: "bg let go job queue wait" }) }
+    if none && app.query is .None && app.chosen_or_last() is .Some(c) && app.has_more(c) { out.push(Row { label: if app.is_open(c) { "Collapse the last result" } else { "Expand the last result" }, key: "O", code: 111, also: "open close" }) }
+    if engine.on_mac() && none && app.eng.touched && !app.in_field() && app.eng.at_prompt() { out.push(Row { label: "Clear the line you are typing", key: "Delete", code: ui.engine.HOST_KEY_BACKSPACE }) }
     if app.eng.deleted is .Some(_) { out.push(Row { label: "Bring back what was deleted", key: "Z", code: 122, also: "undo" }) }
     out.push(Row { label: if app.eng.saving { "Stop saving output" } else { "Start saving output" }, key: "S", code: 115, shift: true, also: "pause resume privacy record" })
     out.push(Row { label: "Quit Marrow", key: "W", code: 119, also: "close exit window" })

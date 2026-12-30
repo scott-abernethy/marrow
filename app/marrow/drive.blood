@@ -19,6 +19,9 @@
 ///     notice              print what the line over the input area says about a question
 ///     animate             let the icons of running commands move, which they otherwise don't here
 ///     badges              print the state that each card in view shows
+///     bar                 print the counts at the top of the window
+///     open                print whether each card in view is open
+///     selected            print the selected command
 ///     frames              print how many frames have been drawn
 namespace marrow
 
@@ -122,6 +125,16 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         let said = "badges:"
         for s in app.spots() { said = "$said ${"${app.badge(s.ix)}".replace("Badge.", "")}" }
         std.os.print("$said\n") ?? ()
+    } else if verb == "bar" {
+        let said = "bar:"
+        for p in app.pills() { said = "$said ${p.label};" }
+        std.os.print("$said\n") ?? ()
+    } else if verb == "open" {
+        let said = "open:"
+        for s in app.spots() { said = "$said ${if app.is_open(s.ix) { "open" } else { "closed" }}" }
+        std.os.print("$said\n") ?? ()
+    } else if verb == "selected" {
+        std.os.print("selected: ${if app.eng.find(app.eng.selected) is .Some(c) { app.eng.cmds[c].rec.input.clone() } else { "nothing" }}\n") ?? ()
     } else if verb == "copied" {
         std.os.print("copied: ${app.copy ?? "nothing"}\n") ?? ()
     } else if verb == "size" && nums.len() == 2 {

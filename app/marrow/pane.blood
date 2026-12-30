@@ -9,7 +9,8 @@ pub struct Pane { ui: ui.terminal.PaneState, light: bool }
 pub struct Shown {
     /// When the replay was last on screen, so the oldest can be dropped.
     seen: u64 = 0
-    open: bool = false
+    /// The user expanded or collapsed it. If they did neither, only the last command is open: see `App.is_open`.
+    open: Option<bool> = .None
     /// Show the ordinary output even if an adapter understands it.
     plain: bool = false
     git: Option<core.GitStatus> = .None
@@ -17,6 +18,8 @@ pub struct Shown {
     sought: u64 = 0
     hit: bool = false
     inside: bool = false
+    /// It was still running then, so it may have printed more.
+    partly: bool = false
     /// Where the words are in the replay, and the search they are for.
     marks: Vec<vt.SearchMatch> = []
     marked: u64 = 0

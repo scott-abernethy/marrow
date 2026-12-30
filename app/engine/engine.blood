@@ -134,6 +134,8 @@ pub struct Cmd<S, C> {
     queued: bool = false
     /// It was here before this session began.
     old: bool = false
+    /// An agent or another window ran it.
+    other: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -456,7 +458,6 @@ fn Engine.start<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engin
     eng.terms[i].cmd = id.clone()
     eng.session.started += 1
     eng.terms[i].seq = eng.session.started
-    eng.terms[i].aside = eng.hurry
     eng.hurry = false
     eng.terms[i].pane = [eng.mold.blank(eng.rows, eng.cols)]
     eng.cur = eng.terms[i].fd
@@ -618,7 +619,7 @@ fn Engine.sync<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine
                 }
             }
         } else {
-            eng.cmds.push(Cmd { rec: r, card: Card.fresh<C>(), face: eng.cmds.len() })
+            eng.cmds.push(Cmd { rec: r, card: Card.fresh<C>(), face: eng.cmds.len(), other: true })
             eng.dirty = true
         }
     }
@@ -632,6 +633,7 @@ fn Engine.restore<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Eng
     for i in 0..eng.cmds.len() {
         if eng.cmds[i].rec.state == .Running && eng.cmds[i].rec.source == .You { eng.cmds[i].rec.state = .Lost }
         eng.cmds[i].old = true
+        eng.cmds[i].other = eng.cmds[i].rec.source == .Agent
     }
 }
 

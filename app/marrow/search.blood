@@ -10,6 +10,7 @@ priv const SEEK_NS: u64 = 8_000_000
 fn App.search(mut app: App, q: Option<str>) {
     let was: Option<Vec<str>> = if app.query is .Some(_) && !app.words.is_empty() { .Some(app.words.clone()) } else { .None }
     app.query = q.clone()
+    if q is .None { app.only = .None }
     app.eng.elsewhere = q is .Some(_)
     app.eng.dirty = true
     let .Some(text) = q else { return } // the words stay, for the result that was opened
@@ -45,6 +46,30 @@ fn App.search(mut app: App, q: Option<str>) {
     }
 }
 
+/// Starts a search of everything, or of only what is running or in the background.
+fn App.search_in(mut app: App, only: Option<Count>) {
+    app.only = only
+    app.menu = ""
+    app.search(.Some(""))
+}
+
+/// True if what is typed goes to the search. The prompt stays in view, and can have the keys instead.
+fn App.in_field(app: App) -> bool { app.query is .Some(_) && app.eng.elsewhere }
+
+/// Starts a search. If there is one, and the prompt has the keys, only goes back to it.
+fn App.to_field(mut app: App) {
+    if app.query is .None || app.eng.elsewhere { app.search_in(.None) }
+    app.eng.elsewhere = true
+    app.eng.dirty = true
+}
+
+/// Gives the keys to the prompt, or to what is running there, and leaves the search as it is.
+fn App.to_prompt(mut app: App) {
+    app.eng.elsewhere = false
+    app.eng.selected = ""
+    app.eng.dirty = true
+}
+
 /// Looks through the output of commands that haven't been looked at yet, until time is up.
 fn App.seek(mut app: App, budget: u64 = SEEK_NS) needs { engine.Native, std.sys.Clock } {
     let was = app.seeking
@@ -56,7 +81,9 @@ fn App.seek(mut app: App, budget: u64 = SEEK_NS) needs { engine.Native, std.sys.
         i -= 1
         if app.eng.cmds[i].hidden { continue }
         let f = app.eng.cmds[i].face
-        if app.eng.cmds[f].card.sought == app.searches { continue }
+        let going = app.eng.cmds[f].rec.state == .Running && !app.eng.cmds[f].queued
+        if app.eng.cmds[f].card.sought == app.searches && (going || !app.eng.cmds[f].card.partly) { continue }
+        app.eng.cmds[f].card.partly = going
         if std.sys.Clock.now() >= until {
             app.seeking = true
             app.eng.more = true
@@ -97,7 +124,7 @@ fn App.mark(mut app: App, c: u64) {
         if app.eng.cmds[c].card.marked == 0 { return }
         app.eng.cmds[c].card.marked = 0
         app.eng.cmds[c].card.marks = []
-        if !app.eng.cmds[c].card.open { scroll_to(mut app.eng.cmds[c].view[0], 0) }
+        if !app.is_open(c) { scroll_to(mut app.eng.cmds[c].view[0], 0) }
         return
     }
     if app.eng.cmds[c].card.marked == app.searches { return }
@@ -171,9 +198,10 @@ fn App.marks_shown(app: App, c: u64) -> Vec<(u64, u64, u64)> {
 
 /// How many results there are, or which one is selected.
 fn App.count_text(app: App) -> str {
-    if app.words.is_empty() { return "" }
+    if app.words.is_empty() && app.only is .None { return "" }
     let order = app.order(app.eng.live_cmd())
     let n = order.len()
+    if app.words.is_empty() { return "$n" }
     if n == 0 { return if app.seeking { "Searching…" } else { "No results" } }
     for i in 0..n { if app.eng.cmds[order[i]].rec.id == app.eng.selected { return "${i + 1} of $n" } }
     if app.seeking { "$n so far" } else if n == 1 { "1 result" } else { "$n results" }
@@ -189,21 +217,28 @@ fn App.search_key(mut app: App, ev: ui.engine.HostEvent, text: str) needs { engi
     }
     let mods = ui.terminal.mods_from_host(ev.mods)
     if ev.a == ui.engine.HOST_KEY_ESCAPE { app.search(.None) }
+    else if ev.a == 9 { app.to_prompt() } // Tab
     else if ev.a == ui.engine.HOST_KEY_UP { app.step(-1) }
     else if ev.a == ui.engine.HOST_KEY_DOWN { app.step(1) }
     else if ev.a == ui.engine.HOST_KEY_SPACE { app.search(.Some("$q ")) }
     else if ev.a == ui.engine.HOST_KEY_BACKSPACE && q.len() > 0 {
         app.search(.Some(if mods.super_key { "" } else if mods.alt || mods.ctrl { core.less_word(q) } else { q[0..q.floor_char_boundary(q.len() - 1)].clone() }))
+    } else if ev.a == ui.engine.HOST_KEY_BACKSPACE && app.only is .Some(_) {
+        app.search_in(.None) // the tag goes like a letter would
     } else if ev.a == ui.engine.HOST_KEY_ENTER {
         // Opens the selected result, or the latest one.
         app.seek(200_000_000)
         if app.order(app.eng.live_cmd()).is_empty() { return }
         if app.eng.selected.is_empty() || app.eng.find(app.eng.selected) is .None { app.step(-1) }
+        if app.only is .Some(_) {
+            if app.eng.find(app.eng.selected) is .Some(c) { app.go_to(c) }
+            return
+        }
         app.query = .None
         app.eng.elsewhere = false
         if app.eng.find(app.eng.selected) is .Some(c) {
             app.kept = app.eng.selected.clone()
-            app.eng.cmds[c].card.open = true
+            app.set_open(c, true)
             app.show_whole(c)
         }
     }

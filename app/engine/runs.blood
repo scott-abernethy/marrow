@@ -129,13 +129,25 @@ fn Engine.asking<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S
 /// True if no line has started since this one.
 fn Engine.latest<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, i: u64) -> bool { eng.terms[i].root.is_empty() && eng.terms[i].seq > 0 && eng.terms[i].seq == eng.session.started }
 
-/// The running line that new ones wait for. They don't wait for one that was started at once, or that the
-/// user stepped away from: a server would hold everything up for good.
+/// The running line that new ones wait for. They don't wait for one in the background: a server would hold
+/// everything up for good.
 fn Engine.holder<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..eng.terms.len() {
         let t = eng.terms[i]
         if t.phase == .Running && t.root.is_empty() && !t.aside && (if best is .Some(b) { t.seq > eng.terms[b].seq } else { true }) { best = .Some(i) }
+    }
+    best
+}
+
+/// The running line that a queued one waits for: one that was entered before it. One entered later, and
+/// run at once, doesn't hold it up.
+fn Engine.blocker<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, c: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..eng.terms.len() {
+        let t = eng.terms[i]
+        if t.phase != .Running || !t.root.is_empty() || t.aside || (if best is .Some(b) { t.seq < eng.terms[b].seq } else { false }) { continue }
+        if eng.find(t.cmd) is .Some(at) && at < c { best = .Some(i) }
     }
     best
 }
@@ -167,14 +179,14 @@ fn Engine.enqueue<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Eng
 
 /// Starts queued lines whose turn has come.
 fn Engine.advance<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs, std.sys.Clock } {
-    while eng.holder() is .None {
-        let .Some(c) = eng.first_queued() else { return }
-        eng.begin(c, false)
+    while eng.first_queued() is .Some(c) {
+        if eng.blocker(c) is .Some(_) { return }
+        eng.begin(c)
     }
 }
 
 /// Starts a queued line, in a runner with the state that earlier lines left.
-fn Engine.begin<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64, aside: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+fn Engine.begin<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     let id = eng.cmds[c].rec.id.clone()
     eng.cmds[c].queued = false
     eng.cmds[c].card.restarted()
@@ -194,7 +206,6 @@ fn Engine.begin<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engin
     }
     eng.session.started += 1
     eng.terms[i].seq = eng.session.started
-    eng.terms[i].aside = aside
     eng.terms[i].phase = .Running
     eng.terms[i].free = true
     eng.terms[i].shown = true
@@ -227,7 +238,7 @@ fn Engine.go_now<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engi
         return true
     }
     let .Some(c) = eng.last_queued() else { return false }
-    eng.begin(c, true)
+    eng.begin(c)
     true
 }
 
@@ -506,11 +517,32 @@ fn Engine.swap<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine
     if eng.terms[i].phase != .Running || !eng.terms[i].begun { return false }
     // It took the keys by itself just now, so the key was pressed to answer it.
     if eng.taken_at > 0 && std.sys.Clock.now() < eng.taken_at + REACT_NS { return true }
-    eng.terms[i].left = true
+    eng.put_aside(i)
+}
+
+/// Moves a running command to the background: later lines stop waiting for it, and the prompt gets the
+/// keys back if it had them. True if it could.
+fn Engine.put_aside<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    if eng.terms[i].phase != .Running || !eng.terms[i].begun { return false }
     eng.terms[i].aside = true
-    if eng.terms[i].free { eng.go_home() } else { eng.let_go(i) }
+    if eng.terms[i].fd == eng.cur {
+        eng.terms[i].left = true
+        if eng.inline { eng.selected = "" }
+        if eng.terms[i].free { eng.go_home() } else { eng.let_go(i) }
+    }
+    eng.dirty = true
     eng.advance()
     true
+}
+
+/// True if a command is in the background: nothing waits for it. A card that is running again always is.
+fn Engine.in_background<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, i: u64) -> bool { eng.terms[i].aside || !eng.terms[i].root.is_empty() }
+
+/// The command that `Background` is about: the selected one, or else the one that new lines wait for.
+fn Engine.to_put_aside<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Option<u64> {
+    if eng.find(eng.selected) is .Some(c) && eng.run_of(root_of(eng.cmds[c].rec)) is .Some(i) && !eng.in_background(i) { return .Some(i) }
+    let .Some(i) = (if eng.first_queued() is .Some(c) { eng.blocker(c) } else { eng.holder() }) else { return .None }
+    if eng.terms[i].begun { .Some(i) } else { .None }
 }
 
 /// Text typed at a command that has ended mustn't run as a command. True for the rest of such a line.
@@ -646,12 +678,17 @@ fn Engine.keep_watch<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: 
 /// Something that ran while the prompt was free has ended. Starts what was waiting for it.
 fn Engine.settle<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
     let stopped = status == 130 || eng.terms[i].stopping || eng.terms[i].discard
+    let held = eng.terms[i].root.is_empty() && !eng.terms[i].aside
+    let at = eng.find(eng.terms[i].cmd) ?? 0
     eng.wind_up(i, status)
-    if !eng.terms[i].root.is_empty() || eng.holder() is .Some(_) { return }
+    if !held { return }
     // Someone who stops a command doesn't want the next one to start, as when a terminal drops what
     // was typed ahead.
     if stopped {
-        while eng.first_queued() is .Some(c) { eng.never_ran(c, 130, NOT_RUN) }
+        while eng.first_queued() is .Some(c) {
+            if at > c || eng.blocker(c) is .Some(_) { break }
+            eng.never_ran(c, 130, NOT_RUN)
+        }
     }
     eng.advance()
 }

@@ -277,7 +277,7 @@ priv fn App.flesh_ctrl(mut app: App, key: i32) needs { engine.Native, std.sys.Fs
     if key == 97 || key == 101 { app.flesh_move(key == 101, .Row, false) } // A, E
     else if key == 98 || key == 102 { app.flesh_move(key == 102, .Char, false) } // B, F
     else if key == 112 || key == 110 { app.flesh_recall(key == 112) } // P, N
-    else if key == 114 { app.search(.Some("")) } // R
+    else if key == 114 { app.to_field() } // R
     else if key == 95 || key == 45 { app.flesh_undo(false) } // _
     else if key == 100 && app.edit.line.text.is_empty() { app.leave_app() } // D
     else {
@@ -327,7 +327,7 @@ priv fn App.flesh_undo(mut app: App, again: bool) {
 
 /// Puts the cursor where the pointer is. True if it was on the line.
 fn App.flesh_point(mut app: App, x: f32, y: f32, extend: bool) -> bool {
-    if !app.eng.fleshed() || app.query is .Some(_) || app.layout.away || app.edit.composing.len() > 0 { return false }
+    if !app.eng.fleshed() || app.in_field() || app.layout.away || app.edit.composing.len() > 0 { return false }
     let m = app.look.metrics
     let top = app.layout.prompt_y + app.layout.notice_h + 6.0 + m.pad_y
     if !extend && (y < app.layout.prompt_y + app.layout.notice_h || y >= app.win_h - app.layout.hint_h - PROMPT_FOOT) { return false }
@@ -535,7 +535,7 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
                 let room = app.eng.cols - std.num.min(app.eng.cols, rows[row].col + core.width(text[rows[row].from..at]))
                 if room > 1 { put(mut v, fit(f.ghost, room), x, y, app.win_w, m.cell_h, k.dim, FONT_PT, ui.FACE_MONO) }
             }
-            if app.eng.cur == app.eng.session.home { fill(mut v, x - 0.5, y + 1.0, 2.0, m.cell_h - 2.0, k.ink, 0.0) }
+            if app.eng.cur == app.eng.session.home && !app.in_field() { fill(mut v, x - 0.5, y + 1.0, 2.0, m.cell_h - 2.0, k.ink, 0.0) }
             let top = app.flesh_top()
             for n in 0..std.num.min(MAX_CHOICES, f.choices.len()) {
                 let c = f.choices[top + n]
