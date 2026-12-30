@@ -14,10 +14,13 @@ fn tool_out(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, N
         i -= 1
         let r = rs[i]
         let by_id = r.id == want
-        // The command doing the asking doesn't count, nor do an agent's.
-        if r.source == .You && r.id != me && r.state != .Running { seen += 1 }
+        // The command doing the asking doesn't count, nor do an agent's, nor running one again.
+        if r.source == .You && r.id != me && r.again.is_empty() && r.state != .Running { seen += 1 }
         if by_id || (want.len() < 6 && back > 0 && seen == back) {
-            let text = core.plain(s.output(r.id))
+            // A number means a card, so use what the card shows: its latest run.
+            let id = r.id.clone()
+            if !by_id { for j in i + 1..rs.len() { if rs[j].again == rs[i].id && rs[j].id != me && rs[j].state == .Finished { id = rs[j].id.clone() } } }
+            let text = core.plain(s.output(id))
             std.sys.Stdio.write_out(std.bytes.of_str(text))?
             return 0
         }

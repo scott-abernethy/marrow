@@ -59,41 +59,49 @@ priv fn resource_dir(bin: str) -> str {
     if dir.ends_with("/Contents/MacOS") { "${std.path.parent(dir) ?? "."}/Resources" } else { "${dir}" }
 }
 
+/// What another terminal may have left behind, which isn't true of this one.
+const UNSET: [str; 5] = ["TERMINFO", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "MARROW_ID"]
+
+fn user_shell() -> str needs { std.sys.Env } {
+    let user = std.sys.Env.var("SHELL") ?? ""
+    if user.ends_with("/zsh") { user } else { "/bin/zsh" }
+}
+
+fn shell_env() -> Vec<(str, str)> needs { std.sys.Env } {
+    let set: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Marrow")]
+    // An app opened from the Dock gets no language, and zsh then mishandles anything but ASCII.
+    if on_mac() && std.sys.Env.var("LANG") is .None && std.sys.Env.var("LC_ALL") is .None && std.sys.Env.var("LC_CTYPE") is .None {
+        set.push(("LANG", "en_US.UTF-8"))
+    }
+    set
+}
+
 /// Starts the user's shell in the first terminal, with Marrow's hooks and none of their files changed.
 priv fn start_shell(mut app: App) -> pty.Pty needs { pty.PtySys, std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed } {
     let bin = exe_path()
     let res = resource_dir(bin)
-    let user = std.sys.Env.var("SHELL") ?? ""
-    let shell = if user.ends_with("/zsh") { user } else { "/bin/zsh" }
+    let shell = user_shell()
     let here = std.sys.Env.var("PWD") ?? "/"
     // A copy, because every command reads these, and an update must not change them under an open window.
     let shell_dir = "${app.dir}/shell"
     std.sys.Fs.create_dir_mode(shell_dir, 448)?
     std.sys.Fs.create_dir_mode("$shell_dir/zdot", 448)?
     for f in ["marrow.zsh", "run.zsh", "state.zsh", "zdot/.zshenv"] { std.sys.write_text("$shell_dir/$f", std.sys.Fs.read_text("$res/shell/$f")?)? }
-    let set: Vec<(str, str)> = [
-        ("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Marrow"),
-        ("ZDOTDIR", "$shell_dir/zdot"), ("MARROW_SHELL", shell_dir.clone()),
-        ("MARROW_DIR", app.dir.clone()), ("MARROW_BIN", bin.clone()),
-    ]
-    if std.sys.Env.var("ZDOTDIR") is .Some(z) { set.push(("MARROW_USER_ZDOTDIR", z)) }
-    // An app opened from the Dock gets no language, and zsh then mishandles anything but ASCII.
-    if on_mac() && std.sys.Env.var("LANG") is .None && std.sys.Env.var("LC_ALL") is .None && std.sys.Env.var("LC_CTYPE") is .None {
-        set.push(("LANG", "en_US.UTF-8"))
-    }
+    let set = shell_env()
+    set.push(("ZDOTDIR", "$shell_dir/zdot"))
+    set.push(("MARROW_SHELL", shell_dir.clone()))
+    set.push(("MARROW_DIR", app.dir.clone()))
+    set.push(("MARROW_BIN", bin.clone()))
     app.session.shell = shell.clone()
-    app.session.env = [
-        "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Marrow",
-        "ZDOTDIR=$shell_dir/zdot", "MARROW_SHELL=$shell_dir", "MARROW_DIR=${app.dir}", "MARROW_BIN=$bin",
-    ]
-    for (k, v) in set { if k == "LANG" { app.session.env.push("$k=$v") } }
+    for (k, v) in set { app.session.env.push("$k=$v") }
     // Runners get everything else from the prompt shell's state. These are for before that.
     for k in ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "SHLVL", "LANG", "LC_ALL", "LC_CTYPE", "MARROW_STORE"] {
         if std.sys.Env.var(k) is .Some(v) { app.session.env.push("$k=$v") }
     }
+    if std.sys.Env.var("ZDOTDIR") is .Some(z) { set.push(("MARROW_USER_ZDOTDIR", z)) }
     pty.Pty.spawn(shell, ["-l"], pty.SpawnOptions {
         cwd: if here == "/" { std.sys.Env.var("HOME") ?? "/" } else { "" },
-        env: .Overlay { set, unset: ["TERMINFO", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "MARROW_ID"] },
+        env: .Overlay { set, unset: std.slice.to_vec(UNSET) },
         size: pty.WinSize.new(app.rows.to_u16(), app.cols.to_u16()),
     })?
 }
@@ -142,6 +150,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     let input = Input { tracker: ui.terminal.InputTracker.new() }
     let events = std.buf.filled<ui.engine.HostEvent>(256, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let drawn_at: u64 = 0
+    let kids: Vec<pty.Pty> = []
     let steps = Drive.new(script ?? "")
 
     while !app.quit {
@@ -150,6 +159,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
         let now = std.sys.Clock.now()
         app.pump(now)
         app.sync()
+        app.tend(mut kids, now)
         if watched < 0 { watched = Native.watch_file(cstr(app.store.index())) }
         if app.release_at > 0 && now >= app.release_at { app.release() }
         if app.resize_at > 0 && now >= app.resize_at {
@@ -161,6 +171,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
         if app.dirty && now >= due {
             app.dirty = false
             app.show_live()
+            app.show_runs()
             app.arrange()
             // The scene keeps a size of its own, and draws nothing outside it.
             let vp = scene.vp()
@@ -184,6 +195,9 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
             continue
         }
         let wait: u64 = if app.more { 0 } else if app.dirty { frame_wait(due, std.sys.Clock.now()) } else if app.resize_at > 0 || app.release_at > 0 { 20 } else if app.unsettled() { 5 } else { 60_000 }
+        // A run's shell can exit without printing, and a watch is due at a set time.
+        if app.runs.len() > 0 { wait = std.num.min(wait, 50) }
+        if app.watches.len() > 0 { wait = std.num.min(wait, 250) }
         if scripted { wait = std.num.min(wait, 5) }
         let n = {
             let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 256)
@@ -197,6 +211,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
             i += 1
         }
     }
+    app.end_runs(move kids)
     0
 }
 
@@ -278,6 +293,11 @@ fn App.event(mut app: App, mut input: Input, ev: ui.engine.HostEvent, text: str,
         app.wheel(mut input, ev, now)
         return
     }
+    if app.typing_run() is .Some(r) {
+        let size = app.runs[r].pane[0].term.size()
+        if translate(ev, app.look.metrics, size, input.x, input.y, text, mut input.tracker) is .Some(t) { app.to_run(r, t, now) }
+        return
+    }
     let .Some(i) = app.live() else { return }
     let .Some(p) = app.terms[i].pane.get_view(0) else { return }
     let size = p.term.size()
@@ -306,7 +326,7 @@ priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool ne
     let mac = on_mac()
     let held = if mac { mods.super_key && !mods.ctrl } else { mods.ctrl && mods.shift && !mods.super_key }
     let arrow = ev.a == ui.engine.HOST_KEY_UP || ev.a == ui.engine.HOST_KEY_DOWN
-    let plain = !mac && arrow && mods.ctrl && !mods.shift && !mods.super_key && app.at_prompt()
+    let plain = !mac && arrow && mods.ctrl && !mods.shift && !mods.super_key && app.at_prompt() && app.typing_run() is .None
     if !(held || plain) || mods.alt { return false }
     let chosen = app.find(app.selected)
     let key = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
@@ -321,10 +341,16 @@ priv fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool ne
     else if key == 102 || key == 107 { app.query = .Some("") } // F, K
     else if key == 119 { app.quit = true } // W
     else if key == 99 { app.copy_key(chosen, now) } // C
-    else if chosen is .Some(c) && key == ui.engine.HOST_KEY_ENTER { app.action(c, 3, now) }
-    else if chosen is .Some(c) && key == ui.engine.HOST_KEY_BACKSPACE { app.action(c, 4, now) }
-    else if chosen is .Some(c) && key == 114 { app.action(c, 0, now) } // R
-    else if chosen is .Some(c) && key == 112 { app.action(c, 1, now) } // P
+    else if chosen is .Some(c) && key == ui.engine.HOST_KEY_ENTER { app.action(c, if app.run_of(root_of(app.cmds[c].rec)) is .Some(_) { .Type } else { .Rerun }, now) }
+    else if chosen is .Some(c) && key == 111 { app.action(c, .Open, now) } // O
+    else if chosen is .Some(c) && key == 101 { app.action(c, if app.watching(c) is .Some(_) { .Unwatch } else { .Watch }, now) } // E
+    else if chosen is .Some(c) && (key == 45 || key == 95) { app.pace(c, false, now) } // -
+    else if chosen is .Some(c) && (key == 61 || key == 43) { app.pace(c, true, now) } // +
+    else if chosen is .Some(c) && key == ui.engine.HOST_KEY_LEFT { app.turn(c, -1) }
+    else if chosen is .Some(c) && key == ui.engine.HOST_KEY_RIGHT { app.turn(c, 1) }
+    else if chosen is .Some(c) && key == ui.engine.HOST_KEY_BACKSPACE { app.action(c, .Delete, now) }
+    else if chosen is .Some(c) && key == 114 { app.action(c, .Reuse, now) } // R
+    else if chosen is .Some(c) && key == 112 { app.action(c, .Pipe, now) } // P
     else if chosen is .Some(c) && key == 116 { app.cmds[c].plain = !app.cmds[c].plain } // T
     else { return false }
     app.dirty = true
@@ -348,24 +374,41 @@ priv fn App.copy_key(mut app: App, chosen: Option<u64>, now: u64) needs { Native
     }
 }
 
-/// The buttons on a selected card, in the order of `ACTIONS`.
-priv fn App.action(mut app: App, c: u64, which: u64, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+/// Does what a button on a selected card says.
+priv fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     match which {
-        0 => app.insert(app.cmds[c].rec.input.clone(), now)
-        1 => { if !app.cmds[c].private { app.insert("out ${app.cmds[c].rec.id} | ", now) } }
-        2 => { app.copy = .Some(app.output_text(c)) }
-        3 => {
+        .Rerun => { if app.run_of(root_of(app.cmds[c].rec)) is .None && app.cmds[c].rec.state != .Running { app.wanted = root_of(app.cmds[c].rec) } }
+        .Watch => app.watch(c)
+        .Unwatch => app.unwatch(root_of(app.cmds[c].rec))
+        .Faster => app.pace(c, false, now)
+        .Slower => app.pace(c, true, now)
+        .Type => app.take_keys(c)
+        .Stop => app.stop(root_of(app.cmds[c].rec))
+        .Reuse => app.insert(app.cmds[c].rec.input.clone(), now)
+        .Pipe => { if !app.cmds[c].private { app.insert("out ${app.cmds[c].rec.id} | ", now) } }
+        .Copy => { app.copy = .Some(app.output_text(c)) }
+        .Open => {
             app.cmds[c].open = !app.cmds[c].open
             if !app.cmds[c].private { app.cmds[c].view = [] }
             app.show_whole(c)
         }
-        _ => app.delete(c)
+        .Delete => app.delete(c)
     }
-    if which < 2 {
+    if which == .Reuse || which == .Pipe {
         app.selected = ""
         app.up = 0.0
     }
     app.dirty = true
+}
+
+/// Sends the keys to a card that is running again, or back to the prompt.
+priv fn App.take_keys(mut app: App, c: u64) {
+    app.typing = !app.typing
+    // It may not have printed anything yet, so its card still shows the last result.
+    if app.typing && app.run_of(root_of(app.cmds[c].rec)) is .Some(r) {
+        app.runs[r].shown = true
+        app.regroup()
+    }
 }
 
 /// Loads an opened card first, so that its real height is known when moving to it.
@@ -448,6 +491,8 @@ priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now
     if down {
         input.drag = .None
         input.live_drag = app.live_top(input.y) is .Some(_)
+        if input.live_drag { app.typing = false }
+        if input.y < BAR && app.watches.len() > 0 && input.x >= BUTTONS_W && input.x < BUTTONS_W + WATCHING_W && app.query is .None { app.show_watch() }
         if !input.live_drag && app.hit(input.y) is .Some(s) {
             app.press(mut input, s, now)
             app.dirty = true
@@ -480,18 +525,32 @@ priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now
     if ev.kind == ui.engine.EV_UP { input.live_drag = false }
 }
 
+/// Goes to the next watched card after the selected one.
+priv fn App.show_watch(mut app: App) {
+    let at: u64 = 0
+    if app.find(app.selected) is .Some(s) && app.watch_of(root_of(app.cmds[s].rec)) is .Some(w) { at = (w + 1) % app.watches.len() }
+    if app.find(app.watches[at].root) is .Some(f) {
+        let c = app.cmds[f].face
+        app.selected = app.cmds[c].rec.id.clone()
+        app.reveal(c)
+        app.dirty = true
+    }
+}
+
 /// A click on a card: a button, its heading, or the start of selecting text.
 priv fn App.press(mut app: App, mut input: Input, s: Spot, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     let c = s.ix
     let id = app.cmds[c].rec.id.clone()
     let was = app.selected == id
+    if !was { app.typing = false }
     if app.live_cmd() == .Some(c) { return }
     if input.y < s.y + HEAD {
         if was {
-            for i in 0..ACTIONS.len() {
-                let x = action_x(app.win_w, i)
+            let acts = app.acts(c)
+            for i in 0..acts.len() {
+                let x = action_x(app.win_w, acts.len(), i)
                 if input.x >= x && input.x < x + ACTION_W {
-                    app.action(c, i, now)
+                    app.action(c, acts[i], now)
                     return
                 }
             }

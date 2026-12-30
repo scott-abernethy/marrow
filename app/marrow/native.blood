@@ -11,6 +11,7 @@ pub extern service Native {
     fn write(fd: i32, bytes: [u8]) -> i64 = "marrow_write"
     fn resize(fd: i32, rows: u32, cols: u32) = "marrow_resize"
     fn nonblock(fd: i32) = "marrow_nonblock"
+    fn dup(fd: i32) -> i32 = "marrow_dup"
     fn close(fd: i32) = "marrow_close"
     fn append(path: [u8]) -> i32 = "marrow_append"
     fn lock(path: [u8]) -> i32 = "marrow_lock"

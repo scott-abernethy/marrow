@@ -84,8 +84,8 @@ priv fn Store.rewrite(s: Store, keep: |u64, core.Record| -> bool) needs { std.sy
     Native.close(lock)
 }
 
-fn Store.forget(s: Store, id: str) needs { std.sys.Fs, Native } {
-    s.rewrite(|_i: u64, r: core.Record| -> bool { r.id != id })
+fn Store.forget(s: Store, ids: [str]) needs { std.sys.Fs, Native } {
+    s.rewrite(|_i: u64, r: core.Record| -> bool { !ids.any({ d => d == r.id }) })
 }
 
 fn Store.prune(s: Store, now_ms: i64) needs { std.sys.Fs, Native } {

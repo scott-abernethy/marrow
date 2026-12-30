@@ -5,15 +5,15 @@
 namespace marrow
 
 const BAR: f32 = 34.0
+const WATCHING_W: f32 = 90.0
 /// The bar is also the title bar, so its left end belongs to the close, minimise and zoom buttons.
-priv const BUTTONS_W: f32 = 84.0
+const BUTTONS_W: f32 = 84.0
 const HEAD: f32 = 30.0
 const GAP: f32 = 8.0
 const CLOSED_ROWS: u64 = 12
-const ACTION_W: f32 = 62.0
+const ACTION_W: f32 = 58.0
 /// The least room to leave for a command before giving up on showing its time beside the buttons.
 priv const MIN_INPUT_W: f32 = 160.0
-const ACTIONS: [str; 5] = ["Reuse", "Pipe", "Copy", "Open", "Delete"]
 
 /// A card in view. `y` is measured from the top of the window.
 @derive(Copy)
@@ -50,10 +50,30 @@ fn App.shows_git(app: App, c: u64) -> Option<u64> {
     if app.cmds[c].git is .Some(g) { .Some(std.num.max(1, g.changes.len()) + 1) } else { .None }
 }
 
+/// The rows a run in progress needs. It starts as tall as the last result, so the list keeps still.
+fn App.run_rows(app: App, c: u64) -> Option<u64> {
+    let .Some(r) = app.run_at(app.cmds[c].rec.id) else { return .None }
+    let p = app.runs[r].pane[0]
+    let used = if p.term.scrollback_len() > 0 { app.rows } else { used_rows(p, true) }
+    if p.term.is_alt_screen() { return .Some(used) }
+    let least: u64 = 0
+    if app.find(app.runs[r].root) is .Some(f) {
+        let i = c
+        // The run before this one is the last finished record of the same card.
+        while i > f {
+            i -= 1
+            if i == f || app.cmds[i].rec.again == app.runs[r].root { least = app.cmds[i].rec.lines; break }
+        }
+    }
+    .Some(std.num.min(app.cap(c), std.num.max(used, least)))
+}
+
 fn App.body_h(app: App, c: u64, live: Option<u64>) -> f32 {
     let m = app.look.metrics
     let rows = if live == .Some(c) {
         app.live_rows(true)
+    } else if app.run_rows(c) is .Some(n) {
+        n
     } else if app.cmds[c].rec.source == .Agent && !app.cmds[c].open {
         0
     } else if app.shows_git(c) is .Some(n) {
@@ -70,9 +90,9 @@ fn App.card_h(app: App, c: u64, live: Option<u64>) -> f32 { HEAD + app.body_h(c,
 priv fn App.order(app: App, live: Option<u64>) -> Vec<u64> {
     let out = Vec.with_capacity<u64>(app.cmds.len())
     for i in 0..app.cmds.len() {
-        if live == .Some(i) { continue }
+        if live == .Some(i) || app.cmds[i].hidden { continue }
         if app.query is .Some(q) && !app.cmds[i].rec.matches(q) { continue }
-        out.push(i)
+        out.push(app.cmds[i].face)
     }
     if live is .Some(i) && app.query is .None { out.push(i) }
     out
@@ -107,7 +127,7 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
 priv fn App.show_card(mut app: App, c: u64, live: Option<u64>) needs { std.sys.Fs, std.sys.Clock } {
     app.cmds[c].seen = app.frame
     if app.cmds[c].when.is_empty() { app.cmds[c].when = when_text(app.cmds[c].rec.started_ms, now_ms()) }
-    if live == .Some(c) || (app.cmds[c].rec.source == .Agent && !app.cmds[c].open) { return }
+    if live == .Some(c) || app.run_at(app.cmds[c].rec.id) is .Some(_) || (app.cmds[c].rec.source == .Agent && !app.cmds[c].open) { return }
     app.load_view(c, app.cap(c))
 }
 
@@ -180,6 +200,7 @@ fn App.step(mut app: App, by: i64) {
     let at = order.len().to_i64()
     for i in 0..order.len() { if app.cmds[order[i]].rec.id == app.selected { at = i.to_i64() } }
     at += by
+    app.typing = false
     if at >= order.len().to_i64() {
         app.selected = ""
         app.up = 0.0
@@ -244,6 +265,7 @@ priv fn draw_bar(app: App, mut v: ui.View<u8>) {
             put(mut v, text, BUTTONS_W, 0.0, app.win_w - BUTTONS_W - 214.0, BAR, if q.is_empty() { k.dim } else { k.ink }, 13.0, ui.FACE_REGULAR)
             put(mut v, "Return opens · Esc closes", app.win_w - 214.0, 0.0, 200.0, BAR, k.dim, 11.5, ui.FACE_REGULAR, .Right)
         } else {
+            if app.watches.len() > 0 { put(mut v, "Watching ${app.watches.len()}", BUTTONS_W, 0.0, WATCHING_W, BAR, k.blue, 11.5, ui.FACE_MEDIUM) }
             put(mut v, "marrow", 0.0, 0.0, app.win_w, BAR, k.dim, 13.0, ui.FACE_MEDIUM, .Center)
             let note = if app.saving { "Saving output" } else { "Not saving output" }
             put(mut v, note, app.win_w - 214.0, 0.0, 200.0, BAR, if app.saving { k.dim } else { k.amber }, 11.5, ui.FACE_REGULAR, .Right)
@@ -304,19 +326,36 @@ priv fn draw_card(app: App, s: Spot, live: bool, last: bool, mut v: ui.View<u8>)
         if !last {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: m.pad_x, y: s.h - 2.0, w: app.win_w - m.pad_x * 2.0, h: 1.0 }, fill: ui.Color.from_rgb(k.line, 0.6), radius: 0.0 })
         }
-        v.stack("head", ui.Box { h: .Fixed { pt: HEAD } }) { mut v => draw_head(app, c, live, picked, app.hovers(s), mut v) }
+        v.stack("head", ui.Box { h: .Fixed { pt: HEAD } }) { mut v => draw_head(app, s.ix, live, picked, app.hovers(s), mut v) }
         if body > 0.0 {
             let clip = v.style(ui.Style { clip_children: true })
             v.col("body", ui.Box { h: .Fixed { pt: body }, style: clip }) { mut v =>
                 if live {
                     if app.live() is .Some(i) && app.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
+                } else if app.run_at(c.rec.id) is .Some(r) {
+                    draw_run(app, app.runs[r].pane[0], body, mut v)
                 } else if app.shows_git(s.ix) is .Some(_) {
                     if c.git is .Some(g) { draw_git(g, m, k, mut v) }
                 } else if c.view.get_view(0) is .Some(p) {
+                    let shown = std.num.min(app.cap(s.ix), c.rec.lines)
+                    for e in c.changed {
+                        if e < shown { fill(mut v, 5.0, m.pad_y + (shown - 1 - e).to_f32() * m.cell_h, 3.0, m.cell_h, k.blue, 0.0) }
+                    }
                     draw_pane(app, p, mut v)
                 }
             }
         }
+    }
+}
+
+/// Draws the end of a run's output, when there is more than its card has room for.
+priv fn draw_run(app: App, p: ui.terminal.PaneState, body: f32, mut v: ui.View<u8>) {
+    let m = app.look.metrics
+    let used = if p.term.scrollback_len() > 0 { p.term.rows() } else { used_rows(p, true) }
+    let h = std.f32.max(body, used.to_f32() * m.cell_h + m.pad_y * 2.0)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("end", ui.Box { h: .Fixed { pt: body }, justify: .End, style: clip }) { mut v =>
+        v.col("run", ui.Box { h: .Fixed { pt: h }, style: clip }) { mut v => draw_pane(app, p, mut v) }
     }
 }
 
@@ -329,17 +368,21 @@ priv fn draw_pane(app: App, p: ui.terminal.PaneState, mut v: ui.View<u8>) {
     }
 }
 
-priv fn draw_head(app: App, c: Cmd, live: bool, picked: bool, hovered: bool, mut v: ui.View<u8>) {
+priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mut v: ui.View<u8>) {
     let k = app.colors()
+    let c = app.cmds[ix]
     let r = c.rec
+    // A watch runs too often for its colour to follow.
+    let busy = if app.run_of(root_of(r)) is .Some(i) { !app.runs[i].watch } else { false }
     let x: f32 = app.look.metrics.pad_x
-    let color = if live || r.state == .Running { k.blue } else if r.state == .Lost { k.amber } else if r.failed() { k.red } else { k.green }
+    let color = if live || busy || r.state == .Running { k.blue } else if r.state == .Lost { k.amber } else if r.failed() { k.red } else { k.green }
     if r.source == .Agent {
         put(mut v, "Agent", x, 0.0, 40.0, HEAD, k.dim, 11.5, ui.FACE_MEDIUM)
         x += 42.0
     }
-    let buttons = if picked && !live { ACTION_W * ACTIONS.len().to_f32() + 10.0 } else { 0.0 }
-    let (notes, time) = status_text(c, live)
+    let acts = app.acts(ix)
+    let buttons = if picked && !live { ACTION_W * acts.len().to_f32() + 10.0 } else { 0.0 }
+    let (notes, time) = status_text(app, c, live, busy)
     let full = if notes.is_empty() || time.is_empty() { "$notes$time" } else { "$notes · $time" }
     // Room is kept for the time even when it is hidden, so the command doesn't change under the pointer.
     let status_w = full.len().to_f32() * 6.4 + 28.0
@@ -351,21 +394,42 @@ priv fn draw_head(app: App, c: Cmd, live: bool, picked: bool, hovered: bool, mut
         put(mut v, text, app.win_w - buttons - status_w, 0.0, status_w - 14.0, HEAD, if r.failed() { k.red } else { k.dim }, 11.5, ui.FACE_REGULAR, .Right)
     }
     if buttons > 0.0 {
-        for i in 0..ACTIONS.len() {
-            let label = if i == 3 && c.open { "Close" } else { ACTIONS[i] }
-            put(mut v, label, action_x(app.win_w, i), 0.0, ACTION_W, HEAD, if i == 4 { k.red } else { k.blue }, 12.0, ui.FACE_MEDIUM)
+        for i in 0..acts.len() {
+            put(mut v, act_label(acts[i], c.open, app.typing), action_x(app.win_w, acts.len(), i), 0.0, ACTION_W, HEAD, if acts[i] == .Delete { k.red } else { k.blue }, 12.0, ui.FACE_MEDIUM)
         }
     }
 }
 
-fn action_x(win_w: f32, i: u64) -> f32 { win_w - ACTION_W * (ACTIONS.len() - i).to_f32() }
+fn action_x(win_w: f32, n: u64, i: u64) -> f32 { win_w - ACTION_W * (n - i).to_f32() }
+
+priv fn act_label(a: Act, open: bool, typing: bool) -> str {
+    match a {
+        .Rerun => "Re-run"
+        .Watch => "Watch"
+        .Unwatch | .Stop => "Stop"
+        .Faster => "Faster"
+        .Slower => "Slower"
+        .Type => if typing { "Leave" } else { "Type" }
+        .Reuse => "Reuse"
+        .Pipe => "Pipe"
+        .Copy => "Copy"
+        .Open => if open { "Close" } else { "Open" }
+        .Delete => "Delete"
+    }
+}
+
+priv fn every_text(s: u64) -> str { if s < 60 { "every ${s} s" } else { "every ${s / 60} min" } }
 
 /// What is always worth saying about a command, and then how long it took and when it ran.
-priv fn status_text(c: Cmd, live: bool) -> (str, str) {
+priv fn status_text(app: App, c: Cmd, live: bool, busy: bool) -> (str, str) {
     let r = c.rec
-    if live || r.state == .Running { return ("running", "") }
+    if app.typing && busy && r.id == app.selected { return ("typing here", "") }
+    if live || busy || r.state == .Running { return ("running", "") }
     if r.state == .Lost { return ("interrupted", c.when.clone()) }
     let notes: Vec<str> = []
+    if !c.trouble.is_empty() { notes.push(c.trouble.clone()) }
+    if app.watch_of(root_of(r)) is .Some(w) { notes.push(every_text(app.watches[w].every)) }
+    if c.of > 1 || c.pinned { notes.push("run ${c.nth}") }
     if c.private { notes.push("not saved") }
     if r.cut { notes.push("output cut short") }
     if r.source == .Agent && !c.open { notes.push("${r.lines} lines") }

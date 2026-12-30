@@ -197,6 +197,7 @@ void marrow_resize(int32_t fd, uint32_t rows, uint32_t cols) {
     ioctl(fd, TIOCSWINSZ, &ws);
 }
 void marrow_nonblock(int32_t fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
+int32_t marrow_dup(int32_t fd) { return fcntl(fd, F_DUPFD_CLOEXEC, 0); }
 void marrow_close(int32_t fd) {
     if (fd < 0) return;
     pthread_mutex_lock(&lock);

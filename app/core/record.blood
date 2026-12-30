@@ -20,6 +20,8 @@ pub struct Record {
     source: Source
     /// The command this one ran under, such as the agent's own. Empty if none.
     parent: str = ""
+    /// The first run of this command, if this is another run in the same card. Empty if not.
+    again: str = ""
     state: State = .Running
     started_ms: i64
     ended_ms: i64 = 0

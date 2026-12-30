@@ -1,0 +1,454 @@
+/// Running a command again, in its own card, once or on a timer.
+///
+/// Each run is an ordinary record whose `again` names the first one. The list shows one record per
+/// card: usually the latest. A run has its own shell in its own terminal, started in the folder the
+/// command first ran in, so it can't change the user's session and the prompt stays free.
+namespace marrow
+
+/// Something running again now. Its process is kept in the main loop, in the same order: a handle
+/// that must be closed can't be part of what is drawn.
+pub struct Run {
+    /// The record it is filling in, and the first run of the same command.
+    id: str
+    root: str
+    /// Our own copy of the terminal, watched for output.
+    fd: i32
+    marks: core.Splitter
+    pane: Vec<ui.terminal.PaneState>
+    tx: Vec<u8> = []
+    /// The shell has read its start-up files. What came before that isn't the command's output.
+    begun: bool = false
+    printed: bool = false
+    begun_at: u64 = 0
+    /// Shown in place of the last result.
+    shown: bool = false
+    /// Started by a watch, which only keeps a result that differs.
+    watch: bool = false
+    /// A watch's output, until it is known whether to keep it.
+    out: Vec<u8> = []
+    exited_at: u64 = 0
+    exit: i64 = 0
+    /// Stop has been pressed once, so pressing it again ends it by force.
+    stopping: bool = false
+    kill: bool = false
+    /// Forget it entirely.
+    discard: bool = false
+}
+
+pub struct Watch {
+    root: str
+    every: u64
+    next_at: u64
+    /// The last result, to compare the next with.
+    out: Vec<u8>
+    exit: i64
+    rows: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum Act { Rerun, Watch, Unwatch, Faster, Slower, Type, Stop, Reuse, Pipe, Copy, Open, Delete }
+
+/// Seconds between the end of one run and the start of the next.
+priv const EVERY: [u64; 8] = [1, 2, 5, 10, 30, 60, 300, 900]
+priv const FIRST_EVERY: u64 = 2
+priv const SECOND: u64 = 1_000_000_000
+/// How long a new run may take before it replaces the old result half finished.
+priv const SWAP_NS: u64 = 300_000_000
+/// How long to wait for the last output after a shell exits: a job it left can keep the terminal open.
+priv const DRAIN_NS: u64 = 100_000_000
+/// Results a watch keeps. It lets twice as many build up, so the list isn't rewritten each time.
+priv const KEPT: u64 = 20
+
+/// Runs a line as if typed. The mark says when the user's own start-up files are done.
+priv const SCRIPT: str = "typeset _marrow_line=$$2; [[ -n $$MARROW_BIN ]] && out() { command $$MARROW_BIN out \"$$@\" }; print -rn -- $$1; set --; eval \"$$_marrow_line\""
+
+fn root_of(r: core.Record) -> str { if r.again.is_empty() { r.id.clone() } else { r.again.clone() } }
+
+fn App.run_at(app: App, id: str) -> Option<u64> {
+    for i in 0..app.runs.len() { if app.runs[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn App.run_of(app: App, root: str) -> Option<u64> {
+    for i in 0..app.runs.len() { if app.runs[i].root == root { return .Some(i) } }
+    .None
+}
+
+fn App.watch_of(app: App, root: str) -> Option<u64> {
+    for i in 0..app.watches.len() { if app.watches[i].root == root { return .Some(i) } }
+    .None
+}
+
+/// The run that has the keys, if one does.
+fn App.typing_run(app: App) -> Option<u64> { if app.typing { app.run_at(app.selected) } else { .None } }
+
+/// Works out which record each card shows. Call it whenever `cmds` changes.
+fn App.regroup(mut app: App) {
+    app.layout.spots.clear() // they hold positions in `cmds`
+    let first = Map.new<str, u64>()
+    let counts = Map.new<u64, u64>()
+    for i in 0..app.cmds.len() {
+        app.cmds[i].face = i
+        app.cmds[i].hidden = false
+        app.cmds[i].nth = 1
+        app.cmds[i].of = 1
+    }
+    let any = false
+    for c in app.cmds { if !c.rec.again.is_empty() { any = true } }
+    if !any { return }
+    for i in 0..app.cmds.len() {
+        let root = root_of(app.cmds[i].rec)
+        let waiting = if app.run_at(app.cmds[i].rec.id) is .Some(r) { !app.runs[r].shown } else { false }
+        if first.lookup(root) is .Some(f) {
+            app.cmds[i].hidden = true
+            if waiting { continue }
+            let n = (counts.lookup(f) ?? 1) + 1
+            counts.insert(f, n)
+            app.cmds[i].nth = n
+            if app.cmds[i].pinned || !app.cmds[app.cmds[f].face].pinned { app.cmds[f].face = i }
+        } else {
+            first.insert(root, i)
+        }
+    }
+    for i in 0..app.cmds.len() {
+        if app.cmds[i].hidden { continue }
+        let n = counts.lookup(i) ?? 1
+        let f = app.cmds[i].face
+        app.cmds[f].of = n
+    }
+    // The selection follows the card, not the run.
+    if app.find(app.selected) is .Some(s) {
+        if first.lookup(root_of(app.cmds[s].rec)) is .Some(f) { app.selected = app.cmds[app.cmds[f].face].rec.id.clone() }
+    }
+}
+
+/// Shows an earlier or later run of the same command.
+fn App.turn(mut app: App, c: u64, by: i64) {
+    let root = root_of(app.cmds[c].rec)
+    let all: Vec<u64> = []
+    let at: i64 = 0
+    for i in 0..app.cmds.len() {
+        if root_of(app.cmds[i].rec) != root { continue }
+        if app.run_at(app.cmds[i].rec.id) is .Some(r) && !app.runs[r].shown { continue }
+        if i == c { at = all.len().to_i64() }
+        all.push(i)
+        app.cmds[i].pinned = false
+    }
+    let to = std.num.max(0, std.num.min(at + by, all.len().to_i64() - 1)).to_u64()
+    // The latest isn't pinned, so that the next run replaces it.
+    if to + 1 < all.len() { app.cmds[all[to]].pinned = true }
+    app.regroup()
+    app.dirty = true
+}
+
+/// What can be done with a card, in the order of its buttons.
+fn App.acts(app: App, c: u64) -> Vec<Act> {
+    let root = root_of(app.cmds[c].rec)
+    let out: Vec<Act> = if app.watch_of(root) is .Some(_) {
+        [.Faster, .Slower, .Unwatch, .Copy, .Open]
+    } else if app.run_of(root) is .Some(_) {
+        [.Type, .Stop]
+    } else {
+        [.Rerun, .Watch, .Reuse, .Pipe, .Copy, .Open, .Delete]
+    }
+    // In a narrow window these are left to the keyboard.
+    if app.win_w < 640.0 { out = out.filter({ a => a != .Reuse && a != .Pipe && a != .Copy }) }
+    out
+}
+
+fn App.watching(app: App, c: u64) -> Option<u64> {
+    if app.watch_of(root_of(app.cmds[c].rec)) is .Some(w) { .Some(app.watches[w].every) } else { .None }
+}
+
+fn App.watch(mut app: App, c: u64) needs { std.sys.Fs } {
+    let r = app.cmds[c].rec
+    if r.state == .Running || app.watch_of(root_of(r)) is .Some(_) { return }
+    let out: Vec<u8> = if app.cmds[c].private { [] } else { app.store.output(r.id) }
+    app.watches.push(Watch { root: root_of(r), every: EVERY[FIRST_EVERY], next_at: 0, out, exit: r.exit })
+    app.dirty = true
+}
+
+fn App.unwatch(mut app: App, root: str) {
+    if app.watch_of(root) is .Some(w) { try { let _ = app.watches.remove(w)? } catch { std.NotFound { .. } => return } }
+    if app.run_of(root) is .Some(r) && app.runs[r].watch { app.runs[r].discard = true }
+    app.dirty = true
+}
+
+/// Moves a watch to the next shorter or longer time.
+fn App.pace(mut app: App, c: u64, longer: bool, now: u64) {
+    let .Some(w) = app.watch_of(root_of(app.cmds[c].rec)) else { return }
+    let was = app.watches[w].every
+    let to = was
+    if longer {
+        for e in EVERY { if e > was { to = e; break } }
+    } else {
+        for e in EVERY { if e < was { to = e } }
+    }
+    app.watches[w].every = to
+    app.watches[w].next_at = std.num.min(app.watches[w].next_at, now + to * SECOND)
+    app.dirty = true
+}
+
+/// The first press is Ctrl-C, as if typed. The second doesn't ask.
+fn App.stop(mut app: App, root: str) {
+    let .Some(r) = app.run_of(root) else { return }
+    if app.runs[r].stopping { app.runs[r].kill = true } else { app.runs[r].tx.push(3) }
+    app.runs[r].stopping = true
+}
+
+/// Ends whatever a deleted card was doing.
+fn App.abandon(mut app: App, root: str) {
+    app.unwatch(root)
+    if app.run_of(root) is .Some(r) { app.runs[r].discard = true }
+}
+
+/// Starts what was asked for, moves runs along, and finishes those that have ended.
+fn App.tend(mut app: App, mut kids: Vec<pty.Pty>, now: u64) needs { Native, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if app.runs.len() == 0 && app.watches.len() == 0 && app.wanted.is_empty() { return }
+    let root = std.mem.replace(mut app.wanted, "")
+    if !root.is_empty() { app.launch(mut kids, root, false) }
+    for i in 0..app.watches.len() {
+        if now >= app.watches[i].next_at && app.run_of(app.watches[i].root) is .None {
+            app.watches[i].next_at = std.u64.MAX // set again when it ends
+            app.launch(mut kids, app.watches[i].root.clone(), true)
+        }
+    }
+    let i: u64 = 0
+    while i < app.runs.len() {
+        let ended = app.read_run(i, now)
+        if app.runs[i].tx.len() > 0 {
+            let tx = std.mem.replace(mut app.runs[i].tx, [])
+            let n = Native.write(app.runs[i].fd, tx)
+            if n >= 0 && n.to_u64() < tx.len() { app.runs[i].tx = std.slice.to_vec(tx[n.to_u64()..tx.len()]) }
+        }
+        if app.runs[i].exited_at == 0 {
+            if kids[i].try_wait() is .Some(st) {
+                app.runs[i].exited_at = now
+                app.runs[i].exit = exit_number(st)
+            }
+        }
+        let over = app.runs[i].exited_at > 0 && (ended || now > app.runs[i].exited_at + DRAIN_NS)
+        if over || app.runs[i].kill || app.runs[i].discard {
+            try { let _ = pty.Pty.kill_and_close(kids.remove(i)?) } catch { std.NotFound { .. } => {} }
+            app.finish_run(i, now)
+            continue
+        }
+        if !app.runs[i].shown && app.runs[i].printed && now > app.runs[i].begun_at + SWAP_NS {
+            app.runs[i].shown = true
+            app.regroup()
+            app.dirty = true
+        }
+        i += 1
+    }
+}
+
+priv fn exit_number(s: pty.ExitStatus) -> i64 {
+    match s {
+        .Exited(n) => n.to_i64()
+        .Signaled(n) => 128 + n.to_i64()
+        .Unknown => 1
+    }
+}
+
+priv fn App.launch(mut app: App, mut kids: Vec<pty.Pty>, root: str, watch: bool) needs { Native, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let .Some(first) = app.find(root) else { return }
+    let old = app.cmds[first].face
+    let id = "${now_ms()}-${random_key()[0..6]}"
+    let quiet = app.cmds[old].private || !app.saving
+    let from = app.cmds[old].rec
+    let rec = core.Record { id: id.clone(), input: from.input.clone(), cwd: from.cwd.clone(), source: .You, again: root.clone(), started_ms: now_ms(), rows: app.rows, cols: app.cols }
+    let key = random_key()
+    let set = shell_env()
+    set.push(("MARROW_BIN", exe_path()))
+    set.push(("MARROW_ID", id.clone()))
+    let mark = "\u{1b}]7133;$key;edit\u{7}"
+    let size = pty.WinSize.new(app.rows.to_u16(), app.cols.to_u16())
+    let options = pty.SpawnOptions { cwd: rec.cwd.clone(), env: .Overlay { set, unset: std.slice.to_vec(UNSET) }, size }
+    let child: Option<pty.Pty> = try { .Some(pty.Pty.spawn(user_shell(), ["-l", "-i", "-c", SCRIPT, "marrow", mark, rec.input.clone()], options)?) } catch { std.sys.IoError { .. } => .None }
+    let cmd = Cmd { rec, private: quiet, open: app.cmds[old].open, plain: app.cmds[old].plain }
+    let .Some(p) = move child else {
+        // Most likely the folder has gone.
+        app.unwatch(root)
+        app.cmds[old].trouble = "couldn't run in ${from.cwd}"
+        app.dirty = true
+        return
+    }
+    app.cmds[old].trouble = ""
+    let fd = Native.dup(p.wait_handle().as_raw_fd() ?? -1)
+    Native.nonblock(fd)
+    let _ = Native.watch(fd)
+    if !quiet && !watch {
+        cmd.file = Native.append(cstr(app.store.out(id)))
+        app.store.save(cmd.rec)
+    }
+    for i in 0..app.cmds.len() { if app.cmds[i].pinned && root_of(app.cmds[i].rec) == root { app.cmds[i].pinned = watch } }
+    app.cmds.push(cmd)
+    kids.push(move p)
+    app.runs.push(Run { id, root: root.clone(), fd, marks: core.Splitter.new(key), pane: [app.new_pane(app.rows, app.cols)], watch })
+    app.regroup()
+    app.dirty = true
+}
+
+/// Takes in what a run has printed. True once its terminal has ended.
+priv fn App.read_run(mut app: App, i: u64, now: u64) -> bool needs { Native, std.sys.Clock } {
+    let buf = Vec.filled<u8>(65536, 0)
+    // A limit, so that a run that never stops printing can't hold up typing.
+    for _ in 0..8 {
+        let n = Native.read(app.runs[i].fd, mut buf)
+        if n < 0 { return true }
+        if n == 0 { return false }
+        let pieces: Vec<core.Piece> = []
+        app.runs[i].marks.feed(buf[0..n.to_u64()], mut pieces)
+        for p in move pieces {
+            match move p {
+                .Mark(.Edit) => {
+                    app.runs[i].begun = true
+                    app.runs[i].begun_at = now
+                    if app.find(app.runs[i].id) is .Some(c) { app.cmds[c].rec.started_ms = now_ms() }
+                }
+                .Output(b) => { if app.runs[i].begun { app.run_output(i, b, now) } }
+                _ => {}
+            }
+        }
+    }
+    app.more = true
+    false
+}
+
+priv fn App.run_output(mut app: App, i: u64, b: [u8], now: u64) needs { Native, std.sys.Clock } {
+    app.runs[i].printed = true
+    if app.find(app.runs[i].id) is .Some(c) {
+        if app.runs[i].watch {
+            let cap = core.Limits {}.per_command
+            let room = cap - std.num.min(app.runs[i].out.len(), cap)
+            let n = std.num.min(room, b.len())
+            app.runs[i].out.push_bytes(b[0..n])
+            if n < b.len() { app.cmds[c].rec.cut = true }
+        } else {
+            app.keep(c, b)
+        }
+    }
+    let actions: Vec<ui.terminal.PaneAction> = []
+    app.runs[i].pane[0].feed_deferred(b, now, mut actions)
+    app.act_run(i, move actions)
+    if app.runs[i].shown { app.dirty = true }
+}
+
+priv fn App.act_run(mut app: App, i: u64, move actions: Vec<ui.terminal.PaneAction>) {
+    for a in move actions {
+        match move a {
+            .SendBytes(b) => app.runs[i].tx.push_bytes(b.view_of())
+            .CopyText(t) => { app.copy = .Some(t) }
+            _ => {}
+        }
+    }
+}
+
+/// Gives keys to a run the user is typing into.
+fn App.to_run(mut app: App, i: u64, p: ui.terminal.PaneInput, now: u64) {
+    let actions: Vec<ui.terminal.PaneAction> = []
+    app.runs[i].pane[0].handle_input(p, now, mut actions)
+    app.act_run(i, move actions)
+    app.more = true
+}
+
+/// Publishes what shown runs have taken in since the last frame.
+fn App.show_runs(mut app: App) needs { std.sys.Clock } {
+    for i in 0..app.runs.len() {
+        if !app.runs[i].shown { continue }
+        let actions: Vec<ui.terminal.PaneAction> = []
+        app.runs[i].pane[0].tick(std.sys.Clock.now(), mut actions)
+        app.runs[i].pane[0].flush_snapshot()
+        app.runs[i].pane[0].dirty = false
+        app.act_run(i, move actions)
+    }
+}
+
+/// Keeps or drops what a run printed. Its process has already ended.
+priv fn App.finish_run(mut app: App, i: u64, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let r = try { app.runs.remove(i)? } catch { std.NotFound { .. } => return }
+    let Run { id, root, fd, pane, watch, out, exit, kill, discard, .. } = move r
+    Native.close(fd)
+    if app.selected == id { app.typing = false }
+    app.dirty = true
+    let .Some(c) = app.find(id) else { return }
+    Native.close(app.cmds[c].file)
+    app.cmds[c].file = -1
+    if kill { exit = 137 }
+    let w = app.watch_of(root)
+    if w is .Some(k) { app.watches[k].next_at = now + app.watches[k].every * SECOND }
+    let same = if w is .Some(k) { watch && app.watches[k].out == out && app.watches[k].exit == exit } else { false }
+    if discard || same {
+        try { let _ = app.cmds.remove(c)? } catch { std.NotFound { .. } => {} }
+        app.regroup()
+        return
+    }
+    app.cmds[c].rec.state = .Finished
+    app.cmds[c].rec.exit = exit
+    app.cmds[c].rec.ended_ms = now_ms()
+    app.cmds[c].rec.lines = total_rows(pane[0])
+    if w is .Some(k) && watch {
+        let rows = screen_rows(pane[0])
+        app.cmds[c].changed = changed_rows(app.watches[k].rows, rows)
+        app.watches[k].rows = move rows
+        if !app.cmds[c].private {
+            app.cmds[c].rec.bytes = out.len()
+            let f = Native.append(cstr(app.store.out(id)))
+            if f >= 0 { let _ = Native.write(f, out) }
+            Native.close(f)
+        }
+        app.watches[k].out = move out
+        app.watches[k].exit = exit
+    }
+    if app.cmds[c].private {
+        hide_cursor(mut pane[0])
+        app.cmds[c].view = move pane
+    } else {
+        app.store.save(app.cmds[c].rec)
+    }
+    if watch { app.thin(root) }
+    app.regroup()
+}
+
+priv fn screen_rows(p: ui.terminal.PaneState) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in 0..used_rows(p, false) { out.push(p.term.row_text(r).trim().clone()) }
+    out
+}
+
+/// Rows that differ from the last result, counted from the end because a card shows the end.
+priv fn changed_rows(was: [str], now: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if was.len() == 0 { return out }
+    for i in 0..now.len() { if i >= was.len() || was[i] != now[i] { out.push(now.len() - 1 - i) } }
+    out
+}
+
+/// Drops a watch's oldest results, but never the first run or one being looked at.
+priv fn App.thin(mut app: App, root: str) needs { std.sys.Fs, Native } {
+    let mine: Vec<str> = []
+    for c in app.cmds { if c.rec.again == root && c.rec.state == .Finished && !c.pinned { mine.push(c.rec.id.clone()) } }
+    if mine.len() < KEPT * 2 { return }
+    let gone = std.slice.to_vec(mine[0..mine.len() - KEPT])
+    app.store.forget(gone)
+    app.drop_cmds(gone)
+}
+
+fn App.drop_cmds(mut app: App, ids: [str]) {
+    let i = app.cmds.len()
+    while i > 0 {
+        i -= 1
+        if ids.any({ d => d == app.cmds[i].rec.id }) { try { let _ = app.cmds.remove(i)? } catch { std.NotFound { .. } => {} } }
+    }
+    app.regroup()
+}
+
+/// Ends every run when the window closes.
+fn App.end_runs(mut app: App, move kids: Vec<pty.Pty>) needs { Native, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    app.watches = []
+    for k in move kids { let _ = pty.Pty.kill_and_close(move k) }
+    while app.runs.len() > 0 {
+        if app.runs[0].watch { app.runs[0].discard = true } else { app.runs[0].kill = true }
+        app.finish_run(0, 0)
+    }
+}

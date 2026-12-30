@@ -15,7 +15,11 @@ See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, 
 | Mac | Linux | What they do |
 |---|---|---|
 | Cmd-Up, Cmd-Down | Ctrl-Up, Ctrl-Down | Select a command |
-| Cmd-Return | Ctrl-Shift-Return | Open or close the selected result |
+| Cmd-Return | Ctrl-Shift-Return | Run the selected command again, or type into it while it runs again |
+| Cmd-E | Ctrl-Shift-E | Watch the selected command, or stop watching |
+| Cmd-Minus, Cmd-Plus | Ctrl-Shift-Minus, Ctrl-Shift-Plus | Watch with a shorter or longer wait |
+| Cmd-Left, Cmd-Right | Ctrl-Shift-Left, Ctrl-Shift-Right | Show an earlier or later run |
+| Cmd-O | Ctrl-Shift-O | Open or close the selected result |
 | Cmd-F or Cmd-K | Ctrl-Shift-F or Ctrl-Shift-K | Search earlier commands, including ones from before a restart |
 | Cmd-P | Ctrl-Shift-P | Pipe the selected result into a new command |
 | Cmd-R | Ctrl-Shift-R | Put the selected command back on the prompt |
@@ -30,6 +34,18 @@ On Linux, Ctrl-Up and Ctrl-Down go to the program while one is running. Ctrl-Shi
 A command is green if it worked, red if it failed, blue while it runs and amber if it was interrupted by Marrow closing. Point at a command or select it to see how long it took and when it ran.
 
 `out` prints the last result and `out 3` prints the third most recent, so `out | grep error` works.
+
+## Run a command again, or watch it
+
+Both happen in the command's own card, and the prompt stays free.
+
+- **Again:** the last result stays until the new one is ready. Earlier runs are kept.
+- **Watch:** the command runs again 5 seconds after each run ends, or 1 second to 15 minutes if you change it. Changed lines get a blue bar. Only results that differ are kept, and about the last 20 to 40 of those. "Watching" at the top of the window takes you to it. Closing Marrow ends it.
+- **Typing:** keys go to the prompt until you choose Type on the card.
+
+Each run starts a new shell in the folder the command first ran in. It reads your `.zshrc`, but doesn't have variables or functions you set by hand since, and it can't change your session. Running `cd` again therefore does nothing useful: use Reuse.
+
+`out 2` still means the second most recent command. It prints that command's latest run.
 
 ## Settings
 

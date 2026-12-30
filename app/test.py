@@ -109,6 +109,38 @@ def steady(r):
     yield 'a quick command goes straight to its result', n[:3], [1, 1, 1]
     yield 'a slow one is shown while it runs', n[3] >= 1, True
 
+def again(r):
+    # Return with Marrow's own keys runs the selected card again. `n` counts how often it really ran.
+    r.drive(typed('mkdir d; cd d', 'echo x >> n; wc -l < n; pwd', 'cd /', 'echo last') + 'key 63232 OWN\nkey 63232 OWN\nkey 63232 OWN\nkey 13 OWN\nwait 600\nkey 13 OWN\nwait 600\nkey 99 OWN\n' + typed('pwd')[5:] + 'wait 50\n')
+    c = r.cmds(); a = [x for x in c if x.get('again')]
+    yield 'a command runs again in its own folder', [r.out(x).split() for x in a], [['2', os.path.realpath(r.home) + '/d'], ['3', os.path.realpath(r.home) + '/d']]
+    yield 'as further runs of the first', ({x['again'] for x in a}, [x['state'] for x in a]), ({c[1]['id']}, ['Finished'] * 2)
+    yield 'without moving the prompt', r.out(c[-1]), '/\r\n'
+    yield 'out counts cards, and gives the latest run', (r.tool('out', '4').stdout.split()[0], r.tool('out', '2').stdout), ('3', 'last\n')
+    r.drive('idle\nkey 102 OWN\ntype wc\nwait 60\nenter\nwait 60\nkey 127 OWN\nwait 60\n')
+    yield 'deleting a card deletes every run', ([x['input'] for x in r.cmds()], len(os.listdir(r.store + '/out'))), (['mkdir d; cd d', 'cd /', 'echo last', 'pwd'], 4)
+
+def turning(r):
+    up = 'key 63232 OWN\n'; s = r.drive(typed('echo x >> n; wc -l < n') + up + 'key 13 OWN\nwait 600\nkey 13 OWN\nwait 600\nkey 99 OWN\ncopied\nkey 63234 OWN\nkey 99 OWN\ncopied\nkey 63234 OWN\nkey 99 OWN\ncopied\nkey 63235 OWN\nkey 99 OWN\ncopied\n')
+    yield 'earlier runs are a key away', s.replace('copied:', '').split(), ['3', '2', '1', '2']
+
+def answering(r):
+    # The prompt keeps the keys until the card is given them.
+    r.drive(typed('read a; echo got $a', 'echo') .replace('enter\nidle\ntype echo', 'enter\nwait 200\ntype one\nenter\nidle\ntype echo') + 'key 63232 OWN\nkey 63232 OWN\nkey 13 OWN\nwait 500\nkey 13 OWN\ntype two\nenter\nwait 400\ntype echo free\nenter\nidle\n')
+    c = r.cmds(); yield 'a command running again can be answered', [r.out(x).split()[-2:] for x in c if x.get('again')], [['got', 'two']]
+    yield 'and then the prompt has the keys back', c[-1]['input'], 'echo free'
+    r.drive(typed('sleep 30').replace('enter\nidle', 'enter\nwait 200\nkey 99 CTRL\nidle') + 'key 63232 OWN\nkey 13 OWN\nwait 300\n' + 'type echo meanwhile\nenter\nidle\n')
+    c = r.cmds(); yield 'the prompt works while one runs', c[-1]['input'], 'echo meanwhile'
+    yield 'closing Marrow ends it', [x['exit'] for x in c if x.get('again') and x['input'] == 'sleep 30'], [137]
+
+def watching(r):
+    # Prints something new every second run.
+    r.drive(typed('echo x >> n; echo $(( $(wc -l < n) / 2 ))') + 'key 63232 OWN\nkey 101 OWN\nwait 300\nkey 45 OWN\nkey 45 OWN\nwait 5200\nkey 101 OWN\nwait 200\n')
+    ran = len(open(r.home + '/n').read().split()); wait = open(r.home + '/n').read(); time.sleep(1.5)
+    yield 'a watch runs until stopped', (ran >= 4, open(r.home + '/n').read() == wait), (True, True)
+    c = r.cmds(); yield 'and keeps only results that differ', [r.out(x).strip() for x in c], [str(i) for i in range(ran // 2 + 1)]
+    yield 'with nothing left over', len(os.listdir(r.store + '/out')), len(c)
+
 def big(r):
     r.drive(typed("yes abcdefghijklmnopqrstuvwxyz | head -n 900000", 'echo after'))
     c = r.cmds(); yield 'saved output is capped', (c[0]['bytes'], c[0]['cut'], os.path.getsize(f"{r.store}/out/{c[0]['id']}")), (16777216, True, 16777216)
@@ -262,7 +294,7 @@ def go(t):
     except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
     finally: r.done()
 
-tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, big, restart, agent, ends, resize, grows, settings, places, shell, state, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+tests = [saves, errors, pipes, private, deletes, jobs, typing, burst, stops, drawing, selecting, hovering, steady, again, turning, answering, watching, big, restart, agent, ends, resize, grows, settings, places, shell, state, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

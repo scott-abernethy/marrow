@@ -138,7 +138,7 @@ fn App.line(mut app: App, home: u64, n: u64, private: bool, changed: bool, cwd: 
         let ignored: Vec<ui.terminal.PaneAction> = []
         p.feed(std.bytes.of_str("marrow: could not start a shell, so this was not run"), 0, mut ignored)
         rec.lines = 1
-        app.cmds.push(Cmd { rec, private: true, view: [move p] })
+        app.cmds.push(Cmd { rec, private: true, view: [move p], face: app.cmds.len() })
         app.back(127, "")
     }
 }

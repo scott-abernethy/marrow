@@ -20,6 +20,19 @@ pub struct Cmd {
     when: str = ""
     /// Not saved, so `view` is the only copy.
     private: bool = false
+    /// The record this card shows, which may be a later run. Meaningful for the first run only.
+    face: u64 = 0
+    /// A later run, shown in the first one's card and not in one of its own.
+    hidden: bool = false
+    /// Which run this is, and how many there are.
+    nth: u64 = 1
+    of: u64 = 1
+    /// The user went back to this run, so a newer one doesn't replace it.
+    pinned: bool = false
+    /// Rows a watch found changed, counted from the last.
+    changed: Vec<u64> = []
+    /// Why it couldn't be run again.
+    trouble: str = ""
 }
 
 @derive(Copy, Eq, Show)
@@ -75,6 +88,12 @@ pub struct App {
     up: f32 = 0.0
     layout: Layout = Layout {}
     selected: str = ""
+    /// Keys go to the selected card, which is running again.
+    typing: bool = false
+    runs: Vec<Run> = []
+    watches: Vec<Watch> = []
+    /// The card to run again, once the event is dealt with.
+    wanted: str = ""
     /// How far down the pointer is, or less than 0 when it is outside the window.
     mouse_y: f32 = -1.0
     query: Option<str> = .None
@@ -244,7 +263,7 @@ priv fn App.output(mut app: App, i: u64, b: [u8], now: u64) needs { Native, std.
 }
 
 /// Saves output as it arrives, so a crash loses nothing that was on screen.
-priv fn App.keep(mut app: App, c: u64, b: [u8]) needs { Native } {
+fn App.keep(mut app: App, c: u64, b: [u8]) needs { Native } {
     let room = core.Limits {}.per_command - std.num.min(app.cmds[c].rec.bytes, core.Limits {}.per_command)
     let n = std.num.min(room, b.len())
     if n < b.len() { app.cmds[c].rec.cut = true }
@@ -264,7 +283,9 @@ fn App.start(mut app: App, i: u64, id: str, private: bool, cwd: str, input: str)
         c.file = Native.append(cstr(app.store.out(id)))
         app.store.save(c.rec)
     }
+    c.face = app.cmds.len()
     app.cmds.push(c)
+    app.typing = false
     app.welcome = false
     app.terms[i].phase = .Running
     app.terms[i].cmd = id.clone()
@@ -365,7 +386,9 @@ fn App.sync(mut app: App) needs { std.sys.Fs } {
     let rs = app.store.load_from(from, st.len)
     app.index_inode = st.inode
     app.index_pos = st.len
+    let again = false
     for r in move rs {
+        if !r.again.is_empty() { again = true }
         if app.find(r.id) is .Some(i) {
             if app.cmds[i].rec.source == .Agent || app.cmds[i].rec.state == .Lost {
                 if app.cmds[i].rec != r {
@@ -375,10 +398,11 @@ fn App.sync(mut app: App) needs { std.sys.Fs } {
                 }
             }
         } else {
-            app.cmds.push(Cmd { rec: r })
+            app.cmds.push(Cmd { rec: r, face: app.cmds.len() })
             app.dirty = true
         }
     }
+    if again { app.regroup() }
 }
 
 /// Reads the saved list when the app opens. Anything still marked as running was interrupted,
@@ -434,9 +458,17 @@ fn App.output_text(mut app: App, c: u64) -> str needs { std.sys.Fs } {
 
 fn App.delete(mut app: App, c: u64) needs { std.sys.Fs, Native } {
     if app.cmds[c].rec.state == .Running { return }
-    app.close_file(c)
-    if !app.cmds[c].private { app.store.forget(app.cmds[c].rec.id) }
-    try { let _ = app.cmds.remove(c)? } catch { std.NotFound { .. } => return }
+    // The whole card goes, with every run of it.
+    let root = root_of(app.cmds[c].rec)
+    app.abandon(root)
+    let ids: Vec<str> = []
+    for i in 0..app.cmds.len() {
+        if root_of(app.cmds[i].rec) != root { continue }
+        app.close_file(i)
+        ids.push(app.cmds[i].rec.id.clone())
+    }
+    app.store.forget(ids)
+    app.drop_cmds(ids)
     app.selected = ""
     app.dirty = true
 }
@@ -451,6 +483,10 @@ fn App.apply_size(mut app: App) needs { Native } {
         if app.terms[i].phase == .Left { continue }
         Native.resize(app.terms[i].fd, rows.to_u32(), cols.to_u32())
         if app.terms[i].pane.len() > 0 { let _ = set_size(mut app.terms[i].pane[0], app.look.metrics, rows, cols) }
+    }
+    for i in 0..app.runs.len() {
+        Native.resize(app.runs[i].fd, rows.to_u32(), cols.to_u32())
+        let _ = set_size(mut app.runs[i].pane[0], app.look.metrics, rows, cols)
     }
     for i in 0..app.cmds.len() { if !app.cmds[i].private { app.cmds[i].view = [] } }
     app.dirty = true
