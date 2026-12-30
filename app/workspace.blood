@@ -1,11 +1,11 @@
 Workspace {
     members: ["core", "lang", "marrow"]
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     // `ui.terminal` can also show remote sessions over HTTP. Marrow never calls that code.
     grants: [
-        Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { source: .Blood, via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

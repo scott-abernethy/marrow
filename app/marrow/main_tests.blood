@@ -1,0 +1,11 @@
+namespace marrow
+
+test "a wheel notch scrolls as far on Linux as on a Mac" {
+    let notch = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: ui.engine.WHEEL_NOTCH, a: 0, b: 40 * 16, t_ns: 0 }
+    let linux = ui.engine.HostEvent { b: -120 * 16, ..notch }
+    assert even_wheel(notch, true).b == 40 * 16
+    assert even_wheel(linux, false).b == -40 * 16
+    // Two fingers on a touchpad already move in points.
+    let fine = ui.engine.HostEvent { mods: ui.engine.WHEEL_PRECISE, b: 7 * 16, ..notch }
+    assert even_wheel(fine, false).b == 7 * 16
+}
