@@ -80,6 +80,7 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | Marrow owns the session, and runs each command in a fresh copy of the user's shell | Decided. [In use for zsh](session.md#in-the-app). The prototype also works for bash and fish, and [`flesh`](own-prompt.md) uses fish |
 | If that fails, write a Marrow shell | Decided |
 | Marrow draws its own prompt, and carries over only the folder and exported variables | [On trial](own-prompt.md) as `flesh`, which is off by default |
+| Marrow runs the lines too, in a small language modelled on fish's | [Prototype](flesh-shell.md), off by default. Decide after the trial of `flesh` |
 | Save command output to disk by default, on this machine only | Decided |
 | Native protocol uses a separate channel | Proposed |
 | [MIT licence](../LICENSE), the same as Blood's | Decided. We can't copy code from projects under stricter licences, such as most of Warp |

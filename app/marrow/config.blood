@@ -11,6 +11,8 @@ struct Settings {
     save_output: bool = true
     /// The prompt is Marrow's own, and not the user's shell.
     flesh: bool = false
+    /// And lines run in flesh's own shell, and not in fish. This is an experiment.
+    own: bool = false
     /// What was wrong with the file, in words. Empty if nothing was.
     problem: str = ""
 }
@@ -46,7 +48,7 @@ fn settings_from(s: config.Snapshot, path: str) -> Settings {
     }
     if s.get_str("prompt") is .Some(t) {
         known += 1
-        if t == "flesh" { out.flesh = true } else if t != "shell" { out.problem = "prompt should be \"shell\" or \"flesh\", not \"${t}\" (in ${path})" }
+        if t == "flesh" { out.flesh = true } else if t == "flesh-shell" { out.own = true } else if t != "shell" { out.problem = "prompt should be \"shell\", \"flesh\" or \"flesh-shell\", not \"${t}\" (in ${path})" }
     }
     if s.len() > known {
         out.save_output = false

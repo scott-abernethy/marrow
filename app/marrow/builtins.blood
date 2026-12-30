@@ -1,0 +1,1157 @@
+/// The commands that are part of flesh's own shell. They follow what fish documents for its own.
+namespace marrow
+
+@derive(Copy, Eq, Show)
+enum Scope { Usual, Local, Func, Global }
+
+priv const NAMES: [str; 44] = [
+    "abbr", "alias", "break", "builtin", "cd", "command", "contains", "continue", "count", "dirh", "dirs", "echo", "eval", "exec", "exit", "export",
+    "false", "fish_add_path", "functions", "jobs", "math", "nextd", "popd", "prevd", "pushd", "pwd", "random", "read", "return", "set", "source",
+    "status", "string", "true", "type", "umask", "wait", ":", ".", "bg", "fg", "disown", "history", "ulimit",
+]
+
+/// Parts of fish that need a shell that stays, or that this one leaves out.
+priv const MISSING: [(str, str); 11] = [
+    ("bind", "keys are set up in Marrow, not here"), ("complete", "completions come from fish itself, if it is installed"),
+    ("emit", "there are no events"), ("trap", "there are no events or traps"), ("argparse", "it isn't here yet"), ("fish_config", "it isn't here"),
+    ("set_color", "it isn't here yet. Use printf with colour codes"), ("commandline", "the line belongs to Marrow"),
+    ("funced", "edit ~/.config/fish/functions instead"), ("funcsave", "put it in ~/.config/marrow/config.flesh"), ("suspend", "there is no shell here to pause"),
+]
+
+fn is_builtin(name: str) -> bool { NAMES.any({ n => n == name }) }
+fn unsupported(name: str) -> bool { MISSING.any({ m => m.0 == name }) }
+
+/// Options that were given, by their first name, and what follows them.
+priv struct Given { on: Map<str, str>, rest: Vec<str>, wrong: str = "" }
+
+priv fn Given.has(g: Given, k: str) -> bool { g.on.contains(k) }
+
+/// Reads options. `spec` lists them as "a all;m= max=", where "=" means that a value follows. With `mixed`,
+/// options may also come after other words.
+priv fn options(args: [str], spec: str, mixed: bool = false) -> Given {
+    let known: Vec<(str, str, bool)> = []
+    for one in spec.split(";") {
+        let first = ""
+        for n in one.split(" ") {
+            let value = n.ends_with("=")
+            let name = if value { n[0..n.len() - 1].clone() } else { n.clone() }
+            if first.is_empty() { first = name.clone() }
+            if !name.is_empty() { known.push((name, first.clone(), value)) }
+        }
+    }
+    let g = Given { on: Map.new<str, str>(), rest: [] }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--" { break }
+        let digits = a.len() > 1 && a.byte(0) == 45 && a.byte(1) >= 48 && a.byte(1) <= 57
+        if !a.starts_with("-") || a == "-" || digits {
+            g.rest.push(a.clone())
+            if mixed { continue }
+            break
+        }
+        if a.starts_with("--") {
+            let eq = a.find("=") ?? a.len()
+            let name = a[2..eq]
+            let hit = false
+            for k in known {
+                if k.0 != name || name.len() < 2 { continue }
+                hit = true
+                let v = if eq < a.len() { a[eq + 1..a.len()].clone() } else { "" }
+                if k.2 && eq == a.len() {
+                    if i >= args.len() { g.wrong = "$a needs a value"; return g }
+                    v = args[i].clone()
+                    i += 1
+                }
+                g.on.insert(k.1.clone(), v)
+            }
+            if !hit { g.wrong = "there is no option $a here"; return g }
+            continue
+        }
+        let at: u64 = 1
+        while at < a.len() {
+            let to = std.text.next_grapheme(a, at)
+            let name = a[at..to]
+            at = to
+            let hit = false
+            for k in known {
+                if k.0 != name { continue }
+                hit = true
+                let v = ""
+                if k.2 {
+                    if at < a.len() { v = a[at..a.len()].clone(); at = a.len() }
+                    else if i < args.len() { v = args[i].clone(); i += 1 }
+                    else { g.wrong = "-$name needs a value"; return g }
+                }
+                g.on.insert(k.1.clone(), v)
+            }
+            if !hit { g.wrong = "there is no option -$name here"; return g }
+        }
+    }
+    while i < args.len() { g.rest.push(args[i].clone()); i += 1 }
+    g
+}
+
+priv fn number(s: str) -> Option<i64> { try { .Some(std.num.parse_i64(s)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None } }
+
+fn Shell.builtin(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    let name = args[0].clone()
+    let rest = std.slice.to_vec(args[1..args.len()])
+    if name == "true" || name == ":" { return 0 }
+    if name == "false" { return 1 }
+    if name == "echo" { return sh.echo(rest, io) }
+    if name == "set" { return sh.set(rest, io) }
+    if name == "cd" { return sh.cd(rest, io) }
+    if name == "pwd" { sh.say(io.o, "${sh.s.cwd}\n"); return 0 }
+    if name == "string" { return sh.string(rest, io) }
+    if name == "read" { return sh.read(rest, io) }
+    if name == "count" {
+        let n = rest.len()
+        if sh.fed { for b in sh.read_all(io.i) { if b == 10 { n += 1 } } }
+        sh.say(io.o, "$n\n")
+        return if n == 0 { 1 } else { 0 }
+    }
+    if name == "contains" {
+        let g = options(rest, "i index")
+        if !g.wrong.is_empty() || g.rest.is_empty() { return sh.bad(io, "contains: ${if g.wrong.is_empty() { "what to look for is missing" } else { g.wrong }}") }
+        for i in 1..g.rest.len() {
+            if g.rest[i] == g.rest[0] {
+                if g.has("i") { sh.say(io.o, "$i\n") }
+                return 0
+            }
+        }
+        return 1
+    }
+    if name == "math" { return sh.math(rest, io) }
+    if name == "exit" || name == "return" {
+        let n: Option<i64> = if rest.is_empty() { .Some(sh.status) } else { number(rest[0]) }
+        let .Some(v) = n else { return sh.bad(io, "$name: \"${rest[0]}\" isn't a number") }
+        sh.flow = if name == "exit" { .Exit } else { .Return }
+        return if v < 0 { 256 + v % 256 } else { v % 256 }
+    }
+    if name == "break" || name == "continue" {
+        if sh.loops == 0 { return sh.bad(io, "\"$name\" only works in a loop", 1) }
+        sh.flow = if name == "break" { .Break } else { .Next }
+        return 0
+    }
+    if name == "source" || name == "." {
+        if rest.is_empty() && Native.sh_tty(io.i) != 0 { return sh.bad(io, "source: a file is missing", 1) }
+        if rest.is_empty() { return sh.source("-", [], io) }
+        return sh.source(rest[0], rest[1..rest.len()], io)
+    }
+    if name == "eval" { return sh.run_text(lang.joined(rest, " "), "", [], io, false) }
+    if name == "exec" {
+        if rest.is_empty() { return sh.bad(io, "exec: a command is missing") }
+        let pid = sh.start_program(rest, io, sh.group, true)
+        if pid <= 0 { return -pid.to_i64() }
+        let status = sh.wait_for(pid, if sh.group > 0 { sh.group } else { pid }, lang.joined(rest, " "), io)
+        if sh.group == 0 { Native.sh_front(0) }
+        if sh.flow != .Stop { sh.flow = .Exit }
+        return status
+    }
+    if name == "export" {
+        if rest.is_empty() { return sh.set(["-x"], io) }
+        for a in rest {
+            let cut = a.find("=") ?? a.len()
+            let k = a[0..cut].clone()
+            if !lang.is_name(k) || SPECIAL.any({ x => x == k }) { return sh.bad(io, "export: \"$k\" can't be a variable", 1) }
+            let v: Vec<str> = if cut < a.len() { [a[cut + 1..a.len()].clone()] } else { sh.values(k) }
+            sh.put_var(k, if lang.is_path(k) { split_all(v) } else { v }, .Global, .Some(true))
+        }
+        return 0
+    }
+    if name == "alias" { return sh.alias(rest, io) }
+    if name == "abbr" { return sh.abbr(rest, io) }
+    if name == "functions" { return sh.functions(rest, io) }
+    if name == "type" || name == "command" { return sh.kind(name, rest, io) }
+    if name == "builtin" {
+        if rest.is_empty() || !is_builtin(rest[0]) { return sh.bad(io, "builtin: there is no such command built in", 1) }
+        return sh.builtin(rest, io)
+    }
+    if name == "prevd" || name == "nextd" || name == "pushd" || name == "popd" || name == "dirs" || name == "dirh" { return sh.places(name, rest, io) }
+    if name == "umask" {
+        if rest.is_empty() {
+            let m = Native.sh_mask(-1)
+            sh.say(io.o, "0${m / 64 % 8}${m / 8 % 8}${m % 8}\n")
+            return 0
+        }
+        let .Some(m) = octal(rest[0]) else { return sh.bad(io, "umask: this needs a number such as 022") }
+        let _ = Native.sh_mask(m)
+        sh.s.mask = rest[0].clone()
+        return 0
+    }
+    if name == "jobs" {
+        let g = options(rest, "q query quiet;p pid;g group;c command;l last")
+        if !g.wrong.is_empty() { return sh.bad(io, "jobs: ${g.wrong}") }
+        sh.reap()
+        for w in sh.works { if g.has("q") { continue }; if g.has("p") { for p in w.pids { sh.say(io.o, "$p\n") }; continue }; sh.say(io.o, "${w.id}\t${w.group}\t${if w.paused { "paused" } else { "running" }}\t${w.text}\n") }
+        return if sh.works.is_empty() { 1 } else { 0 }
+    }
+    if name == "wait" { return sh.wait_all(rest, io) }
+    if name == "status" { return sh.about(rest, io) }
+    if name == "random" { return sh.random(rest, io) }
+    if name == "fish_add_path" { return sh.add_path(rest, io) }
+    if name == "fg" || name == "bg" { return sh.bad(io, "type \"$name\" on a line of its own, where Marrow looks after paused commands", 1) }
+    if name == "disown" { return sh.bad(io, "disown: this isn't here. A command with \"&\" already goes on after its line", 1) }
+    if name == "history" { return sh.bad(io, "history: Ctrl-R searches what you have run, and \"marrow out\" prints it", 1) }
+    if name == "ulimit" { return sh.bad(io, "ulimit: a limit would end with this line. Use: zsh -c 'ulimit …; COMMAND'", 1) }
+    for m in MISSING { if m.0 == name { return sh.bad(io, "$name: ${m.1}", 1) } }
+    if Native.sh_look(cstr(name)) == 3 { return sh.cd([name], io) }
+    sh.bad(io, "there is no command called \"$name\"", 127)
+}
+
+priv fn Shell.echo(sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    let i: u64 = 0
+    let line = true
+    let gap = " "
+    let codes = false
+    while i < args.len() {
+        let a = args[i]
+        let only = a.len() > 1 && a.starts_with("-")
+        for k in 1..a.len() { if only { let c = a.byte(k); if c != 110 && c != 115 && c != 101 && c != 69 { only = false } } }
+        if !only { break }
+        if a.contains("n") { line = false }
+        if a.contains("s") { gap = "" }
+        if a.contains("e") { codes = true }
+        if a.contains("E") { codes = false }
+        i += 1
+    }
+    if i < args.len() && args[i] == "--" { i += 1 }
+    let text = lang.joined(args[i..args.len()], gap)
+    if codes {
+        // The language's own escapes, and "\c" to stop.
+        let cut = text.find("\\c") ?? text.len()
+        if cut < text.len() { line = false; text = text[0..cut].clone() }
+        text = text.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r").replace("\\e", "\u{1b}").replace("\\033", "\u{1b}").replace("\\x1b", "\u{1b}").replace("\\a", "\u{7}").replace("\\\\", "\\")
+    }
+    if Native.sh_write(io.o, std.bytes.of_str("$text${if line { "\n" } else { "" }}")) == 0 { 0 } else { 1 }
+}
+
+// Variables
+
+/// Sets a variable where it belongs. Without a scope that is where it already is, or else the function's
+/// own, or else everywhere.
+fn Shell.put_var(mut sh: Shell, name: str, values: Vec<str>, scope: Scope, exported: Option<bool>) {
+    let own: u64 = 0
+    let inside = false
+    for i in 0..sh.frames.len() { if sh.frames[i].function { own = i; inside = true } }
+    let at: Option<u64> = .None
+    if scope == .Usual {
+        let i = sh.frames.len()
+        while i > own {
+            i -= 1
+            if sh.frames[i].vars.contains(name) { at = .Some(i); break }
+        }
+        if at is .None && inside && !sh.s.vars.contains(name) { at = .Some(own) }
+    } else if scope == .Local && sh.frames.len() > 0 { at = .Some(sh.frames.len() - 1) }
+    else if scope == .Func && sh.frames.len() > 0 { at = .Some(own) }
+    let was = if at is .Some(i) { sh.frames[i].vars.lookup(name) } else { sh.s.vars.lookup(name) }
+    let v = lang.Var {
+        values: values.clone(),
+        exported: exported ?? (if was is .Some(w) { w.exported } else { false }),
+        path: if was is .Some(w) { w.path } else { lang.is_path(name) },
+    }
+    if at is .Some(i) { sh.frames[i].vars.insert(name.clone(), v) } else { sh.s.vars.insert(name.clone(), v) }
+}
+
+/// The variable, if it belongs to the function or block that is running.
+priv fn Shell.near(sh: Shell, name: str) -> Option<lang.Var> {
+    let i = sh.frames.len()
+    while i > 0 {
+        i -= 1
+        if sh.frames[i].vars.lookup(name) is .Some(v) { return .Some(v) }
+        if sh.frames[i].function { break }
+    }
+    .None
+}
+
+/// Removes it from the nearest place that has it.
+priv fn Shell.drop_var(mut sh: Shell, name: str, scope: Scope) -> bool {
+    if scope != .Global {
+        let i = sh.frames.len()
+        while i > 0 {
+            i -= 1
+            if sh.frames[i].vars.remove(name) is .Some(_) { return true }
+            if sh.frames[i].function || scope == .Local { break }
+        }
+        if scope != .Usual { return false }
+    }
+    sh.s.vars.remove(name) is .Some(_)
+}
+
+priv fn Shell.set(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    let g = options(args, "l local;f function;g global;U universal;x export;u unexport;e erase;q query;a append;p prepend;n names;S show;L long; path; unpath")
+    if !g.wrong.is_empty() { return sh.bad(io, "set: ${g.wrong}") }
+    if g.has("U") { return sh.bad(io, "set: there are no universal variables. For every new window, put \"set -gx NAME VALUE\" in ~/.config/marrow/config.flesh") }
+    let scope = if g.has("l") { Scope.Local } else if g.has("f") { Scope.Func } else if g.has("g") { Scope.Global } else { Scope.Usual }
+    if g.has("q") {
+        let missing: i64 = 0
+        for a in g.rest {
+            let (name, at) = cut_name(a)
+            let there: Option<lang.Var> = if scope == .Global { sh.s.vars.lookup(name) } else if g.has("l") || g.has("f") { sh.near(name) } else if SPECIAL.any({ x => x == name }) { .Some(lang.Var { values: sh.values(name) }) } else { sh.get(name) }
+            let ok = false
+            if there is .Some(v) {
+                ok = (!g.has("x") || v.exported) && (!g.has("u") || !v.exported)
+                if ok && !at.is_empty() {
+                    let .Some(n) = places_in(at, v.values.len()) else { return sh.bad(io, "set: \"$a\" isn't a position in a list") }
+                    for k in n { if k >= v.values.len() { ok = false } }
+                }
+            }
+            if !ok { missing += 1 }
+        }
+        return if g.rest.is_empty() { 255 } else { std.num.min(missing, 255) }
+    }
+    if g.rest.is_empty() || g.has("n") || g.has("S") {
+        let seen = Map.new<str, lang.Var>()
+        if scope == .Usual || scope == .Global { for (k, v) in sh.s.vars.entries() { seen.insert(k.clone(), v.clone()) } }
+        if scope != .Global { for f in sh.frames { for (k, v) in f.vars.entries() { seen.insert(k.clone(), v.clone()) } } }
+        let names = if g.rest.is_empty() { seen.keys() } else { g.rest.clone() }
+        if g.rest.is_empty() { names.sort() }
+        for k in names {
+            let .Some(v) = seen.lookup(k) else { continue }
+            if (g.has("x") && !v.exported) || (g.has("u") && v.exported) { continue }
+            let shown: Vec<str> = []
+            for x in v.values { shown.push(if v.values.len() > 1 && !x.contains("'") && !x.contains("\\") { "'$x'" } else { lang.quoted(x) }) }
+            sh.say(io.o, if g.has("n") { "$k\n" } else { "$k ${lang.joined(shown, " ")}\n" })
+        }
+        return 0
+    }
+    let (name, at) = cut_name(g.rest[0])
+    if g.has("e") {
+        let missed: i64 = 0
+        for a in g.rest {
+            let (k, i) = cut_name(a)
+            if SPECIAL.any({ x => x == k }) { return sh.bad(io, "set: $$$k can't be changed", 1) }
+            if i.is_empty() { if !sh.drop_var(k, scope) { missed = 4 }; continue }
+            let old = sh.values(k)
+            let .Some(ps) = places_in(i, old.len()) else { return sh.bad(io, "set: \"$a\" isn't a position in a list") }
+            let left: Vec<str> = []
+            for n in 0..old.len() { if !ps.any({ p => p == n }) { left.push(old[n].clone()) } }
+            sh.put_var(k, left, scope, .None)
+        }
+        return missed
+    }
+    if !lang.is_name(name) {
+        let hint = if name.contains("=") { ". Write: set NAME VALUE" } else { "" }
+        return sh.bad(io, "set: \"$name\" can't be a variable's name$hint")
+    }
+    if SPECIAL.any({ x => x == name }) { return sh.bad(io, "set: $$$name can't be changed", 1) }
+    let values = std.slice.to_vec(g.rest[1..g.rest.len()])
+    let old = sh.values(name)
+    if !at.is_empty() {
+        let .Some(ps) = places_in(at, old.len()) else { return sh.bad(io, "set: \"${g.rest[0]}\" isn't a position in a list") }
+        if ps.len() != values.len() { return sh.bad(io, "set: ${ps.len()} positions were given, and ${values.len()} values") }
+        for k in 0..ps.len() {
+            if ps[k] > 100_000 { return sh.bad(io, "set: that position is too far along") }
+            while old.len() <= ps[k] { old.push("") }
+            old[ps[k]] = values[k].clone()
+        }
+        values = old
+    } else {
+        let path = g.has("path") || lang.is_path(name)
+        if path { values = split_all(values) }
+        if g.has("a") || g.has("p") {
+            let all: Vec<str> = []
+            if g.has("p") { for v in values { all.push(v.clone()) } }
+            for v in old { all.push(v.clone()) }
+            if g.has("a") { for v in values { all.push(v.clone()) } }
+            values = all
+        }
+    }
+    sh.put_var(name, values, scope, if g.has("x") { .Some(true) } else if g.has("u") { .Some(false) } else { .None })
+    // So the status of a substitution can still be seen after "set x (command)".
+    sh.status
+}
+
+/// "x[2]" is x and "2".
+priv fn cut_name(a: str) -> (str, str) {
+    let i = a.find("[") ?? a.len()
+    if i < a.len() && a.ends_with("]") { (a[0..i].clone(), a[i + 1..a.len() - 1].clone()) } else { (a.clone(), "") }
+}
+
+/// Which items "2", "-1", "1 3" or "2..4" stand for, counted from 0.
+priv fn places_in(at: str, len: u64) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    let n = len.to_i64()
+    for one in at.split(" ") {
+        if one.is_empty() { continue }
+        let cut = one.find("..") ?? one.len()
+        let a: Option<i64> = if cut == 0 { .Some(1) } else { number(one[0..cut]) }
+        let b: Option<i64> = if cut == one.len() { a } else if cut + 2 == one.len() { .Some(n) } else { number(one[cut + 2..one.len()]) }
+        let .Some(x) = a else { return .None }
+        let .Some(y) = b else { return .None }
+        if x < 0 { x += n + 1 }
+        if y < 0 { y += n + 1 }
+        if x < 1 || y < 1 || y > 1_000_000 || x > 1_000_000 { return .None }
+        while true {
+            out.push((x - 1).to_u64())
+            if x == y { break }
+            x += if x < y { 1 } else { -1 }
+        }
+    }
+    .Some(out)
+}
+
+priv fn Shell.add_path(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    let g = options(args, "a append;p prepend;g global;U universal;P path;m move;v verbose;n dry-run", true)
+    if !g.wrong.is_empty() { return sh.bad(io, "fish_add_path: ${g.wrong}") }
+    let had = sh.values("PATH")
+    let fresh: Vec<str> = []
+    for a in g.rest {
+        let p = sh.full(a)
+        if Native.sh_look(cstr(p)) != 3 || fresh.any({ x => x == p }) { continue }
+        if had.any({ x => x == p }) {
+            if !g.has("m") { continue }
+            had.retain({ x => x != p })
+        }
+        fresh.push(p)
+    }
+    if fresh.is_empty() { return 1 }
+    let all: Vec<str> = []
+    if !g.has("a") { for x in fresh { all.push(x.clone()) } }
+    for x in had { all.push(x.clone()) }
+    if g.has("a") { for x in fresh { all.push(x.clone()) } }
+    sh.put_var("PATH", all, .Global, .Some(true))
+    0
+}
+
+/// Reads a line that someone types. True if they ended it with Ctrl-D.
+priv fn Shell.keys(mut sh: Shell, io: Io, mut line: Vec<u8>, hidden: bool, most: i64) -> bool needs { Native } {
+    // A program further along the pipe may have the terminal.
+    if sh.group > 0 { Native.sh_front(0) }
+    Native.sh_keys(io.i, 1)
+    let b = Vec.filled<u8>(1, 0)
+    let ended = false
+    while most <= 0 || letters(std.text.from_utf8_lossy(line)).len().to_i64() < most {
+        if Native.sh_read(io.i, mut b) <= 0 { ended = true; break }
+        let c = b[0]
+        if c == 10 || c == 13 { break }
+        if c == 4 { if line.len() == 0 { ended = true; break }; continue }
+        if c == 127 || c == 8 || c == 21 {
+            while line.len() > 0 {
+                let to = line.len() - 1
+                while to > 0 && line[to] >= 128 && line[to] < 192 { to -= 1 }
+                let gone = core.width(std.text.from_utf8_lossy(line[to..line.len()]))
+                line.truncate(to)
+                if !hidden { sh.say(io.e, "\u{8} \u{8}".repeat(gone)) }
+                if c != 21 { break }
+            }
+            continue
+        }
+        // Arrows and the like, which mean nothing here.
+        if c == 27 {
+            let _ = Native.sh_read(io.i, mut b)
+            if b[0] == 91 || b[0] == 79 { while Native.sh_read(io.i, mut b) > 0 && (b[0] < 64 || b[0] > 126) {} }
+            continue
+        }
+        if c < 32 && c != 9 { continue }
+        line.push(c)
+        if !hidden { let _ = Native.sh_write(io.e, b) }
+    }
+    Native.sh_keys(io.i, 0)
+    if sh.group > 0 { Native.sh_front(sh.group) }
+    sh.say(io.e, "\n")
+    ended
+}
+
+priv fn Shell.read(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    let g = options(args, "l local;f function;g global;x export;u unexport;a array list;P prompt-str;p prompt;s silent;d= delimiter=;n= nchars=;z null;L line;S shell;i;U universal;t tokenize")
+    if g.has("P") || g.has("p") { g = options(args, "l local;f function;g global;x export;u unexport;a array list;P= prompt-str=;p= prompt=;s silent;d= delimiter=;n= nchars=;S shell") }
+    if !g.wrong.is_empty() { return sh.bad(io, "read: ${g.wrong}") }
+    if g.has("z") || g.has("L") || g.has("i") || g.has("U") || g.has("t") { return sh.bad(io, "read: one of these options isn't here yet") }
+    for n in g.rest { if !lang.is_name(n) || SPECIAL.any({ x => x == n }) { return sh.bad(io, "read: \"$n\" can't be a variable's name") } }
+    let most = number(g.on.lookup("n") ?? "0") ?? 0
+    let asks = Native.sh_tty(io.i) != 0
+    if asks { sh.say(io.e, g.on.lookup("P") ?? (if g.has("p") { "read> " } else { "" })) }
+    let line = Vec.new<u8>()
+    let b = Vec.filled<u8>(1, 0)
+    let ended = false
+    if asks { ended = sh.keys(io, mut line, g.has("s"), most) }
+    while !asks {
+        // One at a time, because the rest belongs to whatever reads next.
+        if Native.sh_read(io.i, mut b) <= 0 { ended = true; break }
+        if b[0] == 10 { break }
+        line.push(b[0])
+        if most > 0 && line.len().to_i64() >= most { break }
+    }
+    let text = std.text.from_utf8_lossy(line)
+    let scope = if g.has("l") { Scope.Local } else if g.has("f") { Scope.Func } else if g.has("g") { Scope.Global } else { Scope.Usual }
+    let out: Option<bool> = if g.has("x") { .Some(true) } else if g.has("u") { .Some(false) } else { .None }
+    if g.rest.is_empty() {
+        if !ended || !text.is_empty() { sh.say(io.o, "$text\n") }
+    } else {
+        let list = g.has("a")
+        let parts: Vec<str> = []
+        let sep = g.on.lookup("d")
+        if sep is .Some(d) {
+            let left = text.clone()
+            while !left.is_empty() || parts.is_empty() {
+                let cut = if d.is_empty() { std.num.min(left.len(), std.text.next_grapheme(left, 0)) } else { left.find(d) ?? left.len() }
+                if (!list && parts.len() + 1 == g.rest.len()) || cut >= left.len() { parts.push(left); break }
+                parts.push(left[0..cut].clone())
+                left = left[cut + d.len()..left.len()].clone()
+            }
+            if text.is_empty() { parts = [] }
+        } else {
+            let at: u64 = 0
+            // One name takes the line as it is, and the last of several takes all that is left.
+            if !list && g.rest.len() == 1 { parts.push(text.clone()); at = text.len() }
+            while true {
+                if !list && parts.len() + 1 == g.rest.len() { if at < text.len() { parts.push(text[at..text.len()].clone()) }; break }
+                while at < text.len() && (text.byte(at) == 32 || text.byte(at) == 9) { at += 1 }
+                if at >= text.len() { break }
+                let to = at
+                while to < text.len() && text.byte(to) != 32 && text.byte(to) != 9 { to += 1 }
+                parts.push(text[at..to].clone())
+                at = to + 1
+            }
+        }
+        if list { sh.put_var(g.rest[0], parts, scope, out) } else {
+            for i in 0..g.rest.len() { sh.put_var(g.rest[i], [if i < parts.len() { parts[i].clone() } else { "" }], scope, out) }
+        }
+    }
+    if Native.sh_broke() != 0 { sh.stop(); return 130 }
+    if ended && line.is_empty() { 1 } else { 0 }
+}
+
+// Functions
+
+/// `function NAME -a X Y -d TEXT`
+fn Shell.define(mut sh: Shell, words: [str], body: str, io: Io) -> i64 needs { Native } {
+    let g = options(words, "a= argument-names=;d= description=;w= wraps=;S no-scope-shadowing;V= inherit-variable=;e= on-event=;v= on-variable=;p= on-process-exit=;j= on-job-exit=;s= on-signal=", true)
+    if !g.wrong.is_empty() { return sh.bad(io, "function: ${g.wrong}") }
+    for k in ["e", "v", "p", "j", "s"] { if g.has(k) { return sh.bad(io, "function: there are no events here, so nothing would run this") } }
+    if g.has("S") || g.has("V") { return sh.bad(io, "function: --no-scope-shadowing and --inherit-variable aren't here yet") }
+    if g.rest.is_empty() { return sh.bad(io, "function: a name is missing") }
+    let name = g.rest[0].clone()
+    if name.contains("/") || name.starts_with("-") || name.contains(" ") { return sh.bad(io, "function: \"$name\" can't be a name") }
+    for k in ["set", "read", "return", "exit", "break", "continue", "eval", "exec", "command", "builtin", "source", "status", "string", "test", "[", "function"] {
+        if name == k { return sh.bad(io, "function: \"$name\" is part of the language and can't be replaced") }
+    }
+    let names: Vec<str> = []
+    if g.on.lookup("a") is .Some(a) { for x in a.split(" ") { names.push(x.clone()) } }
+    for x in g.rest[1..g.rest.len()] { names.push(x.clone()) }
+    if names.len() > 0 && !g.has("a") { return sh.bad(io, "function: \"${names[0]}\" is one word too many. To name arguments, use -a") }
+    for n in names { if !lang.is_name(n) { return sh.bad(io, "function: \"$n\" can't be a variable's name") } }
+    sh.s.funcs.insert(name, lang.Func { body: body.clone(), about: g.on.lookup("d") ?? "", args: names })
+    0
+}
+
+/// `alias NAME BODY` or `alias NAME=BODY`. As in fish, it makes a function.
+priv fn Shell.alias(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    let g = options(args, "s save")
+    if !g.wrong.is_empty() { return sh.bad(io, "alias: ${g.wrong}") }
+    if g.has("s") { return sh.bad(io, "alias: to keep it, put it in ~/.config/marrow/config.flesh") }
+    if g.rest.is_empty() {
+        let names = sh.s.funcs.keys()
+        names.sort()
+        for n in names { if sh.s.funcs.lookup(n) is .Some(f) && f.about.starts_with("alias ") { sh.say(io.o, "${f.about}\n") } }
+        return 0
+    }
+    let cut = g.rest[0].find("=") ?? 0
+    let name = if g.rest.len() == 1 { g.rest[0][0..cut].clone() } else { g.rest[0].clone() }
+    let body = if g.rest.len() == 1 { g.rest[0][cut + 1..g.rest[0].len()].clone() } else { lang.joined(g.rest[1..g.rest.len()], " ") }
+    if name.is_empty() || body.trim().is_empty() || name.contains(" ") || name.contains("/") { return sh.bad(io, "alias: write alias NAME 'COMMAND'") }
+    if try { let _ = lang.parse(body)?; false } catch { lang.Wrong { .. } => true } { return sh.bad(io, "alias: $name can't be read as a command") }
+    let own = body == name || body.starts_with("$name ")
+    let text = "${if own { if is_builtin(name) { "builtin " } else { "command " } } else { "" }}$body $$argv"
+    sh.s.funcs.insert(name.clone(), lang.Func { body: text, about: "alias $name ${lang.quoted(body)}" })
+    0
+}
+
+priv fn Shell.abbr(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    let g = options(args, "a add;e erase;l list;s show;q query;g global;U universal; position=; function=; regex=; set-cursor; command=")
+    if !g.wrong.is_empty() { return sh.bad(io, "abbr: ${g.wrong}") }
+    for k in ["position", "function", "regex", "set-cursor", "command"] { if g.has(k) { return sh.bad(io, "abbr: --$k isn't here yet") } }
+    if g.has("q") {
+        for n in g.rest { if sh.s.abbrs.contains(n) { return 0 } }
+        return 1
+    }
+    if g.has("e") {
+        let missed: i64 = 0
+        for n in g.rest { if sh.s.abbrs.remove(n) is .None { missed = 4 } }
+        return missed
+    }
+    if g.rest.is_empty() {
+        let names = sh.s.abbrs.keys()
+        names.sort()
+        for n in names { sh.say(io.o, if g.has("l") { "$n\n" } else { "abbr -a -- $n ${lang.quoted(sh.s.abbrs.lookup(n) ?? "")}\n" }) }
+        return 0
+    }
+    if g.rest.len() < 2 || g.rest[0].contains(" ") { return sh.bad(io, "abbr: write abbr -a SHORT LONG") }
+    sh.s.abbrs.insert(g.rest[0].clone(), lang.joined(g.rest[1..g.rest.len()], " "))
+    0
+}
+
+priv fn Shell.functions(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    let g = options(args, "q query;e erase;n names;a all;c copy")
+    if !g.wrong.is_empty() { return sh.bad(io, "functions: ${g.wrong}") }
+    let missed: i64 = 0
+    if g.has("c") {
+        if g.rest.len() != 2 { return sh.bad(io, "functions: write functions -c OLD NEW") }
+        let .Some(f) = sh.s.funcs.lookup(g.rest[0]) else { return sh.bad(io, "functions: there is no function called \"${g.rest[0]}\"", 1) }
+        sh.s.funcs.insert(g.rest[1].clone(), f)
+        return 0
+    }
+    if g.rest.is_empty() {
+        let names = sh.s.funcs.keys()
+        names.sort()
+        for n in names { if g.has("a") || !n.starts_with("_") { sh.say(io.o, "$n\n") } }
+        return 0
+    }
+    for n in g.rest {
+        if !is_builtin(n) { let _ = sh.is_inside(n) } // loads it if it is in a file
+        if sh.s.funcs.lookup(n) is .Some(f) {
+            if g.has("e") { let _ = sh.s.funcs.remove(n) } else if !g.has("q") { sh.say(io.o, written(n, f)) }
+        } else { missed += 1 }
+    }
+    std.num.min(missed, 255)
+}
+
+/// A function as it would be typed.
+priv fn written(name: str, f: lang.Func) -> str {
+    let head = "function $name"
+    if !f.about.is_empty() { head = "$head --description ${lang.quoted(f.about)}" }
+    if f.args.len() > 0 { head = "$head --argument-names ${lang.joined(f.args, " ")}" }
+    let body = f.body.trim_end().clone()
+    "$head\n${if body.starts_with(" ") || body.contains("\n") { "" } else { "    " }}$body\nend\n"
+}
+
+/// `type`, and `command -v`.
+priv fn Shell.kind(mut sh: Shell, tool: str, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    let g = options(args, "t type;q query quiet;p path;P force-path;a all;f no-functions;v s search")
+    if !g.wrong.is_empty() || g.rest.is_empty() { return sh.bad(io, "$tool: ${if g.wrong.is_empty() { "a name is missing" } else { g.wrong }}") }
+    let only = tool == "command" || g.has("P")
+    let missed = false
+    for n in g.rest {
+        if !only && !is_builtin(n) && !g.has("f") { let _ = sh.is_inside(n) }
+        if !only && !g.has("f") && sh.s.funcs.lookup(n) is .Some(f) {
+            if !g.has("q") && !g.has("p") { sh.say(io.o, if g.has("t") { "function\n" } else { "$n is a function with definition\n${written(n, f)}" }) }
+        } else if !only && is_builtin(n) {
+            if !g.has("q") && !g.has("p") { sh.say(io.o, if g.has("t") { "builtin\n" } else { "$n is a builtin\n" }) }
+        } else if sh.find(n) is .Some(p) {
+            if !g.has("q") { sh.say(io.o, if g.has("t") { "file\n" } else if only || g.has("p") { "$p\n" } else { "$n is $p\n" }) }
+        } else {
+            missed = true
+            if !only && !g.has("q") { let _ = sh.bad(io, "type: there is no command called \"$n\"") }
+        }
+    }
+    if missed { if only { 127 } else { 1 } } else { 0 }
+}
+
+// Folders
+
+fn Shell.full(sh: Shell, path: str) -> str {
+    let all: Vec<str> = []
+    let whole = if path.starts_with("/") { path.clone() } else { "${sh.s.cwd}/$path" }
+    for p in whole.split("/") {
+        if p.is_empty() || p == "." { continue }
+        if p == ".." { if all.len() > 0 { all.truncate(all.len() - 1) } } else { all.push(p.clone()) }
+    }
+    "/${lang.joined(all, "/")}"
+}
+
+/// Goes to a folder, without noting where we were.
+priv fn Shell.move_to(mut sh: Shell, to: str, io: Io) -> bool needs { Native } {
+    let path = sh.full(to)
+    let why = Native.sh_chdir(cstr(path))
+    if why != 0 { let _ = sh.bad(io, "cd: can't go to $to: ${reason(why)}", 1); return false }
+    sh.s.cwd = path
+    true
+}
+
+priv fn Shell.cd(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    if args.len() > 1 { return sh.bad(io, "cd: this takes one folder, and ${args.len()} were given") }
+    if args.len() == 1 && args[0] == "-" { return sh.places(if sh.s.after.len() > 0 { "nextd" } else { "prevd" }, [], io) }
+    let to = if args.is_empty() { sh.text_of("HOME") } else { args[0].clone() }
+    if to.is_empty() { return sh.bad(io, "cd: ${if args.is_empty() { "$$HOME isn't set" } else { "the folder's name is empty" }}", 1) }
+    let was = sh.s.cwd.clone()
+    if !sh.move_to(to, io) { return 1 }
+    if was != sh.s.cwd {
+        sh.s.before.push(was)
+        if sh.s.before.len() > 25 { let _ = sh.s.before.remove(0) ?? "" }
+        sh.s.after = []
+    }
+    0
+}
+
+priv fn Shell.places(mut sh: Shell, name: str, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    let here = sh.s.cwd.clone()
+    if name == "dirh" {
+        for p in sh.s.before { sh.say(io.o, "$p\n") }
+        sh.say(io.o, "$here  (here)\n")
+        let i = sh.s.after.len()
+        while i > 0 { i -= 1; sh.say(io.o, "${sh.s.after[i]}\n") }
+        return 0
+    }
+    if name == "dirs" {
+        if args.len() > 0 && args[0] == "-c" { sh.s.stack = []; return 0 }
+        let home = sh.text_of("HOME")
+        let all: Vec<str> = [short_dir(here, home, 100000)]
+        for p in sh.s.stack { all.push(short_dir(p, home, 100000)) }
+        sh.say(io.o, "${lang.joined(all, " ")}\n")
+        return 0
+    }
+    if name == "pushd" {
+        if args.is_empty() {
+            if sh.s.stack.is_empty() { return sh.bad(io, "pushd: there is no other folder", 1) }
+            if !sh.move_to(sh.s.stack[0].clone(), io) { return 1 }
+            sh.s.stack[0] = here
+            return 0
+        }
+        if args[0].starts_with("+") || args[0].starts_with("-") { return sh.bad(io, "pushd: only a folder can be given here", 1) }
+        if sh.cd(args, io) != 0 { return 1 }
+        sh.s.stack.insert(0, here) ?? ()
+        return 0
+    }
+    if name == "popd" {
+        if sh.s.stack.is_empty() { return sh.bad(io, "popd: there is no other folder", 1) }
+        let to = sh.s.stack.remove(0) ?? ""
+        return sh.cd([to], io)
+    }
+    let n = if args.is_empty() { 1 } else { number(args[0]) ?? 0 }
+    if n < 1 { return sh.bad(io, "$name: this takes a number of steps", 1) }
+    while n > 0 {
+        n -= 1
+        let back = name == "prevd"
+        let to = if back { sh.s.before.pop() ?? "" } else { sh.s.after.pop() ?? "" }
+        if to.is_empty() { return sh.bad(io, "$name: there is nowhere further to go", 1) }
+        let at = sh.s.cwd.clone()
+        if !sh.move_to(to, io) { return 1 }
+        if back { sh.s.after.push(at) } else { sh.s.before.push(at) }
+    }
+    0
+}
+
+// Other small ones
+
+priv fn Shell.wait_all(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    let last: i64 = 0
+    let all: Vec<i32> = []
+    if args.is_empty() { for w in sh.works { for p in w.pids { all.push(p) } } }
+    for a in args {
+        let v = number(a) ?? 0
+        if v < 1 || v > 2_000_000_000 { return sh.bad(io, "wait: \"$a\" isn't a process") }
+        all.push(v.to_i32())
+    }
+    for p in all {
+        while true {
+            let how = Native.sh_wait(p, 2)
+            if how == -1 { if Native.sh_broke() != 0 { sh.stop(); return 130 }; continue }
+            if how == -2 && args.len() > 0 { last = sh.bad(io, "wait: $p isn't a background command of this line", 127) }
+            if how == 1024 || how == -2 { break }
+            break
+        }
+    }
+    let left: Vec<Work> = []
+    let old = std.mem.replace(mut sh.works, [])
+    for w in move old {
+        w.pids.retain({ p => !all.any({ a => a == p }) })
+        if w.pids.len() > 0 { left.push(move w) }
+    }
+    sh.works = left
+    // fish says 0 here however the commands went. A process that isn't ours is a mistake, though.
+    if last == 127 { 127 } else { 0 }
+}
+
+priv fn yes(b: bool) -> i64 { if b { 0 } else { 1 } }
+
+priv fn Shell.about(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    let what = if args.is_empty() { "" } else { args[0].replace("--", "") }
+    if what == "is-interactive" || what == "i" { return yes(sh.asks) }
+    if what == "is-login" || what == "l" { return yes(sh.asks) }
+    if what == "is-command-substitution" || what == "c" || what == "is-block" || what == "b" { return 1 }
+    if what == "filename" || what == "current-filename" || what == "f" { sh.say(io.o, "${sh.file}\n"); return 0 }
+    if what == "dirname" || what == "current-dirname" { sh.say(io.o, "${std.path.parent(sh.file) ?? "."}\n"); return 0 }
+    sh.bad(io, "status: \"$what\" isn't here yet. The last status is $$status")
+}
+
+priv fn Shell.random(sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    let v: u64 = 0
+    let key = random_key()
+    for i in 0..std.num.min(key.len(), 12) { v = v * 31 + key.byte(i).to_u64() }
+    v = std.rand.splitmix_mix(v)
+    if args.len() > 1 && args[0] == "choice" { sh.say(io.o, "${args[1 + v % (args.len() - 1)]}\n"); return 0 }
+    if args.len() == 1 { return sh.bad(io, "random: there is no seed here. Use: random, random LOW HIGH, or random choice A B C") }
+    if args.len() > 2 { return sh.bad(io, "random: this takes LOW and HIGH") }
+    let a: Option<i64> = if args.is_empty() { .Some(0) } else { number(args[0]) }
+    let b: Option<i64> = if args.is_empty() { .Some(32767) } else { number(args[1]) }
+    let .Some(lo) = a else { return sh.bad(io, "random: this takes whole numbers") }
+    let .Some(hi) = b else { return sh.bad(io, "random: this takes whole numbers") }
+    if hi <= lo || lo < -1_000_000_000_000 || hi > 1_000_000_000_000 { return sh.bad(io, "random: the first number has to be lower than the second") }
+    sh.say(io.o, "${lo + (v % (hi - lo + 1).to_u64()).to_i64()}\n")
+    0
+}
+
+// string
+
+priv fn Shell.string(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    if args.is_empty() { return sh.bad(io, "string: say what to do, such as: string upper TEXT") }
+    let what = args[0].clone()
+    let spec = match what {
+        "length" => "q quiet"
+        "upper" => "q quiet"
+        "lower" => "q quiet"
+        "trim" => "q quiet;l left;r right;c= chars="
+        "split" => "q quiet;m= max=;r right;n no-empty;f= fields=;a allow-empty"
+        "join" => "q quiet;n no-empty"
+        "replace" => "q quiet;a all;f filter;i ignore-case;r regex"
+        "match" => "q quiet;a all;e entire;i ignore-case;v invert;n index;r regex;g groups-only"
+        "sub" => "q quiet;s= start=;l= length=;e= end="
+        "repeat" => "q quiet;n= count=;m= max=;N no-newline"
+        "pad" => "r right;c= char=;w= width=;C center"
+        "escape" => "n no-quoted; style="
+        "collect" => "a allow-empty;N no-trim-newlines"
+        _ => ""
+    }
+    if spec.is_empty() { return sh.bad(io, "string: \"$what\" isn't here") }
+    let g = options(args[1..args.len()], spec, true)
+    if !g.wrong.is_empty() { return sh.bad(io, "string $what: ${g.wrong}") }
+    if (what == "match" || what == "replace") && g.has("r") { return sh.bad(io, "string $what: there are no regular expressions here yet. Use grep or sed, or a pattern with *") }
+    if g.has("style") { return sh.bad(io, "string escape: only the usual style is here") }
+    let nums = Map.new<str, i64>()
+    for k in ["m", "s", "l", "e", "n", "w"] {
+        if g.on.lookup(k) is .Some(v) && !v.is_empty() {
+            let .Some(n) = number(v) else { return sh.bad(io, "string $what: \"$v\" isn't a number") }
+            nums.insert(k.clone(), n)
+        }
+    }
+    // The words that belong to the command itself come first.
+    let own: u64 = match what { "split" => 1, "join" => 1, "match" => 1, "replace" => 2, _ => 0 }
+    if what == "repeat" && !g.has("n") && !g.has("m") { own = 1 }
+    if g.rest.len() < own { return sh.bad(io, "string $what: something is missing") }
+    let texts = std.slice.to_vec(g.rest[own..g.rest.len()])
+    if texts.is_empty() && Native.sh_tty(io.i) == 0 && io.i >= 0 {
+        let all = std.text.from_utf8_lossy(sh.read_all(io.i))
+        texts = if what == "collect" { if all.is_empty() { [] } else { [all] } } else { lines_of(all) }
+    } else if texts.is_empty() && Native.sh_tty(io.i) != 0 { return sh.bad(io, "string $what: the text is missing") }
+    let out: Vec<str> = []
+    let hit = false
+    let quiet = g.has("q")
+    if what == "join" {
+        let some: Vec<str> = []
+        for t in texts { if !g.has("n") || !t.is_empty() { some.push(t.clone()) } }
+        if some.len() > 0 && !quiet { sh.say(io.o, "${lang.joined(some, g.rest[0])}\n") }
+        return if some.len() > 1 { 0 } else { 1 }
+    }
+    if what == "collect" {
+        let t = lang.joined(texts, "\n")
+        if !g.has("N") { while t.ends_with("\n") { t = t[0..t.len() - 1].clone() } }
+        sh.say(io.o, t)
+        sh.whole = true
+        return if t.is_empty() { 1 } else { 0 }
+    }
+    for t in texts {
+        if what == "length" {
+            let n = letters(t).len()
+            if n > 0 { hit = true }
+            out.push("$n")
+        } else if what == "upper" || what == "lower" {
+            let u = if what == "upper" { std.text.upper(t) } else { std.text.lower(t) }
+            if u != t { hit = true }
+            out.push(u)
+        } else if what == "trim" {
+            let chars = letters(g.on.lookup("c") ?? " \t\n\r\u{b}\u{c}")
+            let ls = letters(t)
+            let a: u64 = 0
+            let b = ls.len()
+            if !g.has("r") || g.has("l") { while a < b && chars.any({ c => c == ls[a] }) { a += 1 } }
+            if !g.has("l") || g.has("r") { while b > a && chars.any({ c => c == ls[b - 1] }) { b -= 1 } }
+            if b - a < ls.len() { hit = true }
+            out.push(lang.joined(ls[a..b], ""))
+        } else if what == "split" {
+            let parts = split_text(t, g.rest[0], nums.lookup("m") ?? -1, g.has("r"))
+            if parts.len() > 1 { hit = true }
+            if g.has("n") { parts.retain({ p => !p.is_empty() }) }
+            if g.on.lookup("f") is .Some(f) {
+                let pick: Vec<str> = []
+                for one in f.split(",") {
+                    let cut = one.find("-") ?? one.len()
+                    let .Some(a) = number(one[0..cut]) else { return sh.bad(io, "string split: \"$f\" isn't a list of fields") }
+                    let end: Option<i64> = if cut < one.len() { number(one[cut + 1..one.len()]) } else { .Some(a) }
+                    let .Some(b) = end else { return sh.bad(io, "string split: \"$f\" isn't a list of fields") }
+                    if a < 1 || b < a || b > 100_000 { return sh.bad(io, "string split: \"$f\" isn't a list of fields") }
+                    for k in a..b + 1 {
+                        if k.to_u64() <= parts.len() { pick.push(parts[k.to_u64() - 1].clone()) } else if !g.has("a") { return 1 }
+                    }
+                }
+                parts = pick
+            }
+            for p in parts { out.push(p.clone()) }
+        } else if what == "replace" {
+            let (r, n) = replaced(t, g.rest[0], g.rest[1], g.has("a"), g.has("i"))
+            if n { hit = true }
+            if n || !g.has("f") { out.push(r) }
+        } else if what == "match" {
+            let pat = g.rest[0].clone()
+            if g.has("i") { pat = std.text.lower(pat) }
+            if g.has("e") { pat = "*$pat*" }
+            let of = if g.has("i") { std.text.lower(t) } else { t.clone() }
+            let yes = lang.matches(std.bytes.of_str(pat.replace("*", "\u{2}")), std.bytes.of_str(of), true) != g.has("v")
+            if yes { hit = true; out.push(if g.has("n") { "1 ${letters(t).len()}" } else { t.clone() }) }
+        } else if what == "sub" {
+            let ls = letters(t)
+            let n = ls.len().to_i64()
+            let a = nums.lookup("s") ?? 1
+            if a == 0 { return sh.bad(io, "string sub: the first character is 1", 2) }
+            a = if a < 0 { std.num.max(0, n + a) } else { std.num.min(a - 1, n) }
+            let b = nums.lookup("e") ?? n
+            if b < 0 { b = n + b }
+            if nums.lookup("l") is .Some(l) { if l < 0 { return sh.bad(io, "string sub: a length can't be negative") }; b = std.num.min(n, a + l) }
+            b = std.num.max(a, std.num.min(b, n))
+            if b - a < n { hit = true }
+            out.push(lang.joined(ls[a.to_u64()..b.to_u64()], ""))
+        } else if what == "repeat" {
+            let n = if own == 1 { number(g.rest[0]) ?? -1 } else { nums.lookup("n") ?? 0 }
+            if n < 0 || n * t.len().to_i64() > 100_000_000 { return sh.bad(io, "string repeat: that isn't a number of times") }
+            let r = t.repeat(n.to_u64())
+            if g.on.lookup("m") is .Some(_) {
+                let most = (nums.lookup("m") ?? 0).to_u64()
+                let ls = letters(if g.has("n") { r } else { t.repeat(if t.is_empty() { 0 } else { most / letters(t).len() + 1 }) })
+                r = lang.joined(ls[0..std.num.min(most, ls.len())], "")
+            }
+            if !r.is_empty() { hit = true }
+            if g.has("N") { if !quiet { sh.say(io.o, r) } } else if !r.is_empty() { out.push(r) }
+        } else if what == "pad" {
+            hit = true
+            let c = g.on.lookup("c") ?? " "
+            let want = std.num.min((nums.lookup("w") ?? 0), 100_000).to_u64()
+            for o in texts { want = std.num.max(want, core.width(o)) }
+            let gap = want - core.width(t)
+            out.push(if g.has("C") { "${c.repeat(gap - gap / 2)}$t${c.repeat(gap / 2)}" } else if g.has("r") { "$t${c.repeat(gap)}" } else { "${c.repeat(gap)}$t" })
+        } else {
+            hit = true
+            out.push(lang.quoted(t))
+        }
+        if quiet && hit { return 0 }
+    }
+    if !quiet && out.len() > 0 { sh.say(io.o, "${lang.joined(out, "\n")}\n") }
+    if hit { 0 } else { 1 }
+}
+
+/// The characters of some text, one by one.
+priv fn letters(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let to = i + 1
+        while to < s.len() && s.byte(to) >= 128 && s.byte(to) < 192 { to += 1 }
+        out.push(s[i..to].clone())
+        i = to
+    }
+    out
+}
+
+priv fn split_text(t: str, sep: str, most: i64, right: bool) -> Vec<str> {
+    let all: Vec<str> = if sep.is_empty() { letters(t) } else { [] }
+    if !sep.is_empty() { for p in t.split(sep) { all.push(p.clone()) } }
+    if t.is_empty() && all.is_empty() { all.push("") }
+    if most < 0 || all.len().to_i64() <= most + 1 { return all }
+    let n = most.to_u64()
+    if right {
+        let cut = all.len() - n
+        let out: Vec<str> = [lang.joined(all[0..cut], sep)]
+        for p in all[cut..all.len()] { out.push(p.clone()) }
+        return out
+    }
+    let out = std.slice.to_vec(all[0..n])
+    out.push(lang.joined(all[n..all.len()], sep))
+    out
+}
+
+priv fn replaced(t: str, from: str, to: str, all: bool, fold: bool) -> (str, bool) {
+    if from.is_empty() { return (t.clone(), false) }
+    let low = if fold { std.text.lower(t) } else { t.clone() }
+    // Changing case can change lengths, and then positions wouldn't agree.
+    if low.len() != t.len() { low = t.clone() }
+    let look = if fold { std.text.lower(from) } else { from.clone() }
+    let out = ""
+    let at: u64 = 0
+    let hit = false
+    while at <= t.len() {
+        let i = low[at..low.len()].find(look) ?? t.len()
+        if at + i > t.len() || i == t.len() { break }
+        out.push(t[at..at + i])
+        out.push(to)
+        at += i + look.len()
+        hit = true
+        if !all { break }
+    }
+    out.push(t[at..t.len()])
+    (out, hit)
+}
+
+// math
+
+priv struct Sum { s: str, at: u64 = 0, why: str = "", deep: u64 = 0 }
+
+priv fn Shell.math(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    let g = options(args, "s= scale=;b= base=;m= scale-mode=")
+    if !g.wrong.is_empty() { return sh.bad(io, "math: ${g.wrong}") }
+    if g.has("b") || g.has("m") { return sh.bad(io, "math: --base and --scale-mode aren't here yet") }
+    let places: Option<i64> = if g.on.lookup("s") is .Some(s) { if s == "max" { .Some(15) } else { number(s) } } else { .Some(6) }
+    let .Some(n) = places else { return sh.bad(io, "math: the scale has to be a number") }
+    if n < 0 || n > 15 { return sh.bad(io, "math: the scale has to be from 0 to 15") }
+    let text = lang.joined(g.rest, " ")
+    if text.is_empty() && Native.sh_tty(io.i) == 0 { text = std.text.from_utf8_lossy(sh.read_all(io.i)).trim().clone() }
+    if text.is_empty() { return sh.bad(io, "math: the sum is missing") }
+    let m = Sum { s: text }
+    let v = m.adds()
+    if m.why.is_empty() && m.next() != 0 { m.why = "this can't be read" }
+    if m.why.is_empty() && (!(v - v == 0.0) || v > 9.0e15 || v < -9.0e15) { m.why = "the result is too large, or isn't a number" }
+    if !m.why.is_empty() { return sh.bad(io, "math: ${m.why}\n${m.s}\n${" ".repeat(core.width(m.s[0..m.s.floor_char_boundary(std.num.min(m.at, m.s.len()))]))}^", 1) }
+    sh.say(io.o, "${shown_number(v, n.to_u64())}\n")
+    0
+}
+
+/// Rounded to so many places, without zeros at the end. At 0 places the rest is cut off.
+priv fn shown_number(v: f64, places: u64) -> str {
+    let low = v < 0.0
+    let kept: u64 = places
+    let x = if low { -v } else { v }
+    
+    let scale: f64 = 1.0
+    for _ in 0..kept { scale = scale * 10.0 }
+    while kept > 0 && x * scale >= 9.0e15 { kept -= 1; scale = scale / 10.0 }
+    let whole = if kept == 0 { std.f64.floor(x) } else { std.f64.round_ties_even(x * scale) }
+    let n = whole.to_u64()
+    let unit = scale.to_u64()
+    let out = "${n / unit}"
+    let left = "${n % unit}"
+    if n % unit > 0 {
+        while left.len() < kept { left = "0$left" }
+        while left.ends_with("0") { left = left[0..left.len() - 1].clone() }
+        out = "$out.$left"
+    }
+    if low && n > 0 { "-$out" } else { out }
+}
+
+priv fn Sum.next(mut m: Sum) -> u8 {
+    while m.at < m.s.len() && (m.s.byte(m.at) == 32 || m.s.byte(m.at) == 9 || m.s.byte(m.at) == 10) { m.at += 1 }
+    if m.at < m.s.len() { m.s.byte(m.at) } else { 0 }
+}
+
+priv fn Sum.adds(mut m: Sum) -> f64 {
+    m.deep += 1
+    if m.deep > 200 { m.why = "this is nested too deeply"; return 0.0 }
+    let v = m.times()
+    while m.why.is_empty() {
+        let c = m.next()
+        if c == 43 { m.at += 1; v = v + m.times() } else if c == 45 { m.at += 1; v = v - m.times() } else { break }
+    }
+    m.deep -= 1
+    v
+}
+
+priv fn Sum.times(mut m: Sum) -> f64 {
+    let v = m.power()
+    while m.why.is_empty() {
+        let c = m.next()
+        if c != 42 && c != 47 && c != 37 && c != 120 { break }
+        let at = m.at
+        m.at += 1
+        let r = m.power()
+        if c == 42 || c == 120 { v = v * r; continue }
+        if r == 0.0 { m.at = at; m.why = "this divides by zero"; return 0.0 }
+        v = if c == 47 { v / r } else { v - std.f64.trunc(v / r) * r }
+    }
+    v
+}
+
+priv fn Sum.power(mut m: Sum) -> f64 {
+    let v = m.one()
+    if m.why.is_empty() && m.next() == 94 {
+        m.at += 1
+        v = std.f64.pow(v, m.power())
+    }
+    v
+}
+
+priv fn Sum.one(mut m: Sum) -> f64 {
+    let c = m.next()
+    m.deep += 1
+    if m.deep > 400 { m.why = "this is nested too deeply"; return 0.0 }
+    if c == 45 { m.at += 1; let v = m.one(); m.deep -= 1; return -v }
+    if c == 43 { m.at += 1; let v = m.one(); m.deep -= 1; return v }
+    m.deep -= 1
+    if c == 40 {
+        m.at += 1
+        let v = m.adds()
+        if m.why.is_empty() { if m.next() == 41 { m.at += 1 } else { m.why = "a \")\" is missing" } }
+        return v
+    }
+    let from = m.at
+    if (c >= 48 && c <= 57) || c == 46 {
+        if c == 48 && m.at + 1 < m.s.len() && m.s.byte(m.at + 1) == 120 {
+            m.at += 2
+            let v: f64 = 0.0
+            while m.at < m.s.len() && lang.hex(m.s.byte(m.at)) is .Some(d) { v = v * 16.0 + d.to_f64(); m.at += 1 }
+            return v
+        }
+        while m.at < m.s.len() {
+            let d = m.s.byte(m.at)
+            let sign = (d == 45 || d == 43) && m.at > from && (m.s.byte(m.at - 1) == 101 || m.s.byte(m.at - 1) == 69)
+            let exp = (d == 101 || d == 69) && m.at + 1 < m.s.len() && ((m.s.byte(m.at + 1) >= 48 && m.s.byte(m.at + 1) <= 57) || m.s.byte(m.at + 1) == 45 || m.s.byte(m.at + 1) == 43)
+            if (d >= 48 && d <= 57) || d == 46 || exp || sign { m.at += 1 } else if d == 95 { m.at += 1 } else { break }
+        }
+        let digits = m.s[from..m.at].clone().replace("_", "")
+        return try { std.num.parse_f64(digits)? } catch { std.Malformed { .. } => { m.at = from; m.why = "this isn't a number"; 0.0 } }
+    }
+    while m.at < m.s.len() && lang.name_byte(m.s.byte(m.at)) { m.at += 1 }
+    let name = m.s[from..m.at].clone()
+    if name.is_empty() { m.why = if from >= m.s.len() { "something is missing at the end" } else { "this can't be read" }; return 0.0 }
+    if name == "pi" { return 3.141592653589793 }
+    if name == "e" { return 2.718281828459045 }
+    if name == "tau" { return 6.283185307179586 }
+    let args: Vec<f64> = []
+    if m.next() == 40 {
+        m.at += 1
+        while m.why.is_empty() {
+            args.push(m.adds())
+            let d = m.next()
+            if d == 44 { m.at += 1; continue }
+            if d == 41 { m.at += 1; break }
+            if m.why.is_empty() { m.why = "a \")\" is missing" }
+        }
+    } else {
+        args.push(m.power())
+        while m.why.is_empty() && m.next() == 44 { m.at += 1; args.push(m.power()) }
+    }
+    if !m.why.is_empty() { return 0.0 }
+    let x = args[0]
+    if args.len() == 1 {
+        if name == "abs" { return std.f64.abs(x) }
+        if name == "floor" { return std.f64.floor(x) }
+        if name == "ceil" { return std.f64.ceil(x) }
+        if name == "round" { return if x < 0.0 { -std.f64.floor(0.5 - x) } else { std.f64.floor(x + 0.5) } }
+        if name == "sqrt" { return std.f64.sqrt(x) }
+        if name == "exp" { return std.f64.exp(x) }
+        if name == "ln" { return std.f64.ln(x) }
+        if name == "log" || name == "log10" { return std.f64.log10(x) }
+        if name == "log2" { return std.f64.log2(x) }
+        if name == "sin" { return std.f64.sin(x) }
+        if name == "cos" { return std.f64.cos(x) }
+        if name == "tan" { return std.f64.tan(x) }
+        if name == "asin" { return std.f64.asin(x) }
+        if name == "acos" { return std.f64.acos(x) }
+        if name == "atan" { return std.f64.atan(x) }
+        if name == "fac" {
+            let v: f64 = 1.0
+            let k: f64 = 2.0
+            while k <= x && k < 200.0 { v = v * k; k = k + 1.0 }
+            return v
+        }
+    }
+    if name == "max" || name == "min" {
+        for a in args { if (name == "max") == (a > x) { x = a } }
+        return x
+    }
+    if args.len() == 2 {
+        if name == "pow" { return std.f64.pow(x, args[1]) }
+        if name == "atan2" { return std.f64.atan2(x, args[1]) }
+    }
+    m.at = from
+    m.why = "there is no \"$name\" that takes ${args.len()}"
+    0.0
+}

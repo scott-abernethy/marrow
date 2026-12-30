@@ -99,7 +99,7 @@ Marrow reads `~/.config/marrow/config.toml` if it exists, or `$XDG_CONFIG_HOME/m
 ```toml
 theme = "light"      # "dark" is the default
 save_output = false  # true is the default
-prompt = "flesh"     # "shell" is the default
+prompt = "flesh"     # "shell" is the default, and "flesh-shell" is a prototype
 ```
 
 Changes apply to the next window you open.
@@ -109,6 +109,8 @@ The themes are [Catppuccin](https://catppuccin.com)'s four flavours. `light` is 
 `save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S (Ctrl-Shift-S on Linux) still turns it on for one window. It also stops `marrow hook` saving an agent's commands. While saving is paused in one window, commands that an agent runs in it aren't saved either. Anything already saved stays until it expires or you delete it.
 
 `prompt = "flesh"` uses [Marrow's own prompt](own-prompt.md) instead of your shell's. It needs fish. To try it in one window and leave the others alone, start Marrow with `MARROW_PROMPT=flesh` instead.
+
+`prompt = "flesh-shell"` is the same prompt with [a shell of its own](flesh-shell.md), and doesn't need fish. It is a prototype.
 
 **An older Marrow doesn't know `prompt`**, and turns saving off when it sees it. Update the installed app before adding it.
 

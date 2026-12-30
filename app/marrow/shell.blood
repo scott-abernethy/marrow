@@ -1,0 +1,964 @@
+/// flesh's own shell: runs lines written in the language in lang/.
+///
+/// The session isn't kept here. Marrow owns it as a value: a line's process is given a copy, and when the
+/// line ends it sends back only what changed. So nothing has to be forked from a live shell, lines can run
+/// side by side, and one that crashes or is stopped changes nothing.
+///
+/// Programs get the terminal and a process group, as in any shell. Blocks, functions and builtins run in
+/// this process, so only one can run at a time. One that pipes into programs runs once they have started. One
+/// that pipes into another block runs to its end first, and what it wrote waits in a file with no name.
+namespace marrow
+
+/// Where a command reads and writes. -1 is closed.
+@derive(Copy)
+struct Io { i: i32, o: i32, e: i32 }
+
+@derive(Copy, Eq, Show)
+enum Flow { Go, Break, Next, Return, Exit, Stop, Unread }
+
+struct Frame { vars: Map<str, lang.Var>, function: bool = false }
+struct Child { pid: i32, stage: u64 }
+struct Work { id: u64, group: i32, pids: Vec<i32>, text: str, paused: bool = false }
+
+struct Shell {
+    s: lang.Session
+    frames: Vec<Frame> = []
+    status: i64 = 0
+    flow: Flow = .Go
+    loops: u64 = 0
+    calls: u64 = 0
+    /// The group of the pipeline that has the keyboard, while any of its programs may still be there to join.
+    group: i32 = 0
+    /// The pipe that the current block writes to, if programs read it. The block ends when they do.
+    piping: i32 = -1
+    works: Vec<Work> = []
+    last_pid: i32 = 0
+    /// How the last command substitution in the current command ended.
+    subbed: Option<i64> = .None
+    /// Set by "string collect", so that a substitution stays in one piece.
+    whole: bool = false
+    /// True if the current builtin has a pipe or file of its own to read.
+    fed: bool = false
+    /// The folder for files that hold what a block wrote.
+    tmp: str = "/tmp"
+    /// Marrow's side: the terminal, the key for marks, and the pipe that it answers through. -1 outside Marrow.
+    tty: i32 = -1
+    key: str = ""
+    go: i32 = -1
+    /// True at a prompt, and false in a script.
+    asks: bool = false
+    /// The file that is being read.
+    file: str = "Standard input"
+}
+
+fn Shell.new() -> Shell { Shell { s: lang.Session.new() } }
+
+fn Shell.say(sh: Shell, fd: i32, text: str) needs { Native } { let _ = Native.sh_write(fd, std.bytes.of_str(text)) }
+
+/// Reports a mistake in how a command was used.
+fn Shell.bad(sh: Shell, io: Io, why: str, status: i64 = 2) -> i64 needs { Native } {
+    sh.say(io.e, "flesh: $why\n")
+    status
+}
+
+// Variables
+
+/// The variable with this name that can be seen from here. A function sees its caller's only if exported.
+fn Shell.get(sh: Shell, name: str) -> Option<lang.Var> {
+    let i = sh.frames.len()
+    let own = true
+    while i > 0 {
+        i -= 1
+        if sh.frames[i].vars.lookup(name) is .Some(v) { if own || v.exported { return .Some(v) } }
+        if sh.frames[i].function { own = false }
+    }
+    sh.s.vars.lookup(name)
+}
+
+fn Shell.text_of(sh: Shell, name: str) -> str { if sh.get(name) is .Some(v) { v.text() } else { "" } }
+
+fn Shell.values(sh: Shell, name: str) -> Vec<str> needs { Native } {
+    if name == "status" { return ["${sh.status}"] }
+    if name == "pipestatus" { return sh.s.pipestatus.clone() }
+    if name == "PWD" { return [sh.s.cwd.clone()] }
+    if name == "fish_pid" { return ["${Native.sh_pid()}"] }
+    if name == "last_pid" { return if sh.last_pid > 0 { ["${sh.last_pid}"] } else { [] } }
+    if sh.get(name) is .Some(v) { v.values.clone() } else { [] }
+}
+
+const SPECIAL: [str; 5] = ["status", "pipestatus", "PWD", "fish_pid", "last_pid"]
+
+/// What programs are given.
+fn Shell.env(sh: Shell) -> Vec<str> {
+    let all = Map.new<str, str>()
+    for (k, v) in sh.s.vars.entries() { if v.exported { all.insert(k.clone(), v.text()) } }
+    for f in sh.frames {
+        for (k, v) in f.vars.entries() { if v.exported { all.insert(k.clone(), v.text()) } }
+    }
+    all.insert("PWD", sh.s.cwd.clone())
+    let out: Vec<str> = []
+    for (k, v) in all.entries() { out.push("$k=$v") }
+    out
+}
+
+// Expansion
+
+priv struct Value { all: Vec<str>, rank: u64 }
+
+/// Turns words into arguments. `None` if one of them can't be, which has then been reported.
+fn Shell.words(mut sh: Shell, ws: [lang.Word], io: Io, lenient: bool = false) -> Option<Vec<str>> needs { Native, std.sys.Fs, std.sys.Clock } {
+    let out: Vec<str> = []
+    for w in ws {
+        let .Some(all) = sh.word(w, io) else { return .None }
+        for s in all {
+            if !wild(s) { out.push(s.clone()); continue }
+            let found = sh.glob(s)
+            if found.is_empty() && !lenient {
+                sh.status = 124
+                let _ = sh.bad(io, "nothing matches \"${shown(s)}\". Quote it if you mean the characters")
+                return .None
+            }
+            for f in found { out.push(f.clone()) }
+        }
+    }
+    .Some(out)
+}
+
+/// Wildcards within a word's value, as two code points that no text has: a quoted star is only a star.
+const STAR: str = "\u{10fffe}"
+const DEEP_STAR: str = "\u{10ffff}"
+priv fn wild(s: str) -> bool { s.contains(STAR) || s.contains(DEEP_STAR) }
+priv fn shown(s: str) -> str { s.replace(STAR, "*").replace(DEEP_STAR, "**") }
+priv fn pattern(s: str) -> Vec<u8> { std.slice.to_vec(std.bytes.of_str(s.replace(STAR, "\u{1}").replace(DEEP_STAR, "\u{2}"))) }
+
+/// All the values of one word, with wildcards still in them.
+///
+/// Several lists in one word give every combination. In fish, substitutions vary slowest and braces
+/// fastest, and among variables or braces the first varies fastest.
+priv fn Shell.word(mut sh: Shell, w: lang.Word, io: Io) -> Option<Vec<str>> needs { Native, std.sys.Fs, std.sys.Clock } {
+    let vals: Vec<Value> = []
+    let n = w.parts.len()
+    for k in 0..n {
+        match w.parts[k] {
+            .Text { s, .. } => vals.push(Value { all: [s.clone()], rank: 0 })
+            .Home => vals.push(Value { all: [sh.text_of("HOME")], rank: 0 })
+            .Star => vals.push(Value { all: [STAR.clone()], rank: 0 })
+            .StarStar => vals.push(Value { all: [DEEP_STAR.clone()], rank: 0 })
+            .Var { name, depth, slice, quoted } => {
+                if name == "history" {
+                    sh.status = 2
+                    let _ = sh.bad(io, "there is no $$history here. Ctrl-R searches what you have run")
+                    return .None
+                }
+                let all = sh.values(name)
+                let v = sh.get(name)
+                for d in 1..depth {
+                    let next: Vec<str> = []
+                    for a in all { for b in sh.values(a) { next.push(b.clone()) } }
+                    all = next
+                }
+                if slice is .Some(r) {
+                    let .Some(cut) = sh.slice(all, r, io) else { return .None }
+                    all = cut
+                }
+                let colon = if v is .Some(x) { x.path } else { false }
+                vals.push(Value { all: if quoted { [lang.joined(all, if colon { ":" } else { " " })] } else { all }, rank: 2 * n - k })
+            }
+            .Sub { body, slice, quoted } => {
+                let text = sh.capture(body, io)
+                if sh.flow == .Stop { return .None }
+                let all: Vec<str> = if sh.whole { [text] } else if quoted && slice is .None { [unlined(text)] } else { lines_of(text) }
+                if slice is .Some(r) {
+                    let .Some(cut) = sh.slice(all, r, io) else { return .None }
+                    all = if quoted { [lang.joined(cut, " ")] } else { cut }
+                }
+                vals.push(Value { all, rank: 1 + k })
+            }
+            .Brace(items) => {
+                let all: Vec<str> = []
+                for i in items {
+                    let .Some(some) = sh.word(i, io) else { return .None }
+                    for s in some { all.push(s.clone()) }
+                }
+                vals.push(Value { all, rank: 4 * n - k })
+            }
+        }
+    }
+    // From the slowest to the fastest.
+    let order: Vec<u64> = []
+    let total: u64 = 1
+    for r in 1..4 * n + 1 { for k in 0..n { if vals[k].rank == r { order.push(k) } } }
+    for v in vals { total *= v.all.len() }
+    if total > 1_000_000 {
+        sh.status = 2
+        let _ = sh.bad(io, "this word has too many combinations")
+        return .None
+    }
+    let out: Vec<str> = []
+    for c in 0..total {
+        let pick = Vec.filled<u64>(n, 0)
+        let left = c
+        let i = order.len()
+        while i > 0 {
+            i -= 1
+            let len = vals[order[i]].all.len()
+            pick[order[i]] = left % len
+            left = left / len
+        }
+        let s = ""
+        for k in 0..n { s.push(vals[k].all[pick[k]]) }
+        out.push(s)
+    }
+    .Some(out)
+}
+
+/// Without the line ends at its end.
+fn unlined(text: str) -> str {
+    let n = text.len()
+    while n > 0 && text.byte(n - 1) == 10 { n -= 1 }
+    text[0..n].clone()
+}
+
+fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.is_empty() { return out }
+    let t = if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text.clone() }
+    for l in t.split("\n") { out.push(l.clone()) }
+    out
+}
+
+/// Picks items of a list. Positions start at 1, and -1 is the last. One that isn't there gives nothing.
+priv fn Shell.slice(mut sh: Shell, all: [str], rs: [lang.Range], io: Io) -> Option<Vec<str>> needs { Native, std.sys.Fs, std.sys.Clock } {
+    let out: Vec<str> = []
+    let n = all.len().to_i64()
+    for r in rs {
+        let a: i64 = 1
+        let b: i64 = -1
+        if r.from is .Some(w) { let .Some(v) = sh.position(w, io) else { return .None }; a = v }
+        if r.to is .Some(w) { let .Some(v) = sh.position(w, io) else { return .None }; b = v }
+        if a < 0 { a += n + 1 }
+        if r.single {
+            if a >= 1 && a <= n { out.push(all[(a - 1).to_u64()].clone()) }
+            continue
+        }
+        if b < 0 { b += n + 1 }
+        if n == 0 || (a > n && b > n) || (a < 1 && b < 1) { continue }
+        // Only a range written with both ends can go backwards.
+        if a > b && (r.from is .None || r.to is .None) { continue }
+        a = std.num.max(1, std.num.min(a, n))
+        b = std.num.max(1, std.num.min(b, n))
+        let i = a
+        while true {
+            out.push(all[(i - 1).to_u64()].clone())
+            if i == b { break }
+            i += if a < b { 1 } else { -1 }
+        }
+    }
+    .Some(out)
+}
+
+priv fn Shell.position(mut sh: Shell, w: lang.Word, io: Io) -> Option<i64> needs { Native, std.sys.Fs, std.sys.Clock } {
+    let .Some(all) = sh.word(w, io) else { return .None }
+    let v: Option<i64> = if all.len() == 1 { try { .Some(std.num.parse_i64(all[0])?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None } } else { .None }
+    if v is .None || v == .Some(0) {
+        sh.status = 121
+        let _ = sh.bad(io, "\"${lang.joined(all, " ")}\" isn't a position in a list. The first is 1")
+        return .None
+    }
+    v
+}
+
+/// Runs commands and returns what they print.
+fn Shell.capture(mut sh: Shell, body: [lang.Job], io: Io) -> str needs { Native, std.sys.Fs, std.sys.Clock } {
+    let fd = Native.sh_temp(cstr(sh.tmp))
+    if fd < 0 {
+        let _ = sh.bad(io, "couldn't make a file in ${sh.tmp}")
+        return ""
+    }
+    sh.whole = false
+    sh.jobs(body, Io { o: fd, ..io })
+    sh.subbed = .Some(sh.status)
+    Native.sh_rewind(fd)
+    let b = sh.read_all(fd)
+    Native.close(fd)
+    std.text.from_utf8_lossy(b)
+}
+
+fn Shell.read_all(sh: Shell, fd: i32) -> Vec<u8> needs { Native } {
+    let out = Vec.new<u8>()
+    let buf = Vec.filled<u8>(65536, 0)
+    while true {
+        let n = Native.sh_read(fd, mut buf)
+        if n <= 0 { return out }
+        out.push_bytes(buf[0..n.to_u64()])
+    }
+    out
+}
+
+/// Files that match, in order. Hidden ones only if the pattern's own dot says so.
+fn Shell.glob(sh: Shell, pat: str) -> Vec<str> needs { std.sys.Fs, Native } {
+    let parts: Vec<str> = []
+    for p in pat.split("/") { parts.push(p.clone()) }
+    let out: Vec<str> = []
+    let from = if pat.starts_with("/") { "/" } else { "" }
+    sh.glob_in(from, parts, if from.is_empty() { 0 } else { 1 }, mut out)
+    out.sort()
+    out
+}
+
+priv fn Shell.glob_in(sh: Shell, base: str, parts: [str], k: u64, mut out: Vec<str>) needs { std.sys.Fs, Native } {
+    if k == parts.len() { out.push(base.clone()); return }
+    let last = k + 1 == parts.len()
+    let p = parts[k]
+    if !wild(p) {
+        let to = "$base$p${if last { "" } else { "/" }}"
+        if p.is_empty() || Native.sh_look(cstr(to)) > 0 { sh.glob_in(to, parts, k + 1, mut out) }
+        return
+    }
+    let deep = p.contains(DEEP_STAR)
+    let pat = pattern(p)
+    for e in std.sys.Fs.list(if base.is_empty() { "." } else { base }) ?? [] {
+        if e.name.starts_with(".") && !p.starts_with(".") { continue }
+        let to = "$base${e.name}"
+        let folder = e.kind is .Dir || (e.kind is .Symlink && Native.sh_look(cstr(to)) == 3)
+        if lang.matches(pat, std.bytes.of_str(e.name), true) {
+            if last { out.push(to.clone()) } else if folder { sh.glob_in("$to/", parts, k + 1, mut out) }
+        }
+        // "**" also looks inside folders, but not through links, which may lead round in a circle.
+        if deep && e.kind is .Dir { sh.glob_in("$to/", parts, k, mut out) }
+    }
+    // "**/x" finds x here too.
+    if deep && p == DEEP_STAR && !last && sh.first(base, parts, k) { sh.glob_in(base, parts, k + 1, mut out) }
+}
+
+/// True where a "**" starts, and not in the folders it goes on to.
+priv fn Shell.first(sh: Shell, base: str, parts: [str], k: u64) -> bool {
+    let n: u64 = 0
+    for i in 0..base.len() { if base.byte(i) == 47 { n += 1 } }
+    n == k
+}
+
+// Running
+
+fn Shell.jobs(mut sh: Shell, list: [lang.Job], io: Io) needs { Native, std.sys.Fs, std.sys.Clock } {
+    for j in list {
+        if Native.sh_broke() != 0 { sh.stop() }
+        if sh.flow == .Go && sh.piping >= 0 && Native.sh_unread(sh.piping) != 0 { sh.flow = .Unread }
+        if sh.flow != .Go { return }
+        if (j.when == .And && sh.status != 0) || (j.when == .Or && sh.status == 0) { continue }
+        sh.job(j, io)
+    }
+}
+
+/// Ctrl-C ends the whole line.
+fn Shell.stop(mut sh: Shell) {
+    sh.flow = .Stop
+    sh.status = 130
+}
+
+/// True if every stage from this one on is plainly a program.
+priv fn Shell.programs_from(mut sh: Shell, j: lang.Job, k: u64) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    for i in k..j.stages.len() {
+        let .Simple(ws) = j.stages[i].body else { return false }
+        if ws.is_empty() || ws[0].parts.len() != 1 { return false }
+        let .Text { s, .. } = ws[0].parts[0] else { return false }
+        if s == "out" || sh.is_inside(s) { return false }
+    }
+    true
+}
+
+priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    let n = j.stages.len()
+    let codes = Vec.filled<i64>(n, 0)
+    let kids: Vec<Child> = []
+    let outer = sh.group
+    let group: i32 = if j.background { 0 } else { outer }
+    let input = io.i
+    // A block that waits until the programs it writes to have started.
+    let late: Option<u64> = .None
+    let late_args: Vec<str> = []
+    let late_io = io
+    let late_fds: Vec<i32> = []
+    let late_to: i32 = -1
+    let late_in: i32 = -1
+    for k in 0..n {
+        let st = j.stages[k]
+        let mine = Io { i: input, ..io }
+        // A block or function writes to a file first. Which of the two it is can depend on the words.
+        let args: Vec<str> = []
+        let ok = true
+        let over = sh.override_vars(st, io)
+        sh.subbed = .None
+        if !over.1 { ok = false }
+        else if st.body is .Simple(ws) {
+            if sh.words(ws, mine, lenient_words(ws)) is .Some(all) { args = all } else { ok = false }
+            if ok && args.is_empty() || ok && args[0].is_empty() {
+                sh.status = sh.bad(io, "the command came out empty", 123)
+                ok = false
+            }
+        }
+        // Marrow's own command, wherever the program is.
+        if ok && args.len() > 0 && args[0] == "out" && !sh.s.funcs.contains("out") && !sh.text_of("MARROW_BIN").is_empty() {
+            let all: Vec<str> = ["command", sh.text_of("MARROW_BIN")]
+            for a in args { all.push(a.clone()) }
+            args = all
+        }
+        // "command NAME" passes over functions and builtins.
+        let program = ok && args.len() > 1 && args[0] == "command" && !args[1].starts_with("-")
+        if program { args = std.slice.to_vec(args[1..args.len()]) }
+        let inside = !(st.body is .Simple(_)) || (ok && !program && sh.is_inside(args[0]))
+        let from: i32 = -1
+        let to: i32 = -1
+        let hold: i32 = -1
+        let waits = inside && ok && !over.0 && st.pipe != .None && !j.background && sh.programs_from(j, k + 1)
+        if st.pipe != .None {
+            if (inside && !waits) || !ok { hold = Native.sh_temp(cstr(sh.tmp)); to = hold } else { let _ = Native.sh_pipe(mut from, mut to) }
+            if st.pipe != .Err { mine.o = to }
+            if st.pipe != .Out { mine.e = to }
+        }
+        let opened: Vec<i32> = []
+        if ok && !sh.redirect(st.redirects, mut mine, mut opened) { ok = false }
+        if waits && ok {
+            late = .Some(k)
+            late_args = args
+            late_io = mine
+            late_fds = opened
+            late_to = to
+            if input != io.i { late_in = input }
+            opened = []
+            to = -1
+        } else if !ok {
+            codes[k] = if sh.flow == .Stop { 130 } else { std.num.max(1, sh.status) }
+        } else if inside {
+            if j.background {
+                codes[k] = sh.bad(io, "only programs can run in the background with \"&\", not blocks, functions or builtins")
+            } else {
+                sh.group = group
+                if k > 0 && sh.subbed is .None { sh.status = codes[k - 1] }
+                sh.fed = mine.i != io.i
+                sh.whole = false
+                sh.inside(st.body, args, mine)
+                codes[k] = sh.status
+            }
+        } else {
+            let pid = sh.start_program(args, mine, group, !j.background)
+            if pid > 0 {
+                if group == 0 { group = pid }
+                kids.push(Child { pid, stage: k })
+            } else { codes[k] = -pid.to_i64() }
+        }
+        if over.0 { sh.frames.truncate(sh.frames.len() - 1) }
+        for fd in opened { Native.close(fd) }
+        if input != io.i && !(late == .Some(k)) { Native.close(input) }
+        if hold >= 0 { Native.sh_rewind(hold); input = hold } else { Native.close(to); input = from }
+        if input < 0 { input = io.i }
+        if sh.flow == .Stop || sh.flow == .Exit { break }
+    }
+    if input != io.i { Native.close(input) }
+    if late is .Some(k) {
+        let was = sh.piping
+        sh.group = group
+        sh.piping = late_to
+        sh.fed = late_io.i != io.i
+        sh.whole = false
+        sh.inside(j.stages[k].body, late_args, late_io)
+        codes[k] = sh.status
+        if sh.flow == .Unread { sh.flow = .Go; codes[k] = 141 }
+        sh.piping = was
+        Native.close(late_to)
+        for fd in late_fds { Native.close(fd) }
+        Native.close(late_in)
+    }
+    sh.group = outer
+    if j.background {
+        if kids.len() > 0 {
+            let pids: Vec<i32> = []
+            for c in kids { pids.push(c.pid) }
+            sh.last_pid = pids[pids.len() - 1]
+            sh.works.push(Work { id: sh.works.len() + 1, group, pids, text: j.text.clone() })
+        }
+        // Like fish, starting a job says nothing about how it went.
+        if kids.is_empty() { sh.status = codes[n - 1] }
+        return
+    }
+    for c in kids { codes[c.stage] = sh.wait_for(c.pid, group, j.text, io) }
+    if kids.len() > 0 && outer == 0 { Native.sh_front(0) }
+    let shown: Vec<str> = []
+    for c in codes { shown.push("$c") }
+    if n > 1 || kids.len() > 0 || !(j.stages[0].body is .Simple(_)) { sh.s.pipestatus = shown }
+    if sh.flow != .Return { sh.status = codes[n - 1] }
+    if sh.flow == .Stop { sh.status = 130; return }
+    if j.not && sh.flow == .Go { sh.status = if sh.status == 0 { 1 } else { 0 } }
+    if j.time { sh.say(io.e, "\nTook ${took((std.sys.Clock.now() - began) / 1_000_000)}\n") }
+}
+
+priv fn took(ms: u64) -> str { if ms < 1000 { "$ms ms" } else { "${ms / 1000}.${ms % 1000 / 100} s" } }
+
+/// These take a pattern that matches nothing as an empty list.
+priv fn lenient_words(ws: [lang.Word]) -> bool {
+    if ws.is_empty() || ws[0].parts.len() != 1 { return false }
+    if ws[0].parts[0] is .Text { s, .. } { s == "set" || s == "count" } else { false }
+}
+
+/// Sets NAME=value for one command. Says whether there were any, and whether they worked.
+priv fn Shell.override_vars(mut sh: Shell, st: lang.Stage, io: Io) -> (bool, bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if st.sets.is_empty() { return (false, true) }
+    sh.frames.push(Frame { vars: Map.new<str, lang.Var>() })
+    for s in st.sets {
+        let .Some(values) = sh.words([lang.Word { parts: s.1.parts.clone() }], io, true) else { return (true, false) }
+        let path = lang.is_path(s.0)
+        let at = sh.frames.len() - 1
+        sh.frames[at].vars.insert(s.0.clone(), lang.Var { values: if path { split_all(values) } else { values }, exported: true, path })
+    }
+    (true, true)
+}
+
+fn split_all(values: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in values { for p in v.split(":") { out.push(p.clone()) } }
+    out
+}
+
+/// Opens files and points the descriptors at them, from left to right.
+priv fn Shell.redirect(mut sh: Shell, rs: [lang.Redirect], mut io: Io, mut opened: Vec<i32>) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    for r in rs {
+        let fd: i32 = -1
+        if r.way != .Close {
+            let .Some(to) = sh.words([lang.Word { parts: r.to.parts.clone() }], io) else { return false }
+            if to.len() != 1 {
+                sh.status = sh.bad(io, "a redirect needs one file, and this gives ${to.len()}", 1)
+                return false
+            }
+            if r.way == .Same {
+                if to[0] == "0" { fd = io.i } else if to[0] == "1" { fd = io.o } else if to[0] == "2" { fd = io.e } else if to[0] != "-" {
+                    sh.status = sh.bad(io, "\"&${to[0]}\" isn't 0, 1 or 2", 1)
+                    return false
+                }
+            } else {
+                let how: i32 = match r.way { .Write => 1, .Append => 2, .WriteNew => 3, _ => 0 }
+                fd = Native.sh_open(cstr(to[0]), how)
+                if fd < 0 && r.way == .ReadIfThere { fd = Native.sh_open(cstr("/dev/null"), 0) }
+                if fd < 0 {
+                    sh.status = sh.bad(io, "can't open ${to[0]}: ${reason(-fd)}", 1)
+                    return false
+                }
+                opened.push(fd)
+            }
+        }
+        if r.fd == 0 { io.i = fd } else if r.fd == 1 { io.o = fd } else { io.e = fd }
+        if r.both { io.e = fd }
+    }
+    true
+}
+
+fn reason(errno: i32) -> str {
+    match errno {
+        1 => "it isn't allowed"
+        2 => "there is no such file or folder"
+        7 => "there are too many arguments"
+        13 => "you don't have permission"
+        17 => "it is already there"
+        20 => "part of the path isn't a folder"
+        21 => "it is a folder"
+        _ => "error $errno"
+    }
+}
+
+/// True if this runs in our own process.
+fn Shell.is_inside(mut sh: Shell, name: str) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    if is_builtin(name) || sh.s.funcs.contains(name) { return true }
+    // The user's own fish functions are read when first used, as fish does.
+    if !name.contains("/") && !name.starts_with(".") && !name.is_empty() {
+        let set = sh.text_of("XDG_CONFIG_HOME")
+        let path = "${if set.is_empty() { "${sh.text_of("HOME")}/.config" } else { set }}/fish/functions/$name.fish"
+        if Native.sh_look(cstr(path)) > 0 {
+            let _ = sh.source(path, [], Io { i: 0, o: 1, e: 2 })
+            if sh.s.funcs.contains(name) { return true }
+        }
+    }
+    // A folder's path on its own goes there.
+    if (name.contains("/") || name == "..") && Native.sh_look(cstr(name)) == 3 { return true }
+    unsupported(name)
+}
+
+/// Runs a block, function or builtin.
+fn Shell.inside(mut sh: Shell, body: lang.Body, args: [str], io: Io) needs { Native, std.sys.Fs, std.sys.Clock } {
+    match body {
+        .Simple(_) => sh.call(args, io)
+        .Begin(b) => sh.block(b, io)
+        .If { arms, other } => {
+            for a in arms {
+                sh.jobs(a.check, io)
+                if sh.flow != .Go { return }
+                if sh.status == 0 { sh.block(a.body, io); return }
+            }
+            sh.status = 0
+            sh.block(other, io)
+        }
+        .While { check, body } => {
+            sh.loops += 1
+            let last: i64 = 0
+            while true {
+                sh.jobs(check, io)
+                if sh.flow != .Go || sh.status != 0 { break }
+                sh.block(body, io)
+                last = sh.status
+                if sh.looped() { break }
+            }
+            if sh.flow == .Go { sh.status = last }
+            sh.loops -= 1
+        }
+        .For { name, words, body } => {
+            let .Some(all) = sh.words(words, io, true) else { return }
+            if SPECIAL.any({ x => x == name }) {
+                sh.status = sh.bad(io, "$$name can't be changed", 1)
+                return
+            }
+            sh.loops += 1
+            for a in all {
+                sh.put_var(name, [a.clone()], .Usual, .None)
+                sh.block(body, io)
+                if sh.looped() { break }
+            }
+            sh.loops -= 1
+        }
+        .Switch { word, cases } => {
+            let .Some(all) = sh.word(word, io) else { return }
+            if all.len() > 1 {
+                sh.status = sh.bad(io, "\"switch\" needs one value, and this gives ${all.len()}")
+                return
+            }
+            let v = if all.is_empty() { "" } else { all[0].clone() }
+            for c in cases {
+                for w in c.words {
+                    let .Some(pats) = sh.word(w, io) else { return }
+                    for p in pats {
+                        // A quoted star is a pattern here too.
+                        if lang.matches(pattern(p.replace("*", STAR)), std.bytes.of_str(v), true) { sh.block(c.body, io); return }
+                    }
+                }
+            }
+        }
+        .Function { words, text } => {
+            let .Some(all) = sh.words(words, io) else { return }
+            sh.status = sh.define(all, text, io)
+        }
+    }
+}
+
+/// After a loop's body: true if the loop is over.
+priv fn Shell.looped(mut sh: Shell) -> bool needs { Native } {
+    if Native.sh_broke() != 0 { sh.stop() }
+    if sh.flow == .Next { sh.flow = .Go }
+    if sh.flow == .Break { sh.flow = .Go; return true }
+    sh.flow != .Go
+}
+
+/// Variables made with "set -l" inside go away at the end.
+priv fn Shell.block(mut sh: Shell, b: [lang.Job], io: Io) needs { Native, std.sys.Fs, std.sys.Clock } {
+    sh.frames.push(Frame { vars: Map.new<str, lang.Var>() })
+    sh.jobs(b, io)
+    sh.frames.truncate(sh.frames.len() - 1)
+}
+
+priv fn Shell.call(mut sh: Shell, args: [str], io: Io) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let name = args[0].clone()
+    if sh.s.funcs.lookup(name) is .Some(f) {
+        if sh.calls >= 128 {
+            sh.status = sh.bad(io, "\"$name\" calls itself too many times", 1)
+            sh.flow = .Stop
+            return
+        }
+        let body = try { lang.parse(f.body)? } catch { lang.Wrong { why, .. } => { sh.status = sh.bad(io, "in $name: $why", 127); return } }
+        let given = std.slice.to_vec(args[1..args.len()])
+        let vars = Map.new<str, lang.Var>()
+        for k in 0..f.args.len() { vars.insert(f.args[k].clone(), lang.Var { values: if k < given.len() { [given[k].clone()] } else { [] } }) }
+        vars.insert("argv", lang.Var { values: given })
+        sh.frames.push(Frame { vars, function: true })
+        let loops = std.mem.replace(mut sh.loops, 0)
+        sh.calls += 1
+        sh.jobs(body, io)
+        sh.calls -= 1
+        sh.loops = loops
+        sh.frames.truncate(sh.frames.len() - 1)
+        if sh.flow == .Return { sh.flow = .Go }
+        return
+    }
+    sh.status = sh.builtin(args, io)
+}
+
+/// Runs a file's lines here. The status is that of the last.
+fn Shell.source(mut sh: Shell, path: str, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    let fd = if path == "-" { io.i } else { Native.sh_open(cstr(path), 0) }
+    if fd < 0 { return sh.bad(io, "can't read $path: ${reason(-fd)}", 1) }
+    let text = std.text.from_utf8_lossy(sh.read_all(fd))
+    if path != "-" { Native.close(fd) }
+    sh.run_text(text, if path == "-" { "what was piped in" } else { path }, args, io)
+}
+
+/// `own` gives it a scope of its own, for "set -l" and its arguments.
+fn Shell.run_text(mut sh: Shell, text: str, from: str, args: [str], io: Io, own: bool = true) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    let body = try { lang.parse(text)? } catch { lang.Wrong { at, why, .. } => { return sh.bad(io, wrong_text(text, from, at, why), 127) } }
+    if own {
+        let vars = Map.new<str, lang.Var>()
+        if args.len() > 0 { vars.insert("argv", lang.Var { values: std.slice.to_vec(args) }) }
+        sh.frames.push(Frame { vars })
+    }
+    let file = sh.file.clone()
+    if !from.is_empty() { sh.file = from.clone() }
+    sh.status = 0
+    sh.jobs(body, io)
+    sh.file = file
+    if own { sh.frames.truncate(sh.frames.len() - 1) }
+    if sh.flow == .Return && sh.calls == 0 { sh.flow = .Go }
+    sh.status
+}
+
+/// Says what is wrong and points at it.
+fn wrong_text(text: str, from: str, at: u64, why: str) -> str {
+    let start: u64 = 0
+    let row: u64 = 1
+    let to = text.floor_char_boundary(std.num.min(at, text.len()))
+    for i in 0..to { if text.byte(i) == 10 { start = i + 1; row += 1 } }
+    let end = to
+    while end < text.len() && text.byte(end) != 10 { end += 1 }
+    let place = if from.is_empty() { if row > 1 { " (row $row)" } else { "" } } else { " ($from, row $row)" }
+    "$why$place\n${text[start..end]}\n${" ".repeat(core.width(text[start..to]))}^"
+}
+
+// Programs and jobs
+
+/// Where a program is, by its name.
+fn Shell.find(sh: Shell, name: str) -> Option<str> needs { Native } {
+    if name.contains("/") { return if Native.sh_look(cstr(name)) == 2 { .Some(name.clone()) } else { .None } }
+    let v = sh.get("PATH")
+    if v is .Some(p) { for d in p.values { if !d.is_empty() && Native.sh_look(cstr("$d/$name")) == 2 { return .Some("$d/$name") } } }
+    .None
+}
+
+/// Returns its process, or minus the status to report.
+fn Shell.start_program(mut sh: Shell, args: [str], io: Io, group: i32, front: bool) -> i32 needs { Native } {
+    let .Some(path) = sh.find(args[0]) else {
+        if args[0].contains("/") && Native.sh_look(cstr(args[0])) > 0 { return -(sh.bad(io, "${args[0]} isn't a program that can be run", 126).to_i32()) }
+        return -(sh.bad(io, "there is no command called \"${args[0]}\"", 127).to_i32())
+    }
+    let all: Vec<str> = [path]
+    for a in args { all.push(a.clone()) }
+    let a = cstrs(all)
+    let e = cstrs(sh.env())
+    let pid = Native.sh_exec(mut a, mut e, io.i, io.o, io.e, group, if front { 1 } else { 0 })
+    // The group's first program may have gone already.
+    if pid == -1 && group > 0 { pid = Native.sh_exec(mut a, mut e, io.i, io.o, io.e, 0, if front { 1 } else { 0 }) }
+    if pid > 0 { return pid }
+    -(sh.bad(io, "can't run ${args[0]}: ${reason(-pid)}", 126).to_i32())
+}
+
+/// Waits for a program. If Ctrl-Z pauses it, the whole line waits until Marrow says to go on.
+fn Shell.wait_for(mut sh: Shell, pid: i32, group: i32, text: str, io: Io) -> i64 needs { Native, std.sys.Fs } {
+    while true {
+        let how = Native.sh_wait(pid, 1)
+        if how == 1024 {
+            if sh.go < 0 {
+                Native.sh_signal(group, SIGCONT())
+                continue
+            }
+            Native.sh_modes(0)
+            Native.sh_front(0)
+            sh.mark("done;148;0")
+            while sh.answer() != "on" {}
+            Native.sh_modes(1)
+            Native.sh_front(group)
+            Native.sh_signal(group, SIGCONT())
+            continue
+        }
+        if how == -2 { return 0 }
+        if how < 256 { return how.to_i64() }
+        let sig = how - 256
+        if sig == 2 { sh.stop() }
+        else if sig != 13 && sig != 15 && sig != 1 { sh.say(io.e, "flesh: \"$text\" was ended by signal $sig\n") }
+        return 128 + sig.to_i64()
+    }
+    0
+}
+
+fn SIGCONT() -> i32 { if on_mac() { 19 } else { 18 } }
+
+/// Collects background programs that have ended.
+fn Shell.reap(mut sh: Shell) needs { Native } {
+    let left: Vec<Work> = []
+    let old = std.mem.replace(mut sh.works, [])
+    for w in move old {
+        let pids: Vec<i32> = []
+        for p in w.pids {
+            let how = Native.sh_wait(p, 0)
+            if how == 1024 { w.paused = true }
+            if how == -1 || how == 1024 { pids.push(p) }
+        }
+        if pids.len() > 0 {
+            w.pids = pids
+            left.push(move w)
+        }
+    }
+    sh.works = left
+}
+
+// Marrow's side
+
+fn Shell.mark(sh: Shell, what: str) needs { Native } { sh.say(sh.tty, "\u{1b}]7133;${sh.key};$what\u{7}") }
+
+/// The next line that Marrow sends.
+fn Shell.answer(sh: Shell) -> str needs { Native } {
+    let out = Vec.new<u8>()
+    let b = Vec.filled<u8>(1, 0)
+    while true {
+        let n = Native.sh_read(sh.go, mut b)
+        if n < 0 { let _ = Native.sh_broke(); continue }
+        if n == 0 { Native.sh_leave(1) }
+        if b[0] == 10 { return std.text.from_utf8_lossy(out) }
+        out.push(b[0])
+    }
+    ""
+}
+
+/// `marrow run`: gets ready, runs one line for a window, and says what it changed.
+fn shell_run() -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let sh = Shell.new()
+    let dir = std.sys.Env.var("MARROW_DIR") ?? ""
+    let n = std.sys.Env.var("MARROW_RUN") ?? ""
+    sh.tmp = dir.clone()
+    sh.tty = Native.sh_start(1)
+    sh.go = Native.sh_open(cstr("$dir/go.$n"), 0)
+    if sh.tty < 0 || sh.go < 0 { return 1 }
+    sh.key = sh.answer()
+    sh.mark("ready")
+    let status: i64 = std.num.parse_i64(sh.answer()) ?? 0
+    sh.s.apply(std.sys.Fs.read("$dir/run.$n") ?? [])
+    let line = std.sys.Fs.read_text("$dir/line.$n") ?? ""
+    let io = Io { i: 0, o: 1, e: 2 }
+    let there = Native.sh_chdir(cstr(sh.s.cwd)) == 0
+    if !sh.s.mask.is_empty() { let _ = Native.sh_mask(octal(sh.s.mask) ?? 18) }
+    let was = lang.Session.new()
+    was.apply(lang.changes(lang.Session.new(), sh.s))
+    sh.asks = true
+    sh.mark("start;")
+    if !there { status = sh.bad(io, "${sh.s.cwd} is gone, so the line was not run", 1) } else {
+        sh.status = status
+        status = sh.line(line, io)
+    }
+    let changed = sh.flow != .Stop && sh.flow != .Exit
+    if changed { std.sys.write_text("$dir/now.$n", std.text.from_utf8(lang.changes(was, sh.s)) ?? "") ?? () }
+    sh.mark("done;$status;${if changed { "1" } else { "0" }}")
+    // Stay while there are jobs, so that they still have a terminal.
+    while true {
+        sh.reap()
+        if sh.works.is_empty() { Native.sh_leave(0) }
+        let _ = sh.answer()
+    }
+    0
+}
+
+/// Runs what the user typed.
+fn Shell.line(mut sh: Shell, line: str, io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    let body = try { lang.parse(line)? } catch {
+        lang.Wrong { at, why, .. } => { return sh.bad(io, "${wrong_text(unlined(line), "", at, why)}\nNothing was run. To run it in another shell, start one: fish, zsh or bash.") }
+    }
+    sh.block(body, io)
+    if sh.flow == .Return || sh.flow == .Break || sh.flow == .Next { sh.flow = .Go }
+    sh.status
+}
+
+/// `marrow flesh [-c LINE | FILE] [ARGS]`: runs a script, with no window.
+fn shell_script(args: [str]) -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let sh = Shell.new()
+    let _ = Native.sh_start(0)
+    sh.tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    sh.s = first_session(std.sys.Env.var("PWD") ?? "/")
+    let io = Io { i: 0, o: 1, e: 2 }
+    let command = args.len() > 1 && args[0] == "-c"
+    let more = std.slice.to_vec(args[if command { 2 } else { std.num.min(1, args.len()) }..args.len()])
+    let status = if command { sh.run_text(args[1], "", more, io) } else { sh.source(if args.is_empty() { "-" } else { args[0] }, more, io) }
+    (std.num.max(0, status) % 256).to_u8()
+}
+
+/// A session with this program's own variables.
+fn first_session(cwd: str) -> lang.Session needs { std.sys.Env } {
+    let s = lang.Session.new()
+    s.cwd = cwd.clone()
+    for e in std.sys.Env.vars_bytes() {
+        let k = std.text.from_utf8_slice(e.key.view_of()) ?? ""
+        let v = std.text.from_utf8_slice(e.value.view_of()) ?? ""
+        if lang.is_name(k) && !core.own_to_shell(k) && k != "MARROW_DIR" && k != "MARROW_RUN" { s.import(k, v) }
+    }
+    s
+}
+
+/// `marrow start FILE`: works out how a session begins, for a window. The variables and aliases come from the
+/// user's own shell, and then their flesh settings are run.
+fn shell_start(out: str, config: str) -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let sh = Shell.new()
+    let _ = Native.sh_start(0)
+    sh.tmp = std.sys.Env.var("MARROW_DIR") ?? "/tmp"
+    let cwd = std.sys.Env.var("PWD") ?? "/"
+    sh.s = first_session(cwd)
+    let io = Io { i: 0, o: 1, e: 2 }
+    let user = std.sys.Env.var("SHELL") ?? "/bin/sh"
+    let fd = Native.sh_temp(cstr(sh.tmp))
+    let fence = "MARROW:${random_key()}"
+    // Whatever the startup files print comes before the first fence.
+    let ask = if user.ends_with("/fish") { "echo '$fence'; /usr/bin/env -0; echo '$fence'" } else { "echo '$fence'; /usr/bin/env -0; echo '$fence'; alias" }
+    let pid = sh.start_program([user.clone(), "-lic", ask], Io { i: 0, o: fd, e: 2 }, 0, false)
+    if pid > 0 {
+        let _ = Native.sh_wait(pid, 1)
+        Native.sh_rewind(fd)
+        let b = sh.read_all(fd)
+        let f = std.bytes.of_str("$fence\n")
+        let a = std.bytes.find(b, 0, b.len(), f) + f.len()
+        let z = if a < b.len() { std.bytes.find(b, a, b.len(), f) } else { b.len() }
+        if z < b.len() {
+            let given = core.read_env(b[a..z])
+            sh.s = lang.Session.new()
+            sh.s.cwd = cwd.clone()
+            for (k, v) in given { if !core.own_to_shell(k) && k != "MARROW_DIR" && k != "MARROW_RUN" { sh.s.import(k, v) } }
+            for (name, body) in read_aliases(std.text.from_utf8_lossy(b[z + f.len()..b.len()])) {
+                if (try { let _ = lang.parse(body)?; true } catch { lang.Wrong { .. } => false }) { let _ = sh.builtin(["alias", name.clone(), body.clone()], io) }
+            }
+        }
+    }
+    Native.close(fd)
+    sh.asks = true
+    if Native.sh_look(cstr(config)) > 0 { let _ = sh.source(config, [], io) }
+    sh.s.cwd = cwd
+    std.sys.write_text(out, std.text.from_utf8(lang.changes(lang.Session.new(), sh.s)) ?? "") ?? ()
+    0
+}
+
+/// What `alias` prints in zsh and bash: name='text', where each ' inside is '\''.
+fn read_aliases(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in text.lines() {
+        let row = if l.starts_with("alias ") { l[6..l.len()].clone() } else { l.clone() }
+        let cut = row.find("=") ?? 0
+        if cut == 0 { continue }
+        let head = row[0..cut].clone()
+        let name = head.replace("'", "")
+        let body = row[cut + 1..row.len()].clone()
+        let inner = if body.len() > 1 { body[1..body.len() - 1].clone() } else { "" }
+        if body.starts_with("$$'") { continue }
+        if body.len() > 1 && body.starts_with("'") && body.ends_with("'") { body = inner.replace("'\\''", "'") }
+        if name.contains(" ") || name.contains("/") || name.is_empty() || body.is_empty() { continue }
+        out.push((name, body))
+    }
+    out
+}
+
+fn octal(s: str) -> Option<i32> {
+    if s.is_empty() || s.len() > 4 { return .None }
+    let n: i32 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 55 { return .None }
+        n = n * 8 + (c - 48).to_i32()
+    }
+    .Some(n)
+}

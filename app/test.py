@@ -456,13 +456,22 @@ def flesh(test):
         r.config('prompt = "flesh"\n'); d = r.home + '/.config/fish'; os.makedirs(d)
         r.fish = d + '/config.fish'; open(r.fish, 'w').write('set -gx PATH /usr/bin /bin\nalias hi "echo hello"\nfunction greet; echo "hi $argv"; end\n')
         yield from test(r)
-    run.__name__ = test.__name__
+    run.__name__ = test.__name__; run.test = test
+    return run
+OWN_CONFIG = 'set -gx PATH /usr/bin /bin\nalias hi "echo hello"\nfunction greet; echo "hi $argv"; end\n'
+def own(test, name=None):
+    """The same prompt, where lines run in Marrow's own shell: see marrow/shell.blood."""
+    def run(r):
+        r.config('prompt = "flesh-shell"\n'); r.fish = r.home + '/.config/marrow/config.flesh'; open(r.fish, 'w').write(OWN_CONFIG)
+        for what, got, want in test(r):
+            if 'for one window' not in what: yield what.replace('flesh:', 'own shell:'), got, want # that one goes back to fish
+    run.__name__ = name or test.__name__
     return run
 def outs(r): return [r.out(x).replace('\r', '') for x in r.cmds()]
 
 @flesh
 def flesh_lines(r):
-    r.drive(typed('hi', 'greet you', "echo 'a;b%c' é", 'nosuchcmd', '(', 'tty', 'tty', 'env', 'false', 'echo $status', 'test -t 0; and test -t 1; and test -t 2', 'printf abc'))
+    r.drive(typed('hi', 'greet you', "echo 'a;b%c' é", 'nosuchcmd', 'echo )', 'tty', 'tty', 'env', 'false', 'echo $status', 'test -t 0; and test -t 1; and test -t 2', 'printf abc'))
     c = r.cmds(); o = outs(r)
     yield 'flesh: aliases and functions from startup files work', o[:2], ['hello\n', 'hi you\n']
     yield 'flesh: command text survives', (c[2]['input'], o[2]), ("echo 'a;b%c' é", 'a;b%c é\n')
@@ -548,6 +557,57 @@ def flesh_again(r):
     r.drive('size 500 500\n' + typed('tput cols; tput lines')); yield 'flesh: a waiting shell learns the size', int(last(r).split()[0]) < 70, True
     open(r.fish, 'a').write('exit 3\n')
     f = r.d + '/script'; open(f, 'w').write('wait 1500\nframes\n'); yield 'flesh: startup files that exit do not spin or crash', r.tool('drive', f).returncode, 0
+
+@own
+def own_state(r):
+    rc(r, "alias zz='echo from zsh'\nalias ls='ls -d'\nalias odd='echo ${x:-1}'\nexport FROM_ZSH='a b'")
+    r.drive(typed('zz 1', 'ls /usr; echo $FROM_ZSH', 'set X 5 "6 7"; set -gx L a b c; function f -a n; echo "f $n $X[2]"; end; abbr -a gs echo git status; cd /usr', 'f 1; count $L $X; sh -c \'echo "$L"\'; pwd',
+        'cd bin', 'cd -; pwd', 'pushd /tmp', 'popd; pwd', 'false | true', 'echo $pipestatus; echo $status', 'umask 077', 'umask', 'set -e X; functions -e f', 'echo "[$X]"; f 1', 'odd') + 'type gs now\nenter\nidle\n')
+    c = r.cmds(); o = outs(r)
+    yield 'own shell: aliases and variables come from zsh', o[:2], ['from zsh 1\n', '/usr\na b\n']
+    yield 'own shell: variables, lists, functions and the folder carry over', o[3], 'f 1 6 7\n5\na b c\n/usr\n'
+    yield 'own shell: cd -, pushd and popd work across lines', (o[5], o[7]), ('/usr\n', '/usr\n')
+    yield 'own shell: so do $pipestatus and umask', (o[9], o[11]), ('1 0\n0\n', '0077\n')
+    yield 'own shell: and removing things', (o[13].startswith('[]\n'), c[13]['exit']), (True, 127)
+    yield "own shell: an alias it can't read is left out", c[14]['exit'], 127
+    yield 'own shell: an abbreviation turns into what it stands for', (c[15]['input'], o[15]), ('echo git status now', 'git status now\n')
+    n = len(c); r.drive('idle\ntype set K 1; sleep 20\nenter\nwait 600\nkey 99 CTRL\nidle\n' + typed('echo "[$K]"', 'sleep 0.7 | cat; echo $status', 'sh -c "kill -9 \\$\\$"', 'echo "${x}"', 'vim() { :; }')[5:])
+    c = r.cmds()[n:]; o = outs(r)[n:]
+    yield 'own shell: Ctrl-C stops the whole line, which changes nothing', (c[0]['exit'], o[1]), (130, '[]\n')
+    yield 'own shell: a program that is killed is reported', (c[3]['exit'], 'signal 9' in o[3]), (137, True)
+    yield 'own shell: bash is refused with a hint', (c[4]['exit'], 'Nothing was run' in o[4], c[5]['exit']), (2, True, 2)
+
+@own
+def own_together(r):
+    # Lines that ran at the same time change different things, and the later one wins where they agree.
+    r.drive('idle\ntype sleep 1.2; set A slow; set B slow; cd /usr\nenter\nwait 300\nkey 63232 OWN\nkey 98 CTRL\nwait 100\n' + typed('sleep 0.2')[5:] + 'wait 1500\nidle\n' + typed('echo $A $B')[5:])
+    yield 'own shell: a line that ran beside others still adds what it changed', last(r), 'slow slow\n'
+
+@own
+def own_typing(r):
+    r.drive('idle\ntype for i in 1 2\nenter\ntype echo $i\nenter\ntype end\nenter\nidle\n'); yield 'own shell: Return goes on with an unfinished line', (r.cmds()[-1]['input'], last(r)), ('for i in 1 2\necho $i\nend', '1\n2\n')
+    s = r.drive('idle\ntype set P 1; sleep 0.8 | cat; set Q 2\nenter\nwait 400\nkey 122 CTRL\nwait 400\nbadges\n' + typed('echo "[$P$Q]"')[5:] + 'type fg\nenter\nwait 1500\nidle\n' + typed('echo "[$P$Q]"')[5:])
+    o = outs(r); yield 'own shell: a paused line has changed nothing until it ends', ('Paused' in s, o[-2], o[-1]), (True, '[]\n', '[12]\n')
+    open(r.home + '/ask', 'w').write('read -P "name? " n\necho "hi $n"\n')
+    r.drive('idle\ntype source ask\nenter\nwait 700\ntype me\nenter\nidle\n'); yield 'own shell: a script can ask something', 'hi me' in last(r), True
+    t = time.time(); r.drive(typed('while true; echo a; end | head -2', 'function f; while true; /bin/echo b; end; end; f | cat | head -1', "begin; echo c; sleep 1; echo d; end | /usr/bin/perl -ne 'print time, qq( $_)'"))
+    o = outs(r)[-3:]; s = [int(x.split()[0]) for x in o[2].splitlines()]
+    yield 'own shell: a block writes to a program as it goes, and stops with it', (o[:2], s[1] > s[0], time.time() - t < 15), (['a\na\n', 'b\n'], True, True)
+
+def own_like_fish(r):
+    """Runs each of fish_lines.txt in real fish and in ours. Messages are our own, so only whether there was one is compared."""
+    def one(line, cmd):
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d); os.makedirs(d + '/sub/deep')
+            for f in ('a.txt', 'b.txt', '.hid', 'sub/c.txt', 'sub/deep/d.txt', 'sp ace'): open(f'{d}/{f}', 'w').write(f'one\ntwo {f}\nthree\n')
+            env = {'HOME': d, 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'TMPDIR': d, 'LANG': 'en_US.UTF-8', 'PWD': d, 'SPACED': 'a b', 'XDG_CONFIG_HOME': d + '/.c'}
+            p = subprocess.run(cmd + [line], cwd=d, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
+            return p.stdout.decode('utf-8', 'replace').replace(d, '@'), p.returncode, bool(p.stderr)
+    lines = open(os.path.dirname(os.path.abspath(__file__)) + '/fish_lines.txt').read().split('\n%%\n')
+    with ThreadPoolExecutor(4) as ex:
+        for l, ours, theirs in ex.map(lambda l: (l, one(l, [BIN, 'flesh', '-c']), one(l, [FISH, '--no-config', '-c'])), lines):
+            if ours != theirs: yield 'own shell: the same as fish: ' + l, ours, theirs
+    yield 'own shell: the lines were compared with fish', len(lines) > 300, True
 
 def rc(r, text): open(r.home + '/.zshrc', 'a').write(text + '\n')
 def last(r): return r.out(r.cmds()[-1]).replace('\r', '')
@@ -669,8 +729,10 @@ def go(t):
     finally: r.done()
 
 fleshed = [flesh_lines, flesh_state, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again] if FISH else []
-if not FISH: print('skipped: flesh, which needs fish')
-tests = fleshed + [unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, together, inline, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
+if not FISH: print('skipped: flesh in fish, which needs fish')
+owned = [own_state, own_together, own_typing] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
+tests = fleshed + owned + [unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, together, inline, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

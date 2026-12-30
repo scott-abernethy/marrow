@@ -1,0 +1,46 @@
+namespace lang
+
+priv fn wrong(s: str) -> str { try { let _ = parse(s)?; "fine" } catch { Wrong { why, more, .. } => if more { "more" } else { why } } }
+
+test "lines that can be read" {
+    for s in ["git status", "echo 'a b' \"c $$$$x[1]\" d\\ e", "a | b && c || d; e &", "if test -f x; and true; echo y; else if false; else; echo z; end", "for f in *.txt; echo $$$$f; end | cat > out 2>&1",
+        "while read -l x; echo $$$$x; end < file", "switch $$$$x; case a b; echo 1; case '*'; echo 2; end", "function f -a b; echo $$$$b; end", "X=1 make", "echo $$x (date)[1] $$$$x[2..-1]", "echo {a,b}{} http://x/?a=1&b=2", "not true", "echo a &| cat", "begin; echo; end >&2", "# only a comment", ""] {
+        assert wrong(s) == "fine"
+    }
+}
+
+test "lines that aren't finished" {
+    for s in ["echo 'a", "echo \"a", "if true; echo", "echo (ls", "a |", "a &&", "echo \\", "echo $$$$x[1"] { assert wrong(s) == "more" }
+}
+
+test "what other shells use is refused with a reason" {
+    for s in ["echo $${x}", "echo $$((1+2))", "echo `date`", "X=1", "if true; then echo; fi", "[[ -f x ]]", "cat << EOF", "diff <(a) b", "echo $$?", "f() { echo; }", "echo a; end", "echo )"] {
+        let w = wrong(s)
+        assert w != "fine" && w != "more"
+    }
+}
+
+test "a session goes there and back" {
+    let a = Session.new()
+    a.import("PATH", "/bin:/usr/bin")
+    a.vars.insert("L", Var { values: ["a b", "", "c\nd"] })
+    a.vars.insert("E", Var { values: [] })
+    a.funcs.insert("f", Func { body: "echo 'x'\n", args: ["n"] })
+    a.abbrs.insert("gs", "git status")
+    a.cwd = "/usr"
+    let b = Session.new()
+    b.apply(changes(b, a))
+    assert changes(a, b).is_empty() && b.cwd == "/usr"
+    let c = Session.new()
+    c.apply(changes(Session.new(), a), false)
+    assert c.cwd == "/"
+    let gone = Session.new()
+    b.apply(changes(a, gone))
+    assert b.vars.len() == 0 && b.funcs.len() == 0
+}
+
+priv fn m(p: str, s: str) -> bool { matches(std.bytes.of_str(p.replace("**", "\u{2}").replace("*", "\u{1}")), std.bytes.of_str(s), false) }
+
+test "patterns" {
+    assert m("*.txt", "a.txt") && !m("*.txt", "a.txtx") && !m("*", "a/b") && m("**", "a/b") && m("a*b*c", "aXbbYc") && m("*", "")
+}

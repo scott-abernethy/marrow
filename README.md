@@ -68,6 +68,7 @@ Ideally, Marrow works with the bash, zsh or fish you already use. That is a pref
 | [Step 1 results](docs/step-1.md) | Can each command have its own terminal? |
 | [Session prototype](docs/session.md) | Can Marrow own the session and keep your shell? |
 | [A simpler design](docs/own-prompt.md) | `flesh`, Marrow's own prompt, which is on trial |
+| [flesh's own shell](docs/flesh-shell.md) | What if Marrow ran the lines too? A prototype, modelled on fish |
 | [Step 2: the first app](docs/step-2.md) | Does treating commands as objects feel better? |
 
 ## Logo
@@ -77,3 +78,7 @@ The logo and icon are in [`brand`](brand). Python draws them, so change [`draw.p
 ## Licence
 
 [MIT](LICENSE). The patches in [`patches/blood`](patches/blood) include parts of Blood, which is also under the MIT licence.
+
+## Thanks
+
+[fish](https://github.com/fish-shell/fish-shell), by Axel Liljencrantz and the fish-shell contributors. The language of [flesh's own shell](docs/flesh-shell.md) is modelled on fish's, and `flesh` asks fish itself for completions. Marrow contains no code from fish, which is under the GPL, version 2. The fish project has no part in Marrow and hasn't endorsed it.

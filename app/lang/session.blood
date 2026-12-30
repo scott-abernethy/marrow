@@ -1,0 +1,152 @@
+/// What a session remembers, as a value. A line starts with a copy of it, and sends back what it changed.
+namespace lang
+
+pub struct Var { values: Vec<str>, exported: bool = false, path: bool = false }
+pub struct Func { body: str, about: str = "", args: Vec<str> = [] }
+
+pub struct Session {
+    vars: Map<str, Var> = Map.new<str, Var>()
+    funcs: Map<str, Func> = Map.new<str, Func>()
+    /// Short words that turn into longer ones as they are typed.
+    abbrs: Map<str, str> = Map.new<str, str>()
+    cwd: str = "/"
+    /// For prevd, nextd and "cd -", and for pushd and popd.
+    before: Vec<str> = []
+    after: Vec<str> = []
+    stack: Vec<str> = []
+    mask: str = ""
+    pipestatus: Vec<str> = ["0"]
+}
+
+pub fn Session.new() -> Session { Session {} }
+
+pub fn Var.eq(a: Var, b: Var) -> bool { a.exported == b.exported && a.path == b.path && a.values == b.values }
+priv fn Func.eq(a: Func, b: Func) -> bool { a.body == b.body && a.about == b.about && a.args == b.args }
+
+/// Lists as fish keeps them: these are split at colons when they come from outside, and joined again.
+pub fn is_path(name: str) -> bool { name.ends_with("PATH") }
+
+pub fn Session.import(mut s: Session, name: str, value: str) {
+    let path = is_path(name)
+    let values: Vec<str> = if path { value.split(":") } else { [value.clone()] }
+    s.vars.insert(name.clone(), Var { values, exported: true, path })
+}
+
+pub fn joined(all: [str], gap: str) -> str {
+    let out = ""
+    for i in 0..all.len() {
+        if i > 0 { out.push(gap) }
+        out.push(all[i])
+    }
+    out
+}
+
+/// How a variable looks to programs.
+pub fn Var.text(v: Var) -> str { joined(v.values, if v.path { ":" } else { " " }) }
+
+/// Fields that each end in NUL: what kind, how many follow, and those.
+priv fn put(mut out: Vec<u8>, kind: str, all: [str]) {
+    out.push_bytes(std.bytes.of_str("$kind${all.len()}"))
+    out.push(0)
+    for a in all {
+        out.push_bytes(std.bytes.of_str(a))
+        out.push(0)
+    }
+}
+
+priv fn put_var(mut out: Vec<u8>, k: str, v: Var) {
+    let all: Vec<str> = [k.clone(), "${if v.exported { "x" } else { "" }}${if v.path { "p" } else { "" }}"]
+    for x in v.values { all.push(x.clone()) }
+    put(mut out, "v", all)
+}
+
+/// Everything in `now` that isn't the same in `was`. With an empty `was`, that is all of it.
+pub fn changes(was: Session, now: Session) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for (k, v) in now.vars.entries() { if !(if was.vars.get_view(k) is .Some(o) { o.eq(v) } else { false }) { put_var(mut out, k, v) } }
+    for (k, _) in was.vars.entries() { if !now.vars.contains(k) { put(mut out, "x", [k.clone()]) } }
+    for (k, f) in now.funcs.entries() {
+        if if was.funcs.get_view(k) is .Some(o) { o.eq(f) } else { false } { continue }
+        let all: Vec<str> = [k.clone(), f.body.clone(), f.about.clone()]
+        for a in f.args { all.push(a.clone()) }
+        put(mut out, "f", all)
+    }
+    for (k, _) in was.funcs.entries() { if !now.funcs.contains(k) { put(mut out, "y", [k.clone()]) } }
+    for (k, v) in now.abbrs.entries() { if was.abbrs.lookup(k) != .Some(v.clone()) { put(mut out, "a", [k.clone(), v.clone()]) } }
+    for (k, _) in was.abbrs.entries() { if !now.abbrs.contains(k) { put(mut out, "z", [k.clone()]) } }
+    if was.cwd != now.cwd { put(mut out, "c", [now.cwd.clone()]) }
+    if was.before != now.before { put(mut out, "b", now.before) }
+    if was.after != now.after { put(mut out, "n", now.after) }
+    if was.stack != now.stack { put(mut out, "s", now.stack) }
+    if was.mask != now.mask { put(mut out, "u", [now.mask.clone()]) }
+    if was.pipestatus != now.pipestatus { put(mut out, "q", now.pipestatus) }
+    out
+}
+
+/// Makes the changes. Without `moves`, the folder stays as it is.
+pub fn Session.apply(mut s: Session, b: [u8], moves: bool = true) {
+    let at: u64 = 0
+    let next = Vec.new<str>()
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), 0)
+        let head = std.text.from_utf8_slice(b[at..end]) ?? ""
+        at = end + 1
+        if head.is_empty() { return }
+        let n = std.num.parse_u64(head[1..head.len()]) ?? 0
+        let all: Vec<str> = []
+        while n > 0 && at < b.len() {
+            let e = std.bytes.find_byte(b, at, b.len(), 0)
+            all.push(std.text.from_utf8_slice(b[at..e]) ?? "")
+            at = e + 1
+            n -= 1
+        }
+        let kind = head[0..1]
+        if kind == "b" { if moves { s.before = all } }
+        else if kind == "n" { if moves { s.after = all } }
+        else if kind == "s" { if moves { s.stack = all } }
+        else if kind == "q" { s.pipestatus = all }
+        else if all.is_empty() { continue }
+        else if kind == "v" && all.len() >= 2 { s.vars.insert(all[0].clone(), Var { values: std.slice.to_vec(all[2..all.len()]), exported: all[1].contains("x"), path: all[1].contains("p") }) }
+        else if kind == "f" && all.len() >= 3 { s.funcs.insert(all[0].clone(), Func { body: all[1].clone(), about: all[2].clone(), args: std.slice.to_vec(all[3..all.len()]) }) }
+        else if kind == "a" && all.len() >= 2 { s.abbrs.insert(all[0].clone(), all[1].clone()) }
+        else if kind == "x" { let _ = s.vars.remove(all[0]) }
+        else if kind == "y" { let _ = s.funcs.remove(all[0]) }
+        else if kind == "z" { let _ = s.abbrs.remove(all[0]) }
+        else if kind == "c" { if moves { s.cwd = all[0].clone() } }
+        else if kind == "u" { s.mask = all[0].clone() }
+    }
+}
+
+/// Whether text matches a pattern. ANY stands for any characters but "/", and DEEP for "/" too.
+pub const ANY: u8 = 1
+pub const DEEP: u8 = 2
+pub fn matches(pat: [u8], s: [u8], slashes: bool) -> bool {
+    let p: u64 = 0
+    let i: u64 = 0
+    let star: Option<(u64, u64)> = .None
+    while true {
+        if p < pat.len() && (pat[p] == ANY || pat[p] == DEEP) {
+            star = .Some((p, i))
+            p += 1
+            continue
+        }
+        if i == s.len() && p == pat.len() { return true }
+        if i < s.len() && p < pat.len() && pat[p] == s[i] { p += 1; i += 1; continue }
+        let .Some((sp, si)) = star else { return false }
+        if si >= s.len() || (s[si] == 47 && !slashes && pat[sp] == ANY) { return false }
+        star = .Some((sp, si + 1))
+        p = sp + 1
+        i = si + 1
+    }
+    false
+}
+
+/// A word quoted so that it can be typed again.
+pub fn quoted(s: str) -> str {
+    let plain = !s.is_empty()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(name_byte(c) || c == 45 || c == 46 || c == 47 || c == 58 || c == 44 || c == 43 || c == 64 || c == 37 || c == 61 || c >= 128) { plain = false }
+    }
+    if plain { s.clone() } else if s.contains("'") && !s.contains("\"") && !s.contains("\\") && !s.contains("$$") { "\"$s\"" } else { "'${s.replace("\\", "\\\\").replace("'", "\\'")}'" }
+}

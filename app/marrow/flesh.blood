@@ -1,6 +1,7 @@
 /// flesh: Marrow's own prompt. It edits the line, and no shell is involved until Return is pressed.
 ///
-/// Each line runs in a fresh fish, with the user's startup files loaded: see shell/flesh.fish.
+/// Each line runs in a fresh fish, or with `own` in Marrow's own shell: see shell.blood. Fish has read
+/// the user's startup files by then: see shell/flesh.fish.
 /// A few are kept waiting, because starting one is slow. The folder and the exported variables that lines
 /// change are kept here and given to the next line. Nothing else carries over, and a line that doesn't
 /// finish changes nothing. docs/own-prompt.md explains why.
@@ -14,6 +15,8 @@ priv const POOL: u64 = 3
 priv const MAX_CHOICES: u64 = 8
 /// A shell that takes this long to start may be asking something, so what it printed is shown.
 priv const SLOW_START_NS: u64 = 3_000_000_000
+/// How long the user's own shell has to say what it sets up.
+priv const START_NS: u64 = 10_000_000_000
 priv const BEAT: u64 = 1_000_000_000
 
 pub struct Choice { text: str, note: str }
@@ -21,8 +24,21 @@ pub struct Choice { text: str, note: str }
 /// A program run in the background, which writes to a file.
 pub struct Helper { pid: i32, path: str, about: str }
 
+/// A line that waits for the session it will start with.
+pub struct Held { name: str, id: str, input: str, cwd: str }
+
 pub struct Flesh {
     on: bool = false
+    /// Lines run in Marrow's own shell. `mind` is the whole session then, and `base`, `changes` and `old` aren't used.
+    own: bool = false
+    mind: lang.Session = lang.Session.new()
+    /// The user's variables and aliases are read once, and lines entered before that wait here.
+    starts: Option<Helper> = .None
+    starts_at: u64 = 0
+    held: Vec<Held> = []
+    fish: str = ""
+    /// What Marrow itself can offer, while fish is asked for the rest.
+    mine: Vec<Choice> = []
     line: core.Line = core.Line.new()
     /// What the input method is still composing.
     composing: str = ""
@@ -73,14 +89,15 @@ priv fn flesh_env() -> Vec<str> needs { std.sys.Env } {
     out
 }
 
-fn App.flesh_start(mut app: App, fish: str) needs { Native, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+fn App.flesh_start(mut app: App, fish: str) needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let bin = exe_path()
-    app.session.shell = fish.clone()
+    app.flesh.fish = fish.clone()
+    app.session.shell = if app.flesh.own { bin.clone() } else { fish.clone() }
     app.session.env = flesh_env()
     app.session.env.push("MARROW_DIR=${app.dir}")
     app.session.env.push("MARROW_BIN=$bin")
     // Its text is read once, so an update doesn't change it under an open window.
-    app.session.code = std.sys.Fs.read_text("${resource_dir(bin)}/shell/flesh.fish")?
+    if !app.flesh.own { app.session.code = std.sys.Fs.read_text("${resource_dir(bin)}/shell/flesh.fish")? }
     let here = std.sys.Env.var("PWD") ?? "/"
     app.here = if here == "/" { app.home.clone() } else { here }
     app.session.home = FLESH_FD
@@ -89,7 +106,36 @@ fn App.flesh_start(mut app: App, fish: str) needs { Native, std.sys.Env, std.sys
     app.prompt_ready = true
     app.flesh.stamp = app.startup_stamp()
     app.look_around()
+    if app.flesh.own {
+        let env = core_env(app.session.env)
+        let config = config_path().replace("config.toml", "config.flesh")
+        app.flesh.starts = app.flesh_help("said", [bin, "start", "${app.dir}/start", config], env)
+        app.flesh.starts_at = std.sys.Clock.now()
+        if app.flesh.starts is .None { app.flesh_begin([]) }
+    }
     app.prepare()
+}
+
+priv fn core_env(all: [str]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for e in all { let i = e.find("=") ?? 0; if i > 0 { out.push((e[0..i].clone(), e[i + 1..e.len()].clone())) } }
+    out
+}
+
+/// The session begins, and lines that were waiting for it can run. With nothing to go on, it has the
+/// variables that Marrow has.
+priv fn App.flesh_begin(mut app: App, b: [u8]) needs { Native, std.sys.Fs, std.sys.Clock } {
+    app.flesh.starts = .None
+    let s = lang.Session.new()
+    s.apply(b)
+    if s.vars.is_empty() { for (k, v) in core_env(app.session.env) { if k != "MARROW_DIR" { s.import(k, v) } } }
+    s.cwd = app.here.clone()
+    app.flesh.mind = s
+    app.flesh.base = app.flesh_vars()
+    let held = std.mem.replace(mut app.flesh.held, [])
+    for h in held { for i in 0..app.terms.len() { if app.terms[i].name == h.name && !app.terms[i].ended { app.flesh_hand(i, h.id, h.input, h.cwd) } } }
+    app.flesh_look()
+    app.dirty = true
 }
 
 /// Where fish is. An app opened from the Dock isn't told where Homebrew puts things.
@@ -120,7 +166,10 @@ priv fn App.flesh_spawn(mut app: App) -> Option<u64> needs { Native, std.sys.Fs 
     let env: Vec<str> = []
     for e in app.session.env { env.push(e.clone()) }
     env.push("MARROW_RUN=$n")
-    let args = cstrs([app.session.shell.clone(), "-l", "-i", "-c", app.session.code.clone()])
+    let words: Vec<str> = [app.session.shell.clone()]
+    for w in if app.flesh.own { "run" } else { "-l -i -c" }.split(" ") { words.push(w.clone()) }
+    if !app.flesh.own { words.push(app.session.code.clone()) }
+    let args = cstrs(words)
     let vars = cstrs(env)
     let pid: i32 = -1
     let fd = Native.spawn(mut args, mut vars, app.rows.to_u32(), app.cols.to_u32(), cstr(app.here), mut pid)
@@ -147,6 +196,22 @@ fn App.flesh_take(mut app: App) -> Option<u64> needs { Native, std.sys.Fs } {
 
 /// Gives a waiting shell its line, and the session as it is now.
 fn App.flesh_hand(mut app: App, i: u64, id: str, input: str, cwd: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if app.flesh.own {
+        let n = app.terms[i].name.clone()
+        app.terms[i].handed_at = std.sys.Clock.now()
+        if app.flesh.starts is .Some(_) {
+            app.flesh.held.push(Held { name: n, id: id.clone(), input: input.clone(), cwd: cwd.clone() })
+            return
+        }
+        let s = lang.Session.new()
+        s.apply(lang.changes(s, app.flesh.mind))
+        s.cwd = cwd.clone()
+        s.import("MARROW_ID", id)
+        std.sys.write_text("${app.dir}/run.$n", std.text.from_utf8(lang.changes(lang.Session.new(), s)) ?? "") ?? ()
+        std.sys.write_text("${app.dir}/line.$n", "$input\n") ?? ()
+        let _ = Native.write(app.terms[i].go, std.bytes.of_str("${app.session.last}\n"))
+        return
+    }
     let run = ""
     for (k, v) in app.flesh.changes { run.push(if v is .Some(s) { "set -gx $k ${fish_quoted(s)}\n" } else { "set -e $k\n" }) }
     run.push("set -gx MARROW_ID $id\n")
@@ -170,6 +235,15 @@ priv fn App.flesh_absorb(mut app: App, i: u64) needs { std.sys.Fs } {
     if app.terms[i].absorbed || !app.terms[i].root.is_empty() { return }
     app.terms[i].absorbed = true
     let n = app.terms[i].name.clone()
+    if app.flesh.own {
+        // Someone who has moved on since isn't moved again. Where two lines change the same thing, the later one wins.
+        app.flesh.mind.apply(std.sys.Fs.read("${app.dir}/now.$n") ?? [], app.latest(i))
+        if app.flesh.mind.cwd != app.here {
+            app.here = app.flesh.mind.cwd.clone()
+            app.look_around()
+        }
+        return
+    }
     let now = core.read_env(std.sys.Fs.read("${app.dir}/now.$n") ?? [])
     if now.is_empty() { return }
     let was = with_changes(core.read_env(std.sys.Fs.read("${app.dir}/was.$n") ?? []), app.terms[i].given)
@@ -195,8 +269,9 @@ fn with_changes(base: [(str, str)], changes: [(str, Option<str>)]) -> Vec<(str, 
 }
 
 /// A line has reported how it ended.
-fn App.flesh_ended(mut app: App, i: u64, status: i64) needs { Native, std.sys.Fs, std.sys.Clock } {
-    app.flesh_absorb(i)
+fn App.flesh_ended(mut app: App, i: u64, status: i64, changed: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    // Our own shell's line isn't over when it is only paused.
+    if !app.flesh.own || changed || status != 148 { app.flesh_absorb(i) }
     app.flesh_fresh()
     if app.terms[i].free {
         app.settle(i, status)
@@ -225,6 +300,7 @@ fn App.flesh_back(mut app: App) needs { Native } {
 
 /// Shells that read startup files which have changed since are replaced, so the next line sees the change.
 priv fn App.flesh_fresh(mut app: App) needs { Native, std.sys.Fs } {
+    if app.flesh.own { return }
     let now = app.startup_stamp()
     if now == app.flesh.stamp { return }
     app.flesh.stamp = now
@@ -254,6 +330,7 @@ priv fn App.startup_stamp(app: App) -> str needs { std.sys.Fs } {
 fn App.flesh_ready(mut app: App, i: u64) needs { Native, std.sys.Fs } {
     app.terms[i].ready = true
     app.session.failures = 0
+    if app.flesh.own { return }
     let first = app.flesh.base.is_empty()
     app.flesh.base = core.read_env(std.sys.Fs.read("${app.dir}/was.${app.terms[i].name}") ?? [])
     if first {
@@ -290,15 +367,40 @@ fn App.flesh_tend(mut app: App, now: u64) needs { Native, std.sys.Fs, std.sys.Cl
 /// How soon flesh needs the loop again, in milliseconds.
 fn App.flesh_wait(app: App) -> u64 {
     if !app.flesh.on { return 60_000 }
-    if app.flesh.asked is .Some(_) || app.flesh.looks is .Some(_) || app.flesh.typed.len() > 0 { return 4 }
+    if app.flesh.asked is .Some(_) || app.flesh.looks is .Some(_) || app.flesh.starts is .Some(_) || app.flesh.typed.len() > 0 { return 4 }
     if app.terms.any({ t => (t.absorbed && t.phase == .Left) || (t.phase == .Running && !t.begun) }) { return 250 }
     60_000
 }
 
 // Entering a line
 
+fn unfinished(s: str) -> bool { try { let _ = lang.parse(s)?; false } catch { lang.Wrong { more, .. } => more } }
+
+/// Turns an abbreviation before the cursor into what it stands for, if it is where a command goes.
+priv fn App.flesh_expand(mut app: App) {
+    let l = app.flesh.line
+    let (from, word) = core.word_before(l.text, l.at)
+    let before = l.text[0..std.num.min(from, l.at)].trim()
+    let first = before.is_empty() || before.ends_with("|") || before.ends_with(";") || before.ends_with("&") || before.ends_with("(")
+    if !first { return }
+    if app.flesh.mind.abbrs.lookup(word) is .Some(long) {
+        let at = app.flesh.line.at
+        app.flesh.line.replace(from, at, long)
+        app.flesh_edited()
+    }
+}
+
 /// Runs what has been typed, or queues it if something is running.
 fn App.flesh_enter(mut app: App) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if app.flesh.own {
+        app.flesh_expand()
+        // A line that isn't finished goes on, as in fish.
+        if app.flesh.line.at == app.flesh.line.text.len() && unfinished(app.flesh.line.text) {
+            app.flesh_insert("\n")
+            app.hurry = false
+            return
+        }
+    }
     let input = app.flesh.line.text.clone()
     app.flesh.line.clear()
     app.flesh.composing = ""
@@ -480,6 +582,7 @@ fn App.flesh_event(mut app: App, ev: ui.engine.HostEvent, text: str) needs { Nat
     }
     if ev.a == ui.engine.HOST_KEY_ESCAPE { return }
     if ev.a == ui.engine.HOST_KEY_SPACE && !m.ctrl && !m.super_key {
+        if app.flesh.own { app.flesh_expand() }
         app.flesh_insert(" ")
         return
     }
@@ -597,16 +700,54 @@ fn App.flesh_point(mut app: App, x: f32, y: f32, extend: bool) -> bool {
 // Completion, which fish does. It knows the user's functions, and what most programs accept.
 
 /// Offers ways to finish the word before the cursor.
-priv fn App.flesh_complete(mut app: App) needs { Native } {
+priv fn App.flesh_complete(mut app: App) needs { Native, std.sys.Fs } {
     if app.flesh.asked is .Some(_) { return }
     let l = app.flesh.line
     let upto = l.text[0..l.at].clone()
+    if app.flesh.own {
+        app.flesh_mine(upto)
+        if app.flesh.fish.is_empty() {
+            let (from, word) = core.word_before(l.text, l.at)
+            app.flesh.from = from
+            let mine = std.mem.replace(mut app.flesh.mine, [])
+            app.flesh_offer(move mine, word)
+            return
+        }
+    }
     // Anyone on this computer can see a program's arguments, but only the user can see its variables.
     let env = app.flesh_vars()
     env.push(("MARROW_TYPED", upto.clone()))
-    if app.flesh_help("offers", [app.session.shell.clone(), "-c", "set -l t $$MARROW_TYPED; set -e MARROW_TYPED; complete -C $$t"], env) is .Some(h) {
+    if app.flesh_help("offers", [app.flesh.fish.clone(), "-c", "set -l t $$MARROW_TYPED; set -e MARROW_TYPED; complete -C $$t"], env) is .Some(h) {
         app.flesh.asked = .Some(Helper { about: upto, ..h })
     }
+}
+
+/// What fish doesn't know: this session's functions and variables. Without fish, files too.
+priv fn App.flesh_mine(mut app: App, upto: str) needs { std.sys.Fs } {
+    let out: Vec<Choice> = []
+    let (from, word) = core.word_before(upto, upto.len())
+    let before = upto[0..std.num.min(from, upto.len())].trim()
+    let s = app.flesh.mind
+    if word.starts_with("$$") {
+        let names = s.vars.keys()
+        names.sort()
+        for n in names { out.push(Choice { text: "$$$n", note: "" }) }
+    } else if before.is_empty() || before.ends_with("|") || before.ends_with(";") || before.ends_with("&") {
+        let names = s.funcs.keys()
+        names.sort()
+        for n in names { out.push(Choice { text: n.clone(), note: if s.funcs.lookup(n) is .Some(f) { f.about } else { "" } }) }
+    }
+    if app.flesh.fish.is_empty() {
+        let cut: u64 = 0
+        for i in 0..word.len() { if word.byte(i) == 47 { cut = i + 1 } }
+        let dir = word[0..cut].clone()
+        let place = if dir.starts_with("/") { dir.clone() } else if dir.starts_with("~/") { "${app.home}${dir[1..dir.len()]}" } else { "${app.here}/$dir" }
+        for e in std.sys.Fs.list(place) ?? [] {
+            if e.name.starts_with(".") && !word[cut..word.len()].starts_with(".") { continue }
+            out.push(Choice { text: "$dir${e.name}${if e.kind is .Dir { "/" } else { "" }}", note: "" })
+        }
+    }
+    app.flesh.mine = out
 }
 
 /// Shows what can finish the word, or finishes it if there is only one way.
@@ -641,7 +782,12 @@ priv fn App.flesh_choose(mut app: App, text: str, whole: bool) {
 // Other programs
 
 /// The variables that a line would start with.
-priv fn App.flesh_vars(app: App) -> Vec<(str, str)> { with_changes(app.flesh.base, app.flesh.changes) }
+priv fn App.flesh_vars(app: App) -> Vec<(str, str)> {
+    if !app.flesh.own { return with_changes(app.flesh.base, app.flesh.changes) }
+    let out: Vec<(str, str)> = []
+    for (k, v) in app.flesh.mind.vars.entries() { if v.exported { out.push((k.clone(), v.text())) } }
+    out
+}
 
 priv fn find_program(name: str, env: [(str, str)]) -> Option<str> needs { std.sys.Fs } {
     for d in (core.value_of(env, "PATH") ?? "").split(":") {
@@ -677,7 +823,14 @@ fn App.flesh_look(mut app: App) needs { Native, std.sys.Fs } {
 }
 
 /// Picks up what helpers have said.
-priv fn App.flesh_helpers(mut app: App) needs { Native, std.sys.Fs } {
+priv fn App.flesh_helpers(mut app: App) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if app.flesh.starts is .Some(h) {
+        let over = Native.ended(h.pid) >= 0
+        // The user's shell may be asking something that nobody can see.
+        let stuck = !over && std.sys.Clock.now() > app.flesh.starts_at + START_NS
+        if stuck { Native.kill(-1, h.pid) }
+        if over || stuck { app.flesh_begin(std.sys.Fs.read("${app.dir}/start") ?? []) }
+    }
     if app.flesh.looks is .Some(h) && Native.ended(h.pid) >= 0 {
         let said = std.sys.Fs.read_text(h.path) ?? ""
         app.flesh.looks = .None
@@ -694,7 +847,7 @@ priv fn App.flesh_helpers(mut app: App) needs { Native, std.sys.Fs } {
         if l.text[0..l.at] != about { return }
         let (from, word) = core.word_before(l.text, l.at)
         app.flesh.from = from
-        let all: Vec<Choice> = []
+        let all = std.mem.replace(mut app.flesh.mine, [])
         for row in said.lines() {
             let f = row.split("\t")
             if !f[0].is_empty() { all.push(Choice { text: f[0].clone(), note: if f.len() > 1 { f[1].clone() } else { "" } }) }

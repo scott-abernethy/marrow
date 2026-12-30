@@ -21,9 +21,12 @@ pub fn main() -> u8 {
             let a = std.os.args()
             if a.len() > 0 && a[0] == "out" { return tool_out(a[1..a.len()])? }
             if a.len() > 0 && a[0] == "hook" { return tool_hook()? }
+            if a.len() > 0 && a[0] == "flesh" { return shell_script(a[1..a.len()]) }
+            if a.len() == 1 && a[0] == "run" { return shell_run() }
+            if a.len() == 3 && a[0] == "start" { return shell_start(a[1], a[2]) }
             if a.len() == 2 && a[0] == "drive" { return run(.Some(std.sys.Fs.read_text(a[1])?))? }
             if a.len() > 0 {
-                std.sys.Stdio.eprintln("usage: marrow | marrow out [N | ID] | marrow hook")
+                std.sys.Stdio.eprintln("usage: marrow | marrow out [N | ID] | marrow hook | marrow flesh [-c LINE | FILE]")
                 return 2
             }
             run(.None)?
@@ -146,8 +149,10 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     let first: Vec<pty.Pty> = []
     defer { for p in move first { let _ = pty.Pty.close(move p) } }
     // The variable is for trying one prompt while every other window keeps the usual one.
-    let own = if std.sys.Env.var("MARROW_PROMPT") is .Some(p) { p == "flesh" } else { settings.flesh }
-    let fish: Option<str> = if own { find_fish() } else { .None }
+    let which = std.sys.Env.var("MARROW_PROMPT") ?? (if settings.own { "flesh-shell" } else if settings.flesh { "flesh" } else { "shell" })
+    let own = which == "flesh"
+    app.flesh.own = which == "flesh-shell"
+    let fish: Option<str> = if app.flesh.own { .Some(find_fish() ?? "") } else if own { find_fish() } else { .None }
     if own && fish is .None { std.sys.Stdio.eprintln("marrow: flesh needs fish, which isn't installed, so this window uses your shell's prompt") }
     if fish is .Some(f) {
         app.flesh.on = true

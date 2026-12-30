@@ -1,0 +1,602 @@
+/// Reads a line into statements. Anything it doesn't fully understand is refused, never guessed at.
+namespace lang
+
+/// Why a line can't be run. `more` means that it isn't finished, such as an open quote.
+pub struct Wrong { at: u64, why: str, more: bool = false }
+
+pub enum Part {
+    Text { s: str, quoted: bool }
+    /// `depth` counts the dollar signs: `$$x` is the value of the variable that x names.
+    Var { name: str, depth: u64, slice: Option<Vec<Range>>, quoted: bool }
+    Sub { body: Vec<Job>, slice: Option<Vec<Range>>, quoted: bool }
+    Brace(Vec<Word>)
+    Star
+    StarStar
+    Home
+}
+
+pub struct Word { parts: Vec<Part> }
+
+/// `[2]`, `[2..3]`, `[2..]` or `[..3]`.
+pub struct Range { from: Option<Word>, to: Option<Word>, single: bool }
+
+@derive(Copy, Eq, Show)
+pub enum Way { Read, ReadIfThere, Write, Append, WriteNew, Same, Close }
+
+pub struct Redirect { fd: i32, way: Way, to: Word, both: bool = false }
+
+pub enum Body {
+    Simple(Vec<Word>)
+    Begin(Vec<Job>)
+    If { arms: Vec<Arm>, other: Vec<Job> }
+    While { check: Vec<Job>, body: Vec<Job> }
+    For { name: str, words: Vec<Word>, body: Vec<Job> }
+    Switch { word: Word, cases: Vec<Case> }
+    Function { words: Vec<Word>, text: str }
+}
+
+pub struct Arm { check: Vec<Job>, body: Vec<Job> }
+pub struct Case { words: Vec<Word>, body: Vec<Job> }
+
+@derive(Copy, Eq, Show)
+pub enum Pipe { None, Out, Err, Both }
+
+pub struct Stage { body: Body, sets: Vec<(str, Word)>, redirects: Vec<Redirect>, pipe: Pipe }
+
+@derive(Copy, Eq, Show)
+pub enum When { Always, And, Or }
+
+pub struct Job { stages: Vec<Stage>, when: When, not: bool, background: bool, time: bool, text: str }
+
+priv struct Reader { s: str, at: u64 = 0, deep: u64 = 0, curly: u64 = 0 }
+
+pub fn parse(s: str) -> Vec<Job> fails { Wrong } {
+    let r = Reader { s: s.clone() }
+    let out = jobs(mut r)?
+    if r.at < s.len() {
+        let w = bare(r)
+        fail Wrong { at: r.at, why: if w.is_empty() { "there is a \"${s[r.at..std.text.next_grapheme(s, r.at)]}\" too many" } else { "\"$w\" has nothing to go with" } }
+    }
+    out
+}
+
+priv fn Reader.peek(r: Reader, n: u64 = 0) -> u8 { if r.at + n < r.s.len() { r.s.byte(r.at + n) } else { 0 } }
+
+priv fn blank(c: u8) -> bool { c == 32 || c == 9 || c == 13 }
+priv fn ends_word(c: u8) -> bool { c == 0 || blank(c) || c == 10 || c == 59 || c == 124 || c == 60 || c == 62 || c == 41 }
+pub fn name_byte(c: u8) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+pub fn is_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if !name_byte(s.byte(i)) { return false } }
+    true
+}
+
+/// Skips spaces, comments and escaped line ends.
+priv fn Reader.space(mut r: Reader) {
+    while true {
+        let c = r.peek()
+        if blank(c) { r.at += 1 }
+        else if c == 92 && r.peek(1) == 10 { r.at += 2 }
+        else if c == 35 { while r.at < r.s.len() && r.peek() != 10 { r.at += 1 } }
+        else { return }
+    }
+}
+
+priv fn Reader.space_and_lines(mut r: Reader) {
+    while true {
+        r.space()
+        if r.peek() == 10 || r.peek() == 59 { r.at += 1 } else { return }
+    }
+}
+
+/// The plain word that starts here, without moving. Empty if it has quotes or anything to expand.
+priv fn bare(r: Reader) -> str {
+    let i = r.at
+    while i < r.s.len() && !ends_word(r.s.byte(i)) && r.s.byte(i) != 38 {
+        let c = r.s.byte(i)
+        if c == 39 || c == 34 || c == 92 || c == 36 || c == 40 { return "" }
+        i += 1
+    }
+    r.s[r.at..i].clone()
+}
+
+priv fn jobs(mut r: Reader) -> Vec<Job> fails { Wrong } {
+    let out: Vec<Job> = []
+    r.deep += 1
+    if r.deep > 200 { fail Wrong { at: r.at, why: "this is nested too deeply" } }
+    while true {
+        r.space_and_lines()
+        if r.at >= r.s.len() || r.peek() == 41 { break }
+        let w = bare(r)
+        if w == "end" || w == "else" || w == "case" || w == "}" { break }
+        chain(mut r, mut out)?
+    }
+    r.deep -= 1
+    out
+}
+
+/// One statement, with any that `&&` and `||` join to it.
+priv fn chain(mut r: Reader, mut out: Vec<Job>) fails { Wrong } {
+    let when = When.Always
+    let w = bare(r)
+    if w == "and" || w == "or" {
+        when = if w == "and" { .And } else { .Or }
+        r.at += w.len()
+        r.space()
+    }
+    while true {
+        let j = job(mut r, when)?
+        let last = j.background
+        out.push(move j)
+        if last { return }
+        r.space()
+        if r.peek() == 38 && r.peek(1) == 38 { when = .And } else if r.peek() == 124 && r.peek(1) == 124 { when = .Or } else { break }
+        r.at += 2
+        r.space()
+        while r.peek() == 10 { r.at += 1; r.space() }
+        if r.at >= r.s.len() { fail Wrong { at: r.at, why: "a command is missing at the end", more: true } }
+    }
+    let c = r.peek()
+    if r.at < r.s.len() && c != 10 && c != 59 && c != 41 && !r.closes() { fail Wrong { at: r.at, why: "\"${r.s[r.at..std.text.next_grapheme(r.s, r.at)]}\" can't go here" } }
+}
+
+/// True at the "}" that ends a "{ }" block.
+priv fn Reader.closes(r: Reader) -> bool { r.curly > 0 && bare(r) == "}" }
+
+priv fn job(mut r: Reader, when: When) -> Job fails { Wrong } {
+    let from = r.at
+    let not = false
+    let time = false
+    while true {
+        let w = bare(r)
+        if w == "not" || w == "!" { not = !not } else if w == "time" { time = true } else { break }
+        r.at += w.len()
+        r.space()
+    }
+    let stages: Vec<Stage> = []
+    while true {
+        let s = stage(mut r)?
+        let more = s.pipe != .None
+        stages.push(move s)
+        if !more { break }
+        r.space()
+        while r.peek() == 10 { r.at += 1; r.space() }
+        if r.at >= r.s.len() { fail Wrong { at: r.at, why: "a command is missing after the \"|\"", more: true } }
+    }
+    let text = r.s[from..r.at].trim().clone()
+    let background = r.peek() == 38 && r.peek(1) != 38
+    if background { r.at += 1 }
+    Job { stages, when, not, background, time, text }
+}
+
+priv const OTHER_SHELLS: [(str, str); 12] = [
+    ("then", "blocks have no \"then\": write if CONDITION; COMMAND; end"), ("fi", "blocks close with \"end\", not \"fi\""),
+    ("do", "loops have no \"do\": write for x in LIST; COMMAND; end"), ("done", "loops close with \"end\", not \"done\""),
+    ("esac", "use \"switch\", \"case\" and \"end\""), ("elif", "use \"else if\""), ("until", "use \"while not\""),
+    ("[[", "use \"test\" or \"[\" instead of \"[[\""), ("local", "use \"set -l NAME VALUE\""), ("declare", "use \"set NAME VALUE\""),
+    ("typeset", "use \"set NAME VALUE\""), ("unset", "use \"set -e NAME\""),
+]
+
+priv fn stage(mut r: Reader) -> Stage fails { Wrong } {
+    let sets: Vec<(str, Word)> = []
+    let first = r.at
+    // NAME=value before a command is for that command only.
+    while true {
+        let i = r.at
+        while name_byte(if i < r.s.len() { r.s.byte(i) } else { 0 }) { i += 1 }
+        if i == r.at || i >= r.s.len() || r.s.byte(i) != 61 { break }
+        let name = r.s[r.at..i].clone()
+        r.at = i + 1
+        let value = if ends_word(r.peek()) { Word { parts: [] } } else { word(mut r)? }
+        sets.push((name, move value))
+        r.space()
+    }
+    let w = bare(r)
+    let start = r.at
+    for (bad, why) in OTHER_SHELLS { if w == bad { fail Wrong { at: r.at, why: why.clone() } } }
+    let redirects: Vec<Redirect> = []
+    let pipe = Pipe.None
+    let body: Option<Body> = .None
+    if w == "begin" || w == "{" {
+        r.at += w.len()
+        if w == "{" { r.curly += 1 }
+        let inner = jobs(mut r)?
+        close(mut r, start, if w == "{" { "}" } else { "end" })?
+        if w == "{" { r.curly -= 1 }
+        body = .Some(.Begin(move inner))
+    } else if w == "if" {
+        let arms: Vec<Arm> = []
+        let other: Vec<Job> = []
+        r.at += 2
+        while true {
+            let check = condition(mut r)?
+            let inner = jobs(mut r)?
+            arms.push(Arm { check, body: inner })
+            if bare(r) != "else" { break }
+            r.at += 4
+            r.space()
+            if bare(r) == "if" {
+                r.at += 2
+                continue
+            }
+            other = jobs(mut r)?
+            break
+        }
+        close(mut r, start, "end")?
+        body = .Some(.If { arms, other })
+    } else if w == "while" {
+        r.at += 5
+        let check = condition(mut r)?
+        let inner = jobs(mut r)?
+        close(mut r, start, "end")?
+        body = .Some(.While { check, body: inner })
+    } else if w == "for" {
+        r.at += 3
+        r.space()
+        let name = bare(r)
+        if !is_name(name) { fail Wrong { at: r.at, why: "\"for\" needs a variable name: for x in LIST" } }
+        r.at += name.len()
+        r.space()
+        if bare(r) != "in" { fail Wrong { at: r.at, why: "\"for\" needs \"in\": for $name in LIST" } }
+        r.at += 2
+        let words = rest(mut r)?
+        let inner = jobs(mut r)?
+        close(mut r, start, "end")?
+        body = .Some(.For { name, words, body: inner })
+    } else if w == "switch" {
+        r.at += 6
+        let words = rest(mut r)?
+        if words.len() != 1 { fail Wrong { at: r.at, why: "\"switch\" needs one word" } }
+        let word = words.pop() ?? Word { parts: [] }
+        let cases: Vec<Case> = []
+        r.space_and_lines()
+        while bare(r) == "case" {
+            r.at += 4
+            let list = rest(mut r)?
+            let inner = jobs(mut r)?
+            cases.push(Case { words: list, body: inner })
+        }
+        close(mut r, start, "end")?
+        body = .Some(.Switch { word, cases })
+    } else if w == "function" {
+        r.at += 8
+        let words = rest(mut r)?
+        if words.is_empty() { fail Wrong { at: r.at, why: "\"function\" needs a name" } }
+        if r.peek() == 10 || r.peek() == 59 { r.at += 1 }
+        let from = r.at
+        let _ = jobs(mut r)?
+        let text = r.s[from..r.at].clone()
+        close(mut r, start, "end")?
+        body = .Some(.Function { words, text })
+    }
+    let block = body is .Some(_)
+    let words: Vec<Word> = []
+    while true {
+        r.space()
+        let c = r.peek()
+        if r.at >= r.s.len() || c == 10 || c == 59 || c == 41 || r.closes() { break }
+        if c == 124 {
+            if r.peek(1) == 124 { break }
+            pipe = .Out
+            r.at += 1
+            break
+        }
+        if c == 38 {
+            if r.peek(1) == 124 {
+                pipe = .Both
+                r.at += 2
+                break
+            }
+            if r.peek(1) != 62 { break }
+        }
+        if redirect(mut r, mut redirects, mut pipe)? {
+            if pipe != .None { break }
+            continue
+        }
+        if block { fail Wrong { at: r.at, why: "nothing can follow \"end\" here but \";\" or \"|\"" } }
+        let at = r.at
+        let next = word(mut r)?
+        if words.is_empty() && r.peek() == 0 && at == r.at { fail Wrong { at, why: "this can't be read" } }
+        words.push(move next)
+    }
+    if !block && words.is_empty() {
+        if sets.len() > 0 { fail Wrong { at: first, why: "to set a variable, write: set ${sets[0].0} VALUE" } }
+        fail Wrong { at: r.at, why: "a command is missing here", more: r.at >= r.s.len() }
+    }
+    Stage { body: body ?? .Simple(words), sets, redirects, pipe }
+}
+
+/// The first statement after `if` or `while`, and any that start with `and` or `or`.
+priv fn condition(mut r: Reader) -> Vec<Job> fails { Wrong } {
+    let out: Vec<Job> = []
+    r.space()
+    if r.at >= r.s.len() || r.peek() == 10 || r.peek() == 59 { fail Wrong { at: r.at, why: "a condition is missing here", more: r.at >= r.s.len() } }
+    chain(mut r, mut out)?
+    while true {
+        let was = r.at
+        r.space_and_lines()
+        let w = bare(r)
+        if w != "and" && w != "or" {
+            r.at = was
+            return out
+        }
+        chain(mut r, mut out)?
+    }
+    out
+}
+
+priv fn close(mut r: Reader, start: u64, with: str) fails { Wrong } {
+    let open = r.s[start..r.s.len()]
+    let what = open[0..std.num.min(open.find(" ") ?? open.len(), open.find("\n") ?? open.len())]
+    if bare(r) != with { fail Wrong { at: r.at, why: "\"$what\" has no \"$with\"", more: r.at >= r.s.len() } }
+    r.at += with.len()
+}
+
+/// The words up to the end of the line.
+priv fn rest(mut r: Reader) -> Vec<Word> fails { Wrong } {
+    let out: Vec<Word> = []
+    while true {
+        r.space()
+        let c = r.peek()
+        if r.at >= r.s.len() || c == 10 || c == 59 { return out }
+        if ends_word(c) || c == 38 { fail Wrong { at: r.at, why: "\"${r.s[r.at..r.at + 1]}\" can't go here" } }
+        out.push(word(mut r)?)
+    }
+    out
+}
+
+/// Reads a redirect if there is one here. `2>|` and `>|` set `pipe`.
+priv fn redirect(mut r: Reader, mut out: Vec<Redirect>, mut pipe: Pipe) -> bool fails { Wrong } {
+    let i = r.at
+    let both = r.peek() == 38
+    if both { i += 1 }
+    while !both && i < r.s.len() && r.s.byte(i) >= 48 && r.s.byte(i) <= 57 { i += 1 }
+    if i >= r.s.len() || (r.s.byte(i) != 60 && r.s.byte(i) != 62) { return false }
+    let read = r.s.byte(i) == 60
+    let fd: i32 = if i == r.at || both { if read { 0 } else { 1 } } else { (std.num.parse_i64(r.s[r.at..i]) ?? 99).to_i32() }
+    if fd > 2 { fail Wrong { at: r.at, why: "only file descriptors 0, 1 and 2 can be redirected" } }
+    r.at = i + 1
+    let c = r.peek()
+    let way = if read { Way.Read } else { Way.Write }
+    if read && c == 60 { fail Wrong { at: r.at, why: "there is no \"<<\". Use: echo TEXT | COMMAND, or printf" } }
+    if c == 40 { fail Wrong { at: r.at, why: "there is no \"<( )\" or \">( )\"" } }
+    if !read && c == 62 { way = .Append; r.at += 1 }
+    else if !read && c == 124 {
+        r.at += 1
+        pipe = if fd == 2 { .Err } else { .Out }
+        return true
+    }
+    else if c == 63 { way = if read { .ReadIfThere } else { .WriteNew }; r.at += 1 }
+    else if c == 38 {
+        r.at += 1
+        if r.peek() == 45 {
+            r.at += 1
+            out.push(Redirect { fd, way: .Close, to: Word { parts: [] } })
+            return true
+        }
+        way = .Same
+    }
+    r.space()
+    if ends_word(r.peek()) || r.peek() == 38 { fail Wrong { at: r.at, why: "a file name is missing here", more: r.at >= r.s.len() } }
+    let to = word(mut r)?
+    out.push(Redirect { fd, way, to, both })
+    true
+}
+
+priv fn flush(mut parts: Vec<Part>, mut text: Vec<u8>, quoted: bool) {
+    if text.len() == 0 && !quoted { return }
+    parts.push(.Text { s: std.text.from_utf8(std.mem.replace(mut text, [])) ?? "", quoted })
+}
+
+priv fn word(mut r: Reader) -> Word fails { Wrong } { piece(mut r, false)? }
+
+/// A word, or one choice inside braces.
+priv fn piece(mut r: Reader, braced: bool) -> Word fails { Wrong } {
+    let parts: Vec<Part> = []
+    let text = Vec.new<u8>()
+    let start = r.at
+    let list = false
+    while r.at < r.s.len() {
+        let c = r.peek()
+        if braced && (c == 44 || c == 125) { break }
+        if (list || braced) && blank(c) && r.at + 1 < r.s.len() {
+            text.push(c)
+            r.at += 1
+            continue
+        }
+        if ends_word(c) { break }
+        if c == 38 && (ends_word(r.peek(1)) || r.peek(1) == 38) { break } // in the middle of a word it is only a letter
+        if c == 96 { fail Wrong { at: r.at, why: "backquotes aren't used here. Write (COMMAND) instead" } }
+        if c == 92 {
+            escape(mut r, mut text)?
+        } else if c == 39 {
+            flush(mut parts, mut text, false)
+            r.at += 1
+            while r.peek() != 39 {
+                if r.at >= r.s.len() { fail Wrong { at: r.at, why: "a ' is never closed", more: true } }
+                if r.peek() == 92 && (r.peek(1) == 39 || r.peek(1) == 92) { r.at += 1 }
+                text.push(r.peek())
+                r.at += 1
+            }
+            r.at += 1
+            flush(mut parts, mut text, true)
+        } else if c == 34 {
+            flush(mut parts, mut text, false)
+            r.at += 1
+            while r.peek() != 34 {
+                if r.at >= r.s.len() { fail Wrong { at: r.at, why: "a \" is never closed", more: true } }
+                let q = r.peek()
+                if q == 92 {
+                    let n = r.peek(1)
+                    if n == 34 || n == 36 || n == 92 { text.push(n); r.at += 2 }
+                    else if n == 10 { r.at += 2 }
+                    else { text.push(92); r.at += 1 }
+                } else if q == 36 {
+                    flush(mut parts, mut text, true)
+                    parts.push(dollar(mut r, true)?)
+                } else {
+                    text.push(q)
+                    r.at += 1
+                }
+            }
+            r.at += 1
+            flush(mut parts, mut text, true)
+        } else if c == 36 {
+            flush(mut parts, mut text, false)
+            parts.push(dollar(mut r, false)?)
+        } else if c == 40 {
+            flush(mut parts, mut text, false)
+            if r.peek(1) == 41 && !parts.is_empty() { fail Wrong { at: r.at, why: "to make a function, write: function NAME; COMMAND; end" } }
+            parts.push(substitution(mut r, false)?)
+        } else if c == 42 {
+            flush(mut parts, mut text, false)
+            r.at += 1
+            if r.peek() == 42 {
+                while r.peek() == 42 { r.at += 1 }
+                parts.push(.StarStar)
+            } else {
+                parts.push(.Star)
+            }
+        } else if c == 126 && r.at == start && !braced {
+            r.at += 1
+            if ends_word(r.peek()) || r.peek() == 47 { parts.push(.Home) } else { fail Wrong { at: start, why: "\"~\" works only for your own home folder. Quote it if you mean the character" } }
+        } else if c == 123 {
+            flush(mut parts, mut text, false)
+            braces(mut r, mut parts)?
+        } else {
+            // "x[1 2]" is one word, spaces and all.
+            if c == 91 && r.at > start && !braced { list = true } else if c == 93 { list = false }
+            text.push(c)
+            r.at += 1
+        }
+    }
+    flush(mut parts, mut text, false)
+    Word { parts }
+}
+
+/// `{a,b}` is a choice. Braces with no comma are only characters, as in `{}` for find, except around a variable.
+priv fn braces(mut r: Reader, mut parts: Vec<Part>) fails { Wrong } {
+    let start = r.at
+    let items: Vec<Word> = []
+    r.at += 1
+    while true {
+        items.push(piece(mut r, true)?)
+        if r.peek() == 44 { r.at += 1; continue }
+        if r.peek() != 125 { fail Wrong { at: start, why: "a \"{\" is never closed", more: r.at >= r.s.len() } }
+        r.at += 1
+        break
+    }
+    if items.len() > 1 || (items[0].parts.len() == 1 && items[0].parts[0] is .Var { .. }) {
+        for w in mut items { trim(mut w) }
+        parts.push(.Brace(move items))
+        return
+    }
+    parts.push(.Text { s: "{", quoted: false })
+    for w in move items { for p in move w.parts { parts.push(move p) } }
+    parts.push(.Text { s: "}", quoted: false })
+}
+
+/// "{a, b}" is the same as "{a,b}".
+priv fn trim(mut w: Word) {
+    let n = w.parts.len()
+    if n == 0 { return }
+    if w.parts[0] is .Text { s, quoted } && !quoted { w.parts[0] = .Text { s: s.trim_start().clone(), quoted } }
+    if w.parts[n - 1] is .Text { s, quoted } && !quoted { w.parts[n - 1] = .Text { s: s.trim_end().clone(), quoted } }
+}
+
+priv fn dollar(mut r: Reader, quoted: bool) -> Part fails { Wrong } {
+    let at = r.at
+    let depth: u64 = 0
+    while r.peek() == 36 { depth += 1; r.at += 1 }
+    let c = r.peek()
+    if c == 40 {
+        if r.peek(1) == 40 { fail Wrong { at, why: "for sums, use (math \"1 + 2\")" } }
+        return substitution(mut r, quoted)?
+    }
+    if c == 123 { fail Wrong { at, why: "there is no \"$${ }\". Write \"$$NAME\", or {$$NAME} to join it to text" } }
+    if c == 63 { fail Wrong { at, why: "the last status is $$status, not $$?" } }
+    if c == 33 { fail Wrong { at, why: "the last background process is $$last_pid, not $$!" } }
+    if c == 36 { fail Wrong { at, why: "this shell's process is $$fish_pid" } }
+    if c == 64 || c == 42 || c == 35 { fail Wrong { at, why: "a function's arguments are $$argv, and (count $$argv) says how many" } }
+    let from = r.at
+    while name_byte(r.peek()) { r.at += 1 }
+    if r.at == from { fail Wrong { at, why: "a \"$$\" needs a variable name after it. Write \\$$ if you mean the character" } }
+    let name = r.s[from..r.at].clone()
+    let slice = ranges(mut r)?
+    .Var { name, depth, slice, quoted }
+}
+
+priv fn substitution(mut r: Reader, quoted: bool) -> Part fails { Wrong } {
+    let start = r.at
+    r.at += 1
+    let body = jobs(mut r)?
+    if r.peek() != 41 {
+        if r.at < r.s.len() { fail Wrong { at: r.at, why: "\"${bare(r)}\" has nothing to go with" } }
+        fail Wrong { at: start, why: "a \"(\" is never closed", more: true }
+    }
+    r.at += 1
+    let slice = ranges(mut r)?
+    .Sub { body, slice, quoted }
+}
+
+/// `[1]`, `[2..3]` or `[1 3]` straight after a variable or a substitution.
+priv fn ranges(mut r: Reader) -> Option<Vec<Range>> fails { Wrong } {
+    if r.peek() != 91 { return .None }
+    let start = r.at
+    r.at += 1
+    let out: Vec<Range> = []
+    while true {
+        while blank(r.peek()) { r.at += 1 }
+        if r.peek() == 93 { r.at += 1; break }
+        if r.at >= r.s.len() { fail Wrong { at: start, why: "a \"[\" is never closed", more: true } }
+        let from = index(mut r)?
+        if r.peek() == 46 && r.peek(1) == 46 {
+            r.at += 2
+            let to = index(mut r)?
+            out.push(Range { from, to, single: false })
+        } else if from is .None {
+            fail Wrong { at: r.at, why: "a position in a list has to be a number, such as [1] or [2..-1]" }
+        } else {
+            out.push(Range { from, to: .None, single: true })
+        }
+    }
+    .Some(out)
+}
+
+priv fn index(mut r: Reader) -> Option<Word> fails { Wrong } {
+    let c = r.peek()
+    if c == 36 { return .Some(Word { parts: [dollar(mut r, false)?] }) }
+    if c == 40 { return .Some(Word { parts: [substitution(mut r, false)?] }) }
+    let from = r.at
+    if c == 45 { r.at += 1 }
+    while r.peek() >= 48 && r.peek() <= 57 { r.at += 1 }
+    if r.at == from { return .None }
+    .Some(Word { parts: [.Text { s: r.s[from..r.at].clone(), quoted: false }] })
+}
+
+pub fn hex(c: u8) -> Option<u32> {
+    if c >= 48 && c <= 57 { .Some((c - 48).to_u32()) } else if c >= 97 && c <= 102 { .Some((c - 87).to_u32()) } else if c >= 65 && c <= 70 { .Some((c - 55).to_u32()) } else { .None }
+}
+
+/// A backslash outside quotes.
+priv fn escape(mut r: Reader, mut text: Vec<u8>) fails { Wrong } {
+    let at = r.at
+    r.at += 1
+    if r.at >= r.s.len() { fail Wrong { at, why: "there is nothing after the \"\\\"", more: true } }
+    let c = r.peek()
+    r.at += 1
+    let plain: u8 = match c { 110 => 10, 116 => 9, 97 => 7, 98 => 8, 101 => 27, 102 => 12, 114 => 13, 118 => 11, _ => 0 }
+    if plain != 0 { text.push(plain); return }
+    if c == 10 { return }
+    let most: u64 = match c { 120 => 2, 88 => 2, 117 => 4, 85 => 8, _ => 0 }
+    if most == 0 { text.push(c); return }
+    let v: u32 = 0
+    let n: u64 = 0
+    while n < most && hex(r.peek()) is .Some(d) { v = v * 16 + d; r.at += 1; n += 1 }
+    if n == 0 { fail Wrong { at, why: "digits are missing after this" } }
+    if std.text.Char.check(v) is .Some(ch) && v != 0 && (v < 128 || c == 117 || c == 85) {
+        let s = ""
+        std.text.push_char(mut s, ch)
+        text.push_bytes(std.bytes.of_str(s))
+    } else { fail Wrong { at, why: "this isn't a character" } }
+}

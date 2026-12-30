@@ -1,0 +1,681 @@
+echo hello world
+%%
+echo 'a b' "c d" e\ f
+%%
+set x a b c; echo $x; echo "$x"; count $x; echo $x[2] $x[-1] $x[2..3] $x[-1..1] $x[9]
+%%
+set x a b; set y 1 2; echo $x$y; echo $x{1,2}; echo {a,b}$y; echo $x(echo 1\n2)
+%%
+set x a b; echo x$x; echo "x$x"; echo $x[1]z
+%%
+echo {a,b}{1,2} a{,b} {} {a} {a,{b,c}}d
+%%
+echo *.txt; echo **.txt; echo s*; echo */; echo **/d.txt; echo sub/*
+%%
+echo nope*
+%%
+set l nope*; count $l
+%%
+for f in nope*; echo $f; end; echo done
+%%
+echo ~; echo ~/x; echo a~ "~"
+%%
+set v b; set b deep; echo $$v
+%%
+true; and echo yes; or echo no
+%%
+false; and echo yes; or echo no
+%%
+false || echo no && echo then
+%%
+not true; echo $status; ! false; echo $status
+%%
+if test 1 = 1; echo a; else; echo b; end
+%%
+if false; echo a; else if true; echo b; else; echo c; end
+%%
+if true; and false; echo a; else; echo b; end
+%%
+if false; end; echo $status
+%%
+for i in 1 2 3; test $i = 2; and continue; echo $i; end; echo $i
+%%
+for i in 1 2 3; test $i = 2; and break; echo $i; end
+%%
+set i 0; while test $i -lt 3; set i (math $i + 1); echo $i; end
+%%
+switch foo; case bar; echo 1; case 'f*'; echo 2; case '*'; echo 3; end
+%%
+switch foo; case bar baz; echo 1; end; echo $status
+%%
+function f -a x y; echo $x-$y-$argv; end; f 1 2 3
+%%
+function f; echo $argv[1]; return 3; echo no; end; f q; echo $status
+%%
+function f; set -l z 1; echo $z; end; set z 9; f; echo $z
+%%
+function f; set z 1; end; f; echo [$z]
+%%
+function f; set z 1; end; set z 9; f; echo $z
+%%
+function f; set -g z 1; end; f; echo $z
+%%
+set -l q 1; begin; set -l q 2; echo $q; end; echo $q
+%%
+begin; set -l q 2; end; echo [$q]
+%%
+set -lx E 1; function f; echo $E; end; f; sh -c 'echo $E'
+%%
+set -l e 1; function f; echo "[$e]"; end; f
+%%
+X=1 sh -c 'echo $X'; echo "[$X]"
+%%
+X=1 Y=2 sh -c 'echo $X$Y'
+%%
+A=1 begin; echo $A; end
+%%
+echo a | cat; echo b | tr b c | cat
+%%
+echo a | read x; echo $x
+%%
+printf 'a b\nc d\n' | while read p q; echo $q$p; end; echo $p
+%%
+printf 'a:b:c\n' | read -d : x y; echo $x $y
+%%
+echo a b c | read -a l; count $l
+%%
+echo a b c | read x y; echo "$y"
+%%
+echo "  a   b  " | read x; echo "[$x]"
+%%
+read x < a.txt; echo $x
+%%
+read x < /dev/null; echo $status
+%%
+echo hi > o; cat o; echo ho >> o; cat o; cat < o
+%%
+echo hi >&2
+%%
+sh -c 'echo o; echo e >&2' 2>&1 | cat
+%%
+sh -c 'echo o; echo e >&2' &| cat
+%%
+sh -c 'echo o; echo e >&2' &> o; cat o
+%%
+sh -c 'echo o; echo e >&2' 2> o; cat o
+%%
+sh -c 'echo o; echo e >&2' 2>| tr e x
+%%
+echo a >? a.txt; echo $status
+%%
+cat < nope; echo $status
+%%
+cat <? nope; echo $status
+%%
+begin; echo a; echo b; end > o; cat o
+%%
+true | false; echo $status $pipestatus
+%%
+false | true | sh -c 'exit 3'; echo $pipestatus
+%%
+false; echo $status; echo $status
+%%
+set x (false); echo $status
+%%
+set x (sh -c 'exit 4'); echo $status
+%%
+echo (false); echo $status
+%%
+set x 1; echo $status; false; set x 2; echo $status
+%%
+nosuchcmd; echo $status
+%%
+./a.txt; echo $status
+%%
+./sub; pwd
+%%
+sub/; pwd
+%%
+$nope; echo $status
+%%
+cd sub; pwd; cd ..; pwd; cd -; pwd; cd -; pwd
+%%
+cd sub; cd deep; cd ../..; prevd; pwd; prevd; pwd; nextd; pwd
+%%
+cd nope; echo $status
+%%
+cd /usr/bin/..; pwd; echo $PWD; sh -c 'echo $PWD'
+%%
+cd /tmp; pwd; cd; pwd
+%%
+pushd sub; pwd; popd; pwd; echo $status
+%%
+string length abc 'a b' ''; string length ''; echo $status
+%%
+string upper abc; echo $status; string upper ABC; echo $status; string lower ABC É
+%%
+string trim '  a  ' b; string trim -l '  a '; string trim -r ' a  ' | cat -e; string trim -c xy xyaxy
+%%
+string split , a,b,c; string split , abc; echo $status; string split -m1 , a,b,c; string split -r -m1 , a,b,c; string split -n , a,,b; string split '' abc
+%%
+string split -f 2 , a,b,c; string split -f 2-3 , a,b,c; string split -f 5 , a; echo $status
+%%
+string join , a b c; string join , a; echo $status; echo a\nb | string join +
+%%
+string replace a b banana; string replace -a a b banana; string replace x y banana; echo $status; string replace -f x y banana; string replace -i A b banana
+%%
+string match 'a*' abc bcd; echo $status; string match b abc; echo $status; string match -e b abc; string match -v 'a*' abc bcd; string match -i 'A*' abc; string match -q 'a*' abc; echo $status
+%%
+string match 'a*c' a/b/c; string match '*' ''; echo $status
+%%
+string sub -s 2 abcd; string sub -s 2 -l 2 abcd; string sub -s -2 abcd; string sub -e 2 abcd; string sub -e -1 abcd; string sub -l 2 abcd
+%%
+string repeat -n 3 ab; string repeat 3 ab; string repeat -n 0 ab; echo $status; string repeat -m 5 ab; string repeat -n 3 -m 5 ab
+%%
+string pad -w 6 abc; string pad -r -w 6 abc | cat -e; string pad -c - -w 6 abc; string pad a bbb
+%%
+string escape 'a b' "it's" a '' 'x$y' '*' a:b/c-d.e_f
+%%
+printf 'a\nb\n\n' | string collect; count (printf 'a\nb\n\n' | string collect); count (printf 'a\nb\n')
+%%
+math 1 + 1; math 10/3; math 2/3; math 2^10; math 7 % 3; math -7 % 3; math '(1+2)*3'; math 1.50 + 1; math -s0 7/2; math -s2 10/3; math 1e3; math 0.1+0.2
+%%
+math 1/0; echo $status
+%%
+math 1 +; echo $status
+%%
+count; echo $status; count a b; contains b a b; echo $status; contains -i b a b; contains z a; echo $status
+%%
+eval echo a b; eval 'set x 5'; echo $x; eval 'false'; echo $status
+%%
+echo -n a; echo b; echo -e 'a\tb'; echo -s a b; echo -- a; echo - a; echo -x
+%%
+echo a\tb\x41\u00e9
+%%
+echo "a\nb\"c\$d\\e"
+%%
+echo 'a\nb\'c\\d'
+%%
+echo a#b; echo a # b
+%%
+echo "a
+b"
+%%
+echo a \
+ b
+%%
+echo "$(echo a\nb)c"; echo "x$(echo a b)y"; echo "(echo a)"
+%%
+echo (echo a\nb)[2]; echo (seq 5)[2..4]; echo $(seq 3)
+%%
+set x (seq 5); set -e x[2]; echo $x; set x[1] z; echo $x; set x[1 2] p q; echo $x; set -e x; echo [$x]; set -e x; echo $status
+%%
+set x b; set -a x c; set -p x a; echo $x; set -q x; echo $status; set -q x nope nope2; echo $status; set -q x[3]; echo $status; set -q x[4]; echo $status
+%%
+set -x L a b c; sh -c 'echo $L'; set -x MYPATH a b; sh -c 'echo $MYPATH'; echo $MYPATH; echo "$MYPATH"
+%%
+set MYPATH a:b:c; count $MYPATH; echo $PATH; echo "$PATH"
+%%
+set 1x 2; echo $status; set a-b 2; echo $status; set status 3; echo $status
+%%
+set x 1 2; for y in $x; set -a z $y; end; echo $z
+%%
+alias; alias a='echo b'; alias
+%%
+functions -q nope; echo $status; function a; end; functions -q a; echo $status; functions -e a; functions -q a; echo $status
+%%
+type nope; echo $status
+%%
+command ls a.txt; builtin echo x
+%%
+source a.txt; echo $status
+%%
+echo 'set s 1; echo $argv; return 4' > s; source s p q; echo $status $s
+%%
+echo 'set -l s 1' > s; source s; echo [$s]
+%%
+echo 'echo a' | source
+%%
+sh -c 'exit 7'; or echo $status
+%%
+sh -c 'kill -TERM $$'; echo $status
+%%
+exit 5; echo no
+%%
+return 3; echo no
+%%
+begin; exit 4; end; echo no
+%%
+exec sh -c 'exit 6'; echo no
+%%
+sleep 0.05 & wait; echo $status
+%%
+sh -c 'exit 3' & wait $last_pid; echo $status
+%%
+seq 3 | for i in 1 2; read x; echo $i$x; end; echo $x
+%%
+seq 5 | begin; read a; read b; cat; end; echo $a$b
+%%
+function f; cat | string upper; end; echo abc | f
+%%
+function f; while read l; echo "<$l>"; end; end; seq 2 | f | cat
+%%
+function f; echo a; echo b >&2; end; f 2>/dev/null; f >/dev/null 2>&1
+%%
+time true 2>/dev/null
+%%
+echo a=b x=1; test a = b; echo $status; [ a = a ]; echo $status
+%%
+umask; umask 077; umask
+%%
+if set -q SPACED; echo $SPACED; count $SPACED; end
+%%
+function r; if test $argv[1] -gt 0; echo $argv[1]; r (math $argv[1] - 1); end; end; r 3
+%%
+for i in (seq 3); for j in a b; test $j = b; and break; echo $i$j; end; end
+%%
+while true; break; end; echo $status
+%%
+while true; false; break; end; echo $status
+%%
+echo a; ; echo b
+%%
+; echo a
+%%
+{ echo a; echo b } | cat
+%%
+echo 1 2 3 | tr ' ' '\n' | while read n; math $n \* 2; end
+%%
+set a 1; set b 2; echo {$a,$b}x {$a}y
+%%
+set x a b; echo (string upper $x); echo pre(string upper $x)post
+%%
+echo a&b; echo a&&echo b
+%%
+test -f a.txt && echo there; test -d a.txt || echo notdir
+%%
+echo "
+" | count
+%%
+echo é 日本 "$HOME"
+%%
+random choice a; count (random)
+%%
+abbr -a gs git status; abbr --list; abbr -q gs; echo $status; abbr -e gs; abbr -q gs; echo $status; abbr -a l ls; abbr
+%%
+echo a >o 2>&1 b; cat o
+%%
+cat a.txt | head -1 | string split ' '
+%%
+yes | head -2
+%%
+seq 100000 | tail -1
+%%
+begin; seq 3; end | tail -1
+%%
+set -g x 1; begin; set -l x 2; set -g x 3; echo $x; end; echo $x
+%%
+function f; echo (count $argv); end; f; f '' ; f a 'b c'
+%%
+echo $x[1; echo a
+%%
+echo (; echo a
+%%
+set x; count $x; echo "[$x]" a$x'b'
+%%
+set -x X 1; set -u X; sh -c 'echo "[$X]"'; set X 1; set -x X; sh -c 'echo "[$X]"'; echo "[$X]"
+%%
+export Q=1; sh -c 'echo $Q'; export Q; sh -c 'echo $Q'
+%%
+echo {1..3}
+%%
+echo a{b c}
+%%
+echo $argv; echo $nope[1]; echo "$nope[1]"
+%%
+echo ?; echo [a]; echo a[1]
+%%
+not false; and echo ok
+%%
+! true; or echo ok
+%%
+begin; false; end; echo $status; begin; end; echo $status
+%%
+echo x | begin; cat; echo y; end | cat
+%%
+ls nope 2>/dev/null; or echo missing
+%%
+set f a.txt; cat $f | wc -l | string trim
+%%
+find . -name '*.txt' | sort
+%%
+find . -name a.txt -exec echo {} \;
+%%
+git --version | string match 'git*' | count
+%%
+echo a
+echo b\
+c
+if true # hi
+  echo c # x
+end
+echo a |
+  cat
+true &&
+  echo d
+for x in 1 2
+echo $x; end
+echo "a\
+b"
+echo x; # c
+%%
+echo a | begin; count; end; for i in 1 2; count x; end < a.txt; function g; count x; end; echo q | g
+%%
+set x 1 2 3; set x[2..3] a b; echo $x; set x[5] e; count $x; echo "$x"; set -e x[1..2]; count $x
+%%
+function f; set -l a $argv; for i in $a; switch $i; case 1; echo one; case 2 3; echo $i; case "*"; return 9; end; end; end; f 1 2 3; echo $status; f 4; echo $status
+%%
+function outer; set -l v 1; function inner; echo "[$v]"; end; inner; echo $v; end; outer; inner
+%%
+set -g v 1; function f; set -l v 2; g; echo $v; end; function g; set v 3; end; f; echo $v
+%%
+set v 1; begin; set v 2; set -l w 3; end; echo $v [$w]
+%%
+if test -d sub; cd sub; end; pwd; for f in *; echo $f; end
+%%
+for f in **.txt; string replace .txt .md $f; end
+%%
+set files *.txt; for f in $files; set n (cat $f | wc -l | string trim); echo "$f: $n"; end
+%%
+cat a.txt b.txt | sort | uniq -c | string trim | sort -rn | head -1
+%%
+while read -l line; echo "- $line"; end < a.txt
+%%
+set -l t (mktemp -d); test -d $t; and echo ok; rm -r $t
+%%
+echo $x$nope; echo a$nope; echo "a$nope"; echo $nope"b"; echo (echo -n) x; echo a(true)b
+%%
+false; if true; end; echo $status; false; for i in 1; end; echo $status; false; switch a; end; echo $status; false; begin; echo $status; end
+%%
+function f; echo $status; end; false; f
+%%
+false; echo (echo $status) $status
+%%
+false; set x (echo a); echo $status; true; set x (false); echo $status; set x (false)(true); echo $status
+%%
+echo a; exit; echo b
+%%
+false; exit; echo b
+%%
+true && false || echo x; and echo y
+%%
+echo 'a'b\"c\"; echo a'$HOME'; echo \$HOME \"\\\$HOME\" '\n'
+%%
+echo "it's"; echo \'; echo "\e" | cat -v; echo \e | cat -v; echo \x01 | cat -v; echo \u65e5
+%%
+env A=1 sh -c "echo \$A"; env | grep SPACED; set -e SPACED; env | grep SPACED; echo $status
+%%
+ls a.txt nope 2>&1 >/dev/null | wc -l | string trim
+%%
+echo a > /nope/x; echo $status
+%%
+cat a.txt > sub; echo $status
+%%
+echo a | tee o | cat; cat o
+%%
+sh -c "exit 2" | cat; echo $status $pipestatus
+%%
+cat a.txt | read -l x; echo $x
+%%
+begin; echo a; end > o; begin; echo b; end >> o; cat < o | string upper
+%%
+function f; echo in; end; f > o; cat o; f | string upper; set x (f); echo $x
+%%
+function ll --wraps ls; ls $argv; end; ll a.txt
+%%
+function f --argument-names a b; echo $a,$b; end; f 1
+%%
+function count_to; for i in (seq $argv[1]); echo $i; end; end; count_to 3 | tail -1; count_to 2
+%%
+set PATH $PATH /nope; echo $PATH[-1]; set -gx PATH /x $PATH; sh -c "/bin/echo \$PATH"
+%%
+set -x A 1; begin; set -lx A 2; sh -c "echo \$A"; end; sh -c "echo \$A"
+%%
+string split ": " "a: b"; string split -- - a-b; string join -- - a b; string match -- "-*" -x; string trim -- " -a "
+%%
+string upper < a.txt; string length < a.txt; string split " " < a.txt; cat a.txt | string sub -l 2
+%%
+set x a b c; echo $x[(count $x)]; set i 2; echo $x[$i]; echo $x[$i..-1]; echo $x[(math 1 + 1)]; echo $x[1 1 3]
+%%
+echo $x[0]; echo $status
+%%
+set x a b c; echo $x[3..1] $x[..2] $x[2..]; echo $x[5..6] $x[-9]; echo $x[2..9]; echo $x[-2..-1]
+%%
+echo a|cat;echo b|cat
+%%
+echo a>o;cat<o
+%%
+echo $HOME/a "$HOME"/b
+%%
+not echo a; echo $status; not not false; echo $status
+%%
+echo time; echo if; echo end; echo "end"
+%%
+test "" ; echo $status; test -z ""; echo $status; test 1 -lt 2 -a 2 -lt 3; echo $status
+%%
+sleep 0.05 &; echo a; jobs -q; echo $status; wait; jobs -q; echo $status
+%%
+sleep 0.01 & sleep 0.01 & wait; echo done
+%%
+cd sub/deep; cd ../../sub; dirs; pushd deep; dirs; popd; dirs
+%%
+cd sub; cd -; echo $status; cd a.txt; echo $status; cd sub sub; echo $status
+%%
+alias g="git --version"; g | string match -q "git*"; echo $status
+%%
+alias x "echo a; echo"; x b
+%%
+alias e="echo \"a b\""; e c
+%%
+ls *.nope; echo after
+%%
+set a *.nope *.txt; echo $a
+%%
+ls -d *.nope *.txt
+%%
+echo s[p]* "*" \* a\*
+%%
+eval "echo (echo hi) \$HOME"; eval false; or echo f
+%%
+eval "exit 3"; echo no
+%%
+source nope; echo $status
+%%
+printf "%s\n" a b; printf "%d-%s\n" 1 x; printf "a\tb\n"
+%%
+math "1 + (2"; echo $status
+%%
+math "sin(pi/2) + cos 0"; math "log2(8)"; math "ln(e)"; math 1_000 + 1; math 5 % 0; echo $status
+%%
+math 1.0; math 0.1 \* 3; math 1e-3; math 22 / 7; math -s4 22 / 7; math -s0 -7/2; math 9 - 10; math " 3 - -2 "; math 10000000 \* 10000000
+%%
+echo é | string length; string sub -s 2 日本語; string upper é; string pad -w 5 日
+%%
+echo a; return; echo b
+%%
+false; return
+%%
+if echo a | grep -q a; echo yes; end; if not echo a | grep -q b; echo yes2; end
+%%
+while test (count $l) -lt 3; set -a l x; end; echo $l
+%%
+function f; test $argv[1] = 0; and return 7; f (math $argv[1] - 1); end; f 3; echo $status
+%%
+echo $status[1] $pipestatus[1]
+%%
+set -q HOME; and echo set; set -q HOME[2]; or echo single; set -qx HOME; echo $status; set -ql HOME; echo $status
+%%
+set -n | string match HOME; set -x | string match -e HOME | string replace -a / _ | count
+%%
+set x "a b" c; set | string match "x *"
+%%
+string; echo $status
+%%
+string nope; echo $status
+%%
+string match; echo $status
+%%
+function; end; echo $status
+%%
+function f -z; end; echo $status
+%%
+function f g; end; echo $status
+%%
+exec nosuch; echo $status
+%%
+exec echo hi
+%%
+set c echo; $c hi; set c echo a; $c b
+%%
+"echo" a; ec"ho" b
+%%
+~; pwd
+%%
+./sub/; pwd
+%%
+..; pwd
+%%
+echo a >&3
+%%
+echo a > (echo o); cat o
+%%
+echo a > o p; cat o
+%%
+cat < (echo a.txt) | count
+%%
+cat a.txt >/dev/null 2>/dev/null </dev/null; echo $status
+%%
+sh -c "echo a; exit 1" && echo no || echo yes
+%%
+sh -c "cat" < a.txt | string replace one 1
+%%
+yes | head -1000 | count
+%%
+seq 200000 | string match "*9" | count
+%%
+set -l x (cat a.txt); count $x; echo $x[2]; set y (cat a.txt | string collect); count $y
+%%
+pwd; cd sub; sh -c pwd; sh -c "echo \$OLDPWD"
+%%
+if true
+  # only a comment
+end
+echo $status
+%%
+switch b
+  case a
+    echo A
+  case b
+    echo B
+end
+%%
+echo a;
+
+
+echo b
+%%
+function f
+    set -l n $argv[1]
+    if test $n -le 1
+        echo 1
+        return
+    end
+    math $n \* (f (math $n - 1))
+end
+f 5
+%%
+echo {a,b}/{c,d}.{x,y}; echo {1,2}{,3}; echo a{,}b; echo {a,,b} | count; echo pre{a}post {a}{b}
+%%
+echo {a,"b c",d\,e}
+%%
+set x a b; echo {$x}z {$x[1]}y "{$x}"
+%%
+mkdir -p p/{a,b}/{c,d}; echo p/*/*
+%%
+echo a; # b; echo c
+%%
+echo "#" \# a#
+%%
+#
+%%
+echo a &&; echo b
+%%
+echo a | | cat
+%%
+| cat
+%%
+echo )
+%%
+echo a; end
+%%
+if true; echo a
+%%
+echo "a
+%%
+case a
+%%
+else
+%%
+for x; end
+%%
+for 1x in a; echo $1x; end
+%%
+while; end
+%%
+echo $
+%%
+echo "$"
+%%
+echo a$ b
+%%
+echo $$
+%%
+echo ${HOME}
+%%
+echo $(
+%%
+if; end
+%%
+and echo a
+%%
+or echo a
+%%
+time
+%%
+X=1
+%%
+X=1; echo $X
+%%
+echo a > 
+%%
+echo a < < b
+%%
+cat a.txt | while read l; echo "<$l>"; end | head -1
+%%
+begin; echo a; echo b >&2; end 2>| cat
+%%
+begin; read x; echo [$x]; cat; end < a.txt | tail -1
+%%
+function f; echo $argv; return 3; end; f a b | cat; echo $status $pipestatus
+%%
+for i in 1 2 3; echo $i; end | sort -r | head -1
+%%
+begin; set z 1; echo x; end | cat; echo $z
+%%
+if true; echo a; end > o | cat; cat o
+%%
+function f; echo a | cat; echo b | string upper | cat; end; f | sort -r | cat
+%%
+set x (for i in 1 2; echo $i; end | cat); count $x
+%%
+seq 3 | begin; read a; for i in 1 2; read b; echo $a$b; end; end | tr 1 9

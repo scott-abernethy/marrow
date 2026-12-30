@@ -4,11 +4,12 @@ Package {
     entry: "marrow.main"
     ffi: Ffi {
         symbols: ["marrow_*"]
-        macos: Link { c_sources: ["native.c"] }
-        linux: Link { c_sources: ["native.c"] }
+        macos: Link { c_sources: ["native.c", "shell.c"] }
+        linux: Link { c_sources: ["native.c", "shell.c"] }
     }
     deps: [
         Dep { name: "core" }
+        Dep { name: "lang" }
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
         Dep { name: "vt", source: .Blood }
         Dep { name: "pty", source: .Blood, allow_ffi: true }

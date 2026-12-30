@@ -13,6 +13,8 @@ MARROW_PROMPT=flesh app/build/marrow
 
 This doesn't change your installed Marrow, but the two share saved commands. To use it in every window, see [settings](step-2.md#settings).
 
+There is also a prototype that runs lines [in a shell of Marrow's own](flesh-shell.md), without fish.
+
 **Lines are fish, not zsh.** They use fish's syntax and your fish startup files, so aliases and functions from `.zshrc` aren't there.
 
 | Key | What it does |
@@ -145,6 +147,8 @@ A shell does two jobs: the part you type into, and the part that understands and
 | A full Marrow shell | Marrow | Marrow | Marrow |
 
 **It can be a stopping point or a step.** A full shell would keep everything built here and change only the last column. That column is the most work and gains the least, because existing shells already do it well and commands copied from the web expect them. We would go further only for something they can't do, such as passing tables between commands.
+
+**Update, 30 December 2026:** using `flesh` showed a reason sooner than expected. `set FOO bar` on one line is gone by the next, because no shell will hand over its whole session. So there is now [a prototype of the last row](flesh-shell.md).
 
 ## How to decide
 

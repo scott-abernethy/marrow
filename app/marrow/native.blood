@@ -27,6 +27,28 @@ pub extern service Native {
     fn icon(path: [u8]) = "marrow_icon"
     fn search(path: [u8], words: [u8]) -> i32 = "marrow_search"
     fn still() -> i32 = "marrow_still"
+    // For flesh's own shell: see shell.c.
+    fn sh_start(jobs: i32) -> i32 = "marrow_sh_start"
+    fn sh_broke() -> i32 = "marrow_sh_broke"
+    fn sh_exec(mut args: [u8], mut env: [u8], i: i32, o: i32, e: i32, group: i32, front: i32) -> i32 = "marrow_sh_exec"
+    fn sh_wait(pid: i32, hang: i32) -> i32 = "marrow_sh_wait"
+    fn sh_front(group: i32) = "marrow_sh_front"
+    fn sh_signal(group: i32, sig: i32) = "marrow_sh_signal"
+    fn sh_modes(what: i32) = "marrow_sh_modes"
+    fn sh_open(path: [u8], how: i32) -> i32 = "marrow_sh_open"
+    fn sh_temp(dir: [u8]) -> i32 = "marrow_sh_temp"
+    fn sh_rewind(fd: i32) = "marrow_sh_rewind"
+    fn sh_pipe(mut from: i32, mut to: i32) -> i32 = "marrow_sh_pipe"
+    fn sh_read(fd: i32, mut into: [u8]) -> i64 = "marrow_sh_read"
+    fn sh_write(fd: i32, bytes: [u8]) -> i32 = "marrow_sh_write"
+    fn sh_unread(fd: i32) -> i32 = "marrow_sh_unread"
+    fn sh_tty(fd: i32) -> i32 = "marrow_sh_tty"
+    fn sh_keys(fd: i32, on: i32) = "marrow_sh_keys"
+    fn sh_chdir(path: [u8]) -> i32 = "marrow_sh_chdir"
+    fn sh_look(path: [u8]) -> i32 = "marrow_sh_look"
+    fn sh_mask(mask: i32) -> i32 = "marrow_sh_mask"
+    fn sh_pid() -> i32 = "marrow_sh_pid"
+    fn sh_leave(status: i32) = "marrow_sh_leave"
 }
 
 fn cstr(s: str) -> Vec<u8> {

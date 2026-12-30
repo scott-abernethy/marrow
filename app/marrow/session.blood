@@ -196,7 +196,7 @@ fn App.line(mut app: App, home: u64, n: u64, private: bool, changed: bool, cwd: 
 fn App.ended(mut app: App, i: u64, status: i64, changed: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
     if app.terms[i].phase != .Running { return }
     if app.flesh.on {
-        app.flesh_ended(i, status)
+        app.flesh_ended(i, status, changed)
         return
     }
     if app.terms[i].free {
