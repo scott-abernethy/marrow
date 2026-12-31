@@ -52,6 +52,8 @@ pub struct App {
     /// The result opened from a search. Its matches stay marked while it is selected.
     kept: str = ""
     prompt_rows: u64 = 1
+    /// The command that has the input area isn't just above it, so the end of its output is shown there.
+    apart: bool = false
     /// Frames drawn, for tests.
     frames: u64 = 0
     /// Nothing had been saved when the window opened.

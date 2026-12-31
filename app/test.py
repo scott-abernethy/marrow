@@ -468,6 +468,16 @@ def asks_key(r):
     s = r.drive('idle\n' + lines(pretend('--wait 0.4 --full --wait 2.5')) + 'wait 900\ntype x\nwait 1700\nnotice\n')
     yield 'nor to one that took the whole window', s.strip(), 'notice: |Typing goes to this command'
 
+def asks_whole(r):
+    # The output of what asks stays in one piece just above the input area, which doesn't change size.
+    q = pretend('--wait 0.4 --lines 40 --key --progress 9'); f = lambda s: [x.split()[1:] for x in s.splitlines()]
+    s = f(r.drive('idle\nbox\n' + lines(q) + 'wait 1000\nbox\ntype y\nwait 400\nbox\nwait 1700\nbox\nidle\n'))
+    yield 'a question just above the input area is not split, and nothing moves', (s[0][0], [x == s[0] for x in s]), ('0', [True] * 4)
+    s = f(r.drive('idle\n' + lines(q) + 'wait 1000\nscroll 60\nwait 50\nbox\nscroll 200\nwait 50\nbox\nscroll -60\nwait 50\nbox\nscroll -900\nwait 50\nbox\n'))
+    yield 'but it is shown there while scrolled out of sight', [x[0] for x in s], ['0', '4', '4', '0']
+    s = f(r.drive('idle\n' + lines(q) + 'prompt\n' + 'type echo later\nkey 13 OWN\nwait 1200\nkey 13 OWN\nwait 100\nbox\n'))
+    yield 'or if other cards are between', s[0][0], '4'
+
 def asks_slowly(r):
     # What is typed is echoed, which looks like output.
     s = r.drive('idle\n' + lines(pretend('--wait 0.4 --ask')) + 'wait 1300\ntype s\nwait 200\nnotice\ntype u\nwait 700\ntype re\nenter\nidle\n')
@@ -854,7 +864,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused]
+tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.
