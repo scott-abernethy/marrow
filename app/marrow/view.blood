@@ -254,7 +254,7 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
     } else if !l.full {
         l.away = !(app.eng.inline || app.eng.cur == app.eng.session.home)
         // Keep the last height until the prompt is whole, so the list doesn't jump.
-        if app.eng.prompt_ready && !l.away { app.prompt_rows = std.num.max(1, if app.eng.flesh.on { app.flesh_rows() } else { app.live_rows(true) }) }
+        if app.eng.prompt_ready && !l.away { app.prompt_rows = std.num.max(1, app.flesh_rows()) }
         if app.eng.asking() is .Some(_) { l.notice_h = ASK_HEAD }
         l.hint_h = ASK_HEAD
         l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + 18.0 + l.notice_h + l.hint_h + PROMPT_FOOT
@@ -857,9 +857,9 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     if !live && app.has_more(ix) { put(mut v, if app.is_open(ix) { "▾" } else { "▸" }, x - 13.0, -1.0, 14.0, HEAD, k.dim, 19.0, ui.FACE_REGULAR) }
     draw_badge(badge, x, app.glow(), k, mut v)
     x += BADGE_W
-    if r.source == .Agent {
-        put(mut v, "Agent", x, 0.0, 40.0, HEAD, k.dim, 11.5, ui.FACE_MEDIUM)
-        x += 42.0
+    if r.source != .You {
+        put(mut v, if r.source == .Agent { "Agent" } else { "Marrow" }, x, 0.0, 60.0, HEAD, k.dim, 11.5, ui.FACE_MEDIUM)
+        x += if r.source == .Agent { 42.0 } else { 52.0 }
     }
     let row: Vec<(Act, str, f32, f32)> = if live { [] } else { app.buttons(ix) }
     let pointed = picked || hovered || c.queued
@@ -894,7 +894,8 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     if room > 90.0 && (sought || picked || hovered || (!app.eng.here.is_empty() && r.cwd != app.eng.here)) {
         put(mut v, core.short_dir(r.cwd, app.eng.home, (room / 8.0).to_u64()), x, 0.0, room, HEAD, if sought { k.amber } else { k.dim }, 11.5, ui.FACE_REGULAR)
     }
-    let ink = badge.color(k)
+    // A failure that the exit code hides is worth a colour too.
+    let ink = if badge == .Worked && !r.inner_failures().is_empty() { k.amber } else if r.source == .Marrow { k.dim } else { badge.color(k) }
     if !pointed || live {
         put(mut v, notes, x, 0.0, app.win_w - x - 14.0, HEAD, ink, 11.5, ui.FACE_REGULAR, .Right)
         return
@@ -1056,7 +1057,7 @@ priv fn status_text(app: App, c: engine.Cmd<Pane, Shown>, open: bool, live: bool
     if !c.trouble.is_empty() { notes.push(c.trouble.clone()) }
     if app.eng.watch_of(engine.root_of(r)) is .Some(w) { notes.push(every_text(app.eng.watches[w].every)) }
     if c.of > 1 || c.pinned { notes.push("run ${c.nth}") }
-    if c.private { notes.push("not saved") }
+    if c.private && r.source != .Marrow { notes.push("not saved") }
     if r.cut { notes.push("output cut short") }
     if r.source == .Agent && !open { notes.push("${r.lines} lines") }
     if c.card.marks.len() > 0 { notes.push(if c.card.marks.len() == 1 { "1 match" } else { "${c.card.marks.len()} matches" }) }
@@ -1069,9 +1070,12 @@ priv fn status_text(app: App, c: engine.Cmd<Pane, Shown>, open: bool, live: bool
         let (from, to, all) = seen_lines(p)
         notes.push("lines $from–$to of $all")
     }
-    if r.exit != 0 && c.trouble != engine.NOT_RUN { notes.push(core.exit_text(r.exit)) }
+    if r.exit != 0 && c.trouble != engine.NOT_RUN && r.source != .Marrow { notes.push(core.exit_text(r.exit)) }
+    for f in r.inner_failures() { notes.push(f.clone()) }
+    for e in r.effects_text(app.eng.home) { notes.push(e.clone()) }
     let said = ""
     for n in notes { said = if said.is_empty() { n.clone() } else { "$said · $n" } }
+    if r.source == .Marrow { return (said, c.card.when.clone()) }
     (said, "${core.duration(r.ended_ms - r.started_ms)} · ${c.card.when}")
 }
 
@@ -1176,7 +1180,7 @@ priv fn draw_prompt(app: App, mut v: ui.View<u8>) {
         v.rect("space", ui.Box { h: .Fixed { pt: 6.0 } })
         let h = l.prompt_h - l.notice_h - l.hint_h - 6.0 - PROMPT_FOOT
         v.col("line", ui.Box { h: .Fixed { pt: h }, style: clip }) { mut v =>
-            if app.eng.flesh.on { if !l.away { draw_flesh(app, mut v) } } else if !l.away && app.front() is .Some(i) && app.eng.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
+            if !l.away { draw_flesh(app, mut v) }
         }
         if l.hint_h > 0.0 { v.stack("hint", ui.Box { h: .Fixed { pt: l.hint_h } }) { mut v => draw_hint(app, mut v) } }
     }

@@ -16,7 +16,7 @@ struct Input {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, engine.Native, Desktop } {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, engine.Native, Desktop } {
         try {
             let a = std.os.args()
             if a.len() > 0 && a[0] == "out" { return tool_out(a[1..a.len()])? }
@@ -27,7 +27,7 @@ pub fn main() -> u8 {
             if a.len() == 2 && a[0] == "headless" { return headless(std.sys.Fs.read_text(a[1])?)? }
             if a.len() == 2 && a[0] == "drive" { return run(.Some(std.sys.Fs.read_text(a[1])?))? }
             if a.len() > 0 {
-                std.sys.Stdio.eprintln("usage: marrow | marrow out [N | ID] | marrow hook | marrow flesh [-c LINE | FILE]")
+                std.sys.Stdio.eprintln("usage: marrow | marrow out [N | @NAME | ID] | marrow hook | marrow flesh [-c LINE | FILE]")
                 return 2
             }
             run(.None)?
@@ -64,7 +64,7 @@ priv fn scale_of(sh: ui.Window) -> f32 needs { ui.WindowHost } {
 }
 
 /// Runs the window. With a script, runs without one and follows the script: see drive.blood.
-priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os.Libc, engine.Native, Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, std.os.Libc, engine.Native, Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let scripted = script is .Some(_)
     let headless = scripted && std.sys.Env.var("MARROW_SHOW") is .None
     let w: f32 = 980.0
@@ -82,11 +82,8 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
     let bold = if sh.font(ui.FACE_USER, "SF Mono", 2) { ui.FACE_USER } else if sh.font(ui.FACE_USER, "Menlo", 3) { ui.FACE_USER } else if !engine.on_mac() && sh.font(ui.FACE_USER, "monospace", 3) { ui.FACE_USER } else { ui.FACE_MONO }
     let look = Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, widths: label_widths(sh), theme: settings.theme }
     let (rows, cols) = grid(look.metrics, w, h)
-    // The variable is for trying one prompt while every other window keeps the usual one.
-    let prompt = std.sys.Env.var("MARROW_PROMPT") ?? (if settings.own { "flesh-shell" } else if settings.flesh { "flesh" } else { "shell" })
     if !headless { Desktop.wake(sh.host_handle()) }
-    let (eng, shell) = engine.open<Pane, Shown>(first_pane(look), prompt, settings.save_output, rows, cols)?
-    if !eng.trouble.is_empty() { std.sys.Stdio.eprintln("marrow: ${eng.trouble}") }
+    let eng = engine.open<Pane, Shown>(first_pane(look), settings.save_output, rows, cols)?
     let app = App { welcome: eng.cmds.len() == 0, eng: move eng, look: move look, win_w: w, win_h: h, still: headless }
     let scene = ui.Scene.open<u8>(2048, w, h)
     defer scene.close()
@@ -156,17 +153,16 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, pty.PtySys, std.os
             i += 1
         }
     }
-    app.eng.close(move shell)
+    app.eng.close()
     0
 }
 
 /// Marrow handles its own input, so its views never send anything.
 priv fn no_messages(mut _app: App, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> { cmds }
 
-/// Publishes what the live emulator has taken in since the last frame, and the prompt's if that is in view too.
+/// Publishes what the live emulator has taken in since the last frame.
 fn App.show_live(mut app: App) needs { std.sys.Clock, engine.Native } {
     if app.eng.live() is .Some(i) { app.show_term(i, !app.in_field()) }
-    if app.eng.inline && app.eng.term_at(app.eng.session.home) is .Some(h) { app.show_term(h, false) }
 }
 
 priv fn App.show_term(mut app: App, i: u64, focused: bool) needs { std.sys.Clock, engine.Native } {
@@ -209,7 +205,7 @@ fn App.to_live(mut app: App, p: ui.terminal.PaneInput, now: u64) needs { engine.
         // and would hold back the frame with the letter, which arrives about a millisecond later.
         if !typed || app.eng.terms[i].pane[0].ui.dirty || app.eng.terms[i].pane[0].ui.has_pending_snapshot() { app.eng.dirty = true }
     }
-    // Keys go through `keys`, which knows when the shell is between terminals.
+    // Keys go through `keys`, which knows when no terminal is ready for them.
     let rest: Vec<ui.terminal.PaneAction> = []
     for a in move actions {
         match move a {
@@ -420,7 +416,7 @@ fn App.action(mut app: App, c: u64, which: Act, now: u64) needs { engine.Native,
         .Resume => { if app.eng.paused_at(app.eng.cmds[c].rec.id) is .Some(i) { app.eng.resume(i, true) } }
         .Stop => app.eng.stop(c)
         .Reuse => app.eng.insert(app.eng.cmds[c].rec.input.clone(), now)
-        .Pipe => { if !app.eng.cmds[c].private { app.eng.insert("out ${app.eng.cmds[c].rec.id} | ", now) } }
+        .Pipe => { if !app.eng.cmds[c].private { app.eng.insert("out ${app.eng.name_of(c)} | ", now) } }
         .Copy => { app.copy = .Some(app.eng.output_text(c)) }
         .Open => {
             app.set_open(c, !app.is_open(c))

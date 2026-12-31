@@ -1,32 +1,24 @@
 /// The parts of the `marrow` command that need no window.
 namespace marrow
 
-/// `marrow out [N | ID]`: prints a saved result as plain text. N counts back from the latest.
+/// `marrow out`: prints a saved result as plain text, or in another form. For scripts and other shells. In a line
+/// at the prompt, `out` asks the window instead, and so finds results that aren't saved.
 fn tool_out(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, engine.Native } fails { std.sys.IoError } {
+    let .Some(how) = engine.read_out(args) else {
+        std.sys.Stdio.eprintln("marrow: ${engine.OUT_USAGE}")
+        return 2
+    }
     let s = engine.Store.open(engine.store_dir())?
     let me = std.sys.Env.var("MARROW_ID") ?? ""
     let rs = s.load()
-    let want = if args.len() > 0 { args[0].clone() } else { "1" }
-    let back = std.num.parse_u64(want) ?? 0
-    let i = rs.len()
-    let seen: u64 = 0
-    while i > 0 {
-        i -= 1
-        let r = rs[i]
-        let by_id = r.id == want
-        // The command doing the asking doesn't count, nor do an agent's, nor running one again.
-        if r.source == .You && r.id != me && r.again.is_empty() && r.state != .Running { seen += 1 }
-        if by_id || (want.len() < 6 && back > 0 && seen == back) {
-            // A number means a card, so use what the card shows: its latest run.
-            let id = r.id.clone()
-            if !by_id { for j in i + 1..rs.len() { if rs[j].again == rs[i].id && rs[j].id != me && rs[j].state == .Finished { id = rs[j].id.clone() } } }
-            let text = core.plain(s.output(id))
-            std.sys.Stdio.write_out(std.bytes.of_str(text))?
-            return 0
+    let (status, text): (i64, str) = if how.form == "--list" { (0, engine.out_list(rs, me)) } else {
+        match core.find_result(rs, how.want, me) {
+            .One(i) => engine.out_text(rs[i], s.output(rs[i].id), how.form)
+            .Problem(why) => (1, why)
         }
     }
-    std.sys.Stdio.eprintln("marrow: no saved result for ${want}")
-    1
+    if status != 0 { std.sys.Stdio.eprintln("marrow: $text") } else { std.sys.Stdio.write_out(std.bytes.of_str(text))? }
+    status.to_u8()
 }
 
 struct HookCall { event: str, id: str, cwd: str, input: str, output: str, error: str }

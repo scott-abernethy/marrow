@@ -16,6 +16,8 @@ pub struct Session {
     stack: Vec<str> = []
     mask: str = ""
     pipestatus: Vec<str> = ["0"]
+    /// Which files for tools such as mise and direnv the variables are from: see engine/folder.blood.
+    folder: str = ""
 }
 
 pub fn Session.new() -> Session { Session {} }
@@ -79,7 +81,22 @@ pub fn changes(was: Session, now: Session) -> Vec<u8> {
     if was.after != now.after { put(mut out, "n", now.after) }
     if was.stack != now.stack { put(mut out, "s", now.stack) }
     if was.mask != now.mask { put(mut out, "u", [now.mask.clone()]) }
+    if was.folder != now.folder { put(mut out, "t", [now.folder.clone()]) }
     if was.pipestatus != now.pipestatus { put(mut out, "q", now.pipestatus) }
+    out
+}
+
+/// The same changes for people to read: what happened, and to what. Values are left out.
+pub fn effects(was: Session, now: Session) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (k, v) in now.vars.entries() { if !(if was.vars.get_view(k) is .Some(o) { o.eq(v) } else { false }) { out.push(("set", k.clone())) } }
+    for (k, _) in was.vars.entries() { if !now.vars.contains(k) { out.push(("unset", k.clone())) } }
+    for (k, f) in now.funcs.entries() { if !(if was.funcs.get_view(k) is .Some(o) { o.eq(f) } else { false }) { out.push(("defined", k.clone())) } }
+    for (k, _) in was.funcs.entries() { if !now.funcs.contains(k) { out.push(("removed", k.clone())) } }
+    for (k, v) in now.abbrs.entries() { if was.abbrs.lookup(k) != .Some(v.clone()) { out.push(("defined", k.clone())) } }
+    for (k, _) in was.abbrs.entries() { if !now.abbrs.contains(k) { out.push(("removed", k.clone())) } }
+    if was.cwd != now.cwd { out.push(("moved to", now.cwd.clone())) }
+    if was.mask != now.mask { out.push(("umask", now.mask.clone())) }
     out
 }
 
@@ -112,6 +129,7 @@ pub fn Session.apply(mut s: Session, b: [u8], moves: bool = true) {
         else if kind == "y" { let _ = s.funcs.remove(all[0]) }
         else if kind == "z" { let _ = s.abbrs.remove(all[0]) }
         else if kind == "c" { if moves { s.cwd = all[0].clone() } }
+        else if kind == "t" { s.folder = all[0].clone() }
         else if kind == "u" { s.mask = all[0].clone() }
     }
 }

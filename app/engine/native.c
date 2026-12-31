@@ -49,8 +49,7 @@ static int words(uint8_t *b, size_t n, char **out) {
 /* The session's terminal settings (stty), which every new terminal starts with. */
 static struct termios settings;
 static int have_settings;
-/* Takes them from a terminal. Only do this while its shell is waiting for us: zsh's editor changes them
-   while it is at the prompt. If the shell has gone, no process group has the terminal, and the settings may be the
+/* Takes them from a terminal. Only do this while its runner is waiting for us. If the runner has gone, no process group has the terminal, and the settings may be the
    ones that marrow_take was using, so the last good ones stay. */
 void marrow_remember(int32_t fd) {
     struct termios t;
@@ -313,7 +312,6 @@ void marrow_resize(int32_t fd, uint32_t rows, uint32_t cols) {
     struct winsize ws = { .ws_row = (unsigned short)rows, .ws_col = (unsigned short)cols };
     ioctl(fd, TIOCSWINSZ, &ws);
 }
-void marrow_nonblock(int32_t fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
 void marrow_close(int32_t fd) {
     if (fd < 0) return;
     pthread_mutex_lock(&lock);
@@ -407,6 +405,15 @@ int32_t marrow_search(const uint8_t *path, size_t path_n, const uint8_t *words, 
 /* Opens a private file for appending. */
 int32_t marrow_append(const uint8_t *path, size_t n) {
     return cloexec(open((const char *)path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600));
+}
+/* Replaces a file that only this session uses. Nobody reads it until told that it is there, and it needn't
+   outlive the computer. The library's own write waits for the disk each time, which takes about 8 ms. */
+int32_t marrow_put(const uint8_t *path, size_t n, const uint8_t *b, size_t bn) {
+    int fd = cloexec(open((const char *)path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600));
+    if (fd < 0) return -1;
+    int ok = marrow_write(fd, b, bn) == (int64_t)bn;
+    close(fd);
+    return ok ? 0 : -1;
 }
 /* Holds a lock shared by every Marrow until marrow_close. */
 int32_t marrow_lock(const uint8_t *path, size_t n) {

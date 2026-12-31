@@ -1,30 +1,26 @@
-/// Finds Marrow's own marks in a terminal's output, so one stream can be split into
-/// the result of a command and the shell's prompt.
+/// Finds Marrow's own marks in a terminal's output, which say when a line starts and ends.
 ///
-/// A mark is `ESC ] 7133 ; <key> ; <kind> ; <fields> BEL`. The key is a secret shared with the
-/// shell only, so a program can't forge a mark by printing one.
+/// A mark is `ESC ] 7133 ; <key> ; <kind> ; <fields> BEL`. The key is a secret shared with the runner
+/// only, so a program can't forge a mark by printing one.
 namespace core
 
+/// The version of everything that a window and its runners say to each other: the marks, and the files in the
+/// session's folder. Raise it when any of that changes. A window goes on running after Marrow is updated, and
+/// then its new runners are the new version's.
+pub const FORMAT: i64 = 1
+
 pub enum Mark {
-    /// From the prompt shell: the user entered a line, which is waiting to be run. `changed` says
-    /// whether the shell's own state changed since the last line.
-    Line { n: u64, private: bool, changed: bool, cwd: str, input: str }
-    /// Keys that reached the prompt shell after that, and are meant for the line.
-    Typed(Vec<u8>)
-    /// The prompt is about to be drawn.
-    Prompt
-    /// The prompt is ready for keys.
-    Edit
-    /// The user finished a line. A command, a new prompt or a continuation line follows.
-    Accept
-    /// The user's files have been read, so commands can start from the state they left.
-    Ready
-    /// The folder the prompt is in. Sent before each prompt, and when a command that was let go moves it.
-    At { cwd: str }
-    /// From a runner: everything after this is the line's own output. It starts in the folder `cwd`.
-    Start { cwd: str }
-    /// The line ended. `changed` says whether it changed any state.
-    Done { status: i64, changed: bool }
+    /// The runner is ready to be given a line. `format` is that of the data it reads and writes: see FORMAT.
+    Ready { format: i64 }
+    /// Everything after this is the line's own output.
+    Start
+    /// The line ended. `changed` is false if it was stopped, so it changes nothing.
+    /// `jobs` is true if it left programs running.
+    Done { status: i64, changed: bool, jobs: bool }
+    /// What follows is errors, or output again, from something that was run with `piped`.
+    Errors(bool)
+    /// The line asks Marrow for something, and waits for the answer that has this number.
+    Ask { number: u64, words: Vec<str> }
 }
 
 pub enum Piece {
@@ -91,22 +87,19 @@ priv fn parse(b: [u8]) -> Option<Mark> {
     let f = text.split(";")
     if f.len() == 0 { return .None }
     if f.len() == 1 {
-        if f[0] == "prompt" { return .Some(.Prompt) }
-        if f[0] == "edit" { return .Some(.Edit) }
-        if f[0] == "ready" { return .Some(.Ready) }
-        if f[0] == "accept" { return .Some(.Accept) }
+        if f[0] == "ready" { return .Some(.Ready { format: 0 }) }
+        if f[0] == "start" { return .Some(.Start) }
     }
-    if f[0] == "done" && f.len() == 3 {
-        return .Some(.Done { status: std.num.parse_i64(f[1]) ?? 0, changed: f[2] != "0" })
+    if f[0] == "ready" { return .Some(.Ready { format: std.num.parse_i64(f[1]) ?? 0 }) }
+    if f[0] == "errors" { return .Some(.Errors(f[1] == "1")) }
+    if f[0] == "done" && f.len() >= 3 {
+        return .Some(.Done { status: std.num.parse_i64(f[1]) ?? 0, changed: f[2] != "0", jobs: f.len() > 3 && f[3] == "1" })
     }
-    if f[0] == "line" && f.len() == 6 {
-        let n = std.num.parse_i64(f[1]) ?? 0
-        if n < 1 { return .None }
-        return .Some(.Line { n: n.to_u64(), private: f[2] == "1", changed: f[3] != "0", cwd: unescape(f[4]), input: unescape(f[5]) })
+    if f[0] == "ask" && f.len() > 2 {
+        // JSON has no BEL in it, but may have a ";".
+        let words = try { std.json.decode<Vec<str>>(text[5 + f[1].len()..text.len()])? } catch { std.json.Bad { .. } => { return .None } }
+        return .Some(.Ask { number: std.num.parse_u64(f[1]) ?? 0, words })
     }
-    if f[0] == "at" && f.len() == 2 { return .Some(.At { cwd: unescape(f[1]) }) }
-    if f[0] == "start" && f.len() == 2 { return .Some(.Start { cwd: unescape(f[1]) }) }
-    if f[0] == "typed" && f.len() == 2 { return .Some(.Typed(from_hex(f[1]))) }
     .None
 }
 
@@ -116,45 +109,6 @@ pub fn safe_id(s: str) -> str {
     for c in std.bytes.of_str(s) {
         let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
         if ok && out.len() < 100 { out.push(c) }
-    }
-    std.text.from_utf8(out) ?? ""
-}
-
-priv fn hex(c: u8) -> Option<u8> {
-    if c >= 48 && c <= 57 { return .Some(c - 48) }
-    if c >= 65 && c <= 70 { return .Some(c - 55) }
-    if c >= 97 && c <= 102 { return .Some(c - 87) }
-    .None
-}
-
-priv fn from_hex(s: str) -> Vec<u8> {
-    let out = Vec.new<u8>()
-    let i: u64 = 0
-    while i + 1 < s.len() {
-        match (hex(s.byte(i)), hex(s.byte(i + 1))) {
-            (.Some(a), .Some(b)) => out.push(a * 16 + b)
-            _ => return out
-        }
-        i += 2
-    }
-    out
-}
-
-/// Undoes the shell's percent-encoding.
-priv fn unescape(s: str) -> str {
-    let out = Vec.new<u8>()
-    let i: u64 = 0
-    while i < s.len() {
-        let c = s.byte(i)
-        if c == 37 && i + 2 < s.len() {
-            if hex(s.byte(i + 1)) is .Some(a) && hex(s.byte(i + 2)) is .Some(b) {
-                out.push(a * 16 + b)
-                i += 3
-                continue
-            }
-        }
-        out.push(c)
-        i += 1
     }
     std.text.from_utf8(out) ?? ""
 }

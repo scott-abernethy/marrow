@@ -15,7 +15,6 @@ pub extern service Native {
     fn read(fd: i32, mut into: [u8]) -> i64 = "marrow_read"
     fn write(fd: i32, bytes: [u8]) -> i64 = "marrow_write"
     fn resize(fd: i32, rows: u32, cols: u32) = "marrow_resize"
-    fn nonblock(fd: i32) = "marrow_nonblock"
     fn room(fd: i32) = "marrow_room"
     fn close(fd: i32) = "marrow_close"
     fn append(path: [u8]) -> i32 = "marrow_append"
@@ -27,7 +26,7 @@ pub extern service Native {
     fn exe(mut into: [u8]) -> u64 = "marrow_exe"
     fn random(mut into: [u8]) = "marrow_random"
     fn search(path: [u8], words: [u8]) -> i32 = "marrow_search"
-    // For flesh's own shell: see shell.c.
+    // For flesh: see shell.c.
     fn sh_start(jobs: i32) -> i32 = "marrow_sh_start"
     fn sh_broke() -> i32 = "marrow_sh_broke"
     fn sh_exec(mut args: [u8], mut env: [u8], i: i32, o: i32, e: i32, group: i32, front: i32) -> i32 = "marrow_sh_exec"
@@ -48,7 +47,10 @@ pub extern service Native {
     fn sh_look(path: [u8]) -> i32 = "marrow_sh_look"
     fn sh_mask(mask: i32) -> i32 = "marrow_sh_mask"
     fn sh_pid() -> i32 = "marrow_sh_pid"
+    fn put(path: [u8], bytes: [u8]) -> i32 = "marrow_put"
     fn sh_leave(status: i32) = "marrow_sh_leave"
+    fn sh_relay(from: i32, errors: i32, to: i32, errors_to: i32, mark: [u8]) -> i32 = "marrow_sh_relay"
+    fn sh_end(pid: i32, sig: i32) = "marrow_sh_end"
 }
 
 fn cstr(s: str) -> Vec<u8> {
@@ -81,3 +83,9 @@ priv fn c_text(b: [u8]) -> str {
     let end = std.bytes.find_byte(b, 0, b.len(), 0)
     std.text.from_utf8_slice(b[0..end]) ?? ""
 }
+
+pub fn runnable(path: str) -> bool needs { Native } { Native.sh_look(cstr(path)) == 2 }
+pub fn is_folder(path: str) -> bool needs { Native } { Native.sh_look(cstr(path)) == 3 }
+
+/// Writes one of the session's own files. See marrow_put.
+fn put_text(path: str, text: str) needs { Native } { let _ = Native.put(cstr(path), std.bytes.of_str(text)) }

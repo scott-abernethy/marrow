@@ -29,8 +29,7 @@ install_mac() {
     rm -rf "$tmp"
     mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
     cp build/marrow "$new/Contents/MacOS/"
-    # Signing allows only programs in MacOS, so main.blood looks for these in Resources.
-    cp -R build/shell build/marrow.icns "$new/Contents/Resources/"
+    cp build/marrow.icns "$new/Contents/Resources/"
     cat > "$new/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -61,10 +60,7 @@ install_linux() {
         echo "$link is not a link, so it was not made by Marrow. Move it, then try again." >&2
         exit 1
     fi
-    for f in marrow run state; do put "build/shell/$f.zsh" "$lib/shell/$f.zsh"; done
-    put build/shell/flesh.fish "$lib/shell/flesh.fish"
-    put build/shell/zdot/.zshenv "$lib/shell/zdot/.zshenv"
-    rm -rf "$lib/mod" # from before Marrow owned the session
+    rm -rf "$lib/mod" "$lib/shell" # from when Marrow had shell code
     put build/marrow "$lib/marrow"
     put ../brand/icon.svg "$icon"
     mkdir -p "$(dirname "$link")" "$(dirname "$entry")"
@@ -80,7 +76,7 @@ Exec="$lib/marrow"
 Icon=marrow
 Terminal=false
 Categories=System;TerminalEmulator;
-Keywords=shell;prompt;command;zsh;
+Keywords=shell;prompt;command;
 StartupWMClass=marrow
 ENTRY
     mv -f "$entry.new" "$entry"

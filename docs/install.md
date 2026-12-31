@@ -7,14 +7,13 @@ Marrow is an early test version, so keep your usual terminal installed. There is
 On a Mac, you need:
 
 - a Mac with Apple Silicon, running macOS 15 or later (we have only tested macOS 27)
-- zsh, the default shell on macOS
 - Apple's command line tools: `xcode-select --install`
 - [mise](https://mise.jdx.dev/getting-started.html): `brew install mise`
 
 On Arch Linux, you need:
 
 - an x86-64 PC with a Vulkan driver, running Wayland or X11
-- zsh, clang and mise: `sudo pacman -S --needed zsh clang mise`
+- clang and mise: `sudo pacman -S --needed clang mise`
 - the libraries that draw the window: `sudo pacman -S --needed wayland libxcb libxkbcommon freetype2 harfbuzz fontconfig`
 - `wgpu-native` version 29, from the AUR: `paru -S wgpu-native`. It has to be in `/usr` or `/usr/local`, because Blood ignores a copy installed by mise.
 
@@ -44,7 +43,7 @@ mise run install
 
 Then open Marrow like any other app: from Spotlight or the Dock on a Mac, or from your app launcher on Linux.
 
-The installed app is a copy. `mise run start` still builds and opens the version you're working on, and doesn't change the installed one. To replace the installed one, run `mise run install` again. A Marrow that is already open stays on the old version until you quit it.
+The installed app is a copy. `mise run start` still builds and opens the version you're working on, and doesn't change the installed one. To replace the installed one, run `mise run install` again. A Marrow that is already open stays on the old version until you quit it. If the two versions can't work together, the open window says so and runs nothing new.
 
 | | Mac | Linux |
 |---|---|---|
@@ -70,7 +69,7 @@ The [step 2 page](step-2.md#use-it) lists the keyboard shortcuts, and how to sho
 - Select a command and press Cmd-Delete (Ctrl-Shift-Backspace on Linux) to delete it and its output. They leave the disk at once. Marrow remembers them for 10 seconds, in case you undo it.
 - To delete everything saved, quit Marrow and delete `~/.local/share/marrow`.
 
-Your shell still keeps its own history as usual.
+Commands you type in Marrow don't go into your usual shell's history.
 
 ## Update
 

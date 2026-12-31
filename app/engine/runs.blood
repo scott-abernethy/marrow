@@ -193,11 +193,9 @@ fn Engine.begin<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engin
     eng.cmds[c].rec.started_ms = now_ms()
     eng.cmds[c].rec.rows = eng.rows
     eng.cmds[c].rec.cols = eng.cols
-    eng.session.extra += 1
-    let name = "q${eng.session.extra}"
     eng.dirty = true
-    let .Some(i) = eng.runner_for(name) else {
-        eng.never_ran(c, 127, "couldn't start a shell")
+    let .Some(i) = eng.flesh_take() else {
+        eng.never_ran(c, 127, eng.no_runner())
         return
     }
     if !eng.cmds[c].private {
@@ -211,11 +209,9 @@ fn Engine.begin<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engin
     eng.terms[i].shown = true
     eng.terms[i].cmd = id.clone()
     eng.terms[i].pane = [eng.mold.blank(eng.rows, eng.cols)]
-    eng.hand(i, id, eng.cmds[c].rec.input.clone(), "")
-    if eng.flesh.on {
-        eng.cmds[c].rec.cwd = eng.here.clone()
-        eng.prepare()
-    }
+    eng.cmds[c].rec.cwd = eng.here.clone()
+    eng.hand(i, id, eng.cmds[c].rec.input.clone(), eng.here.clone())
+    eng.prepare()
     eng.regroup()
 }
 
@@ -307,7 +303,7 @@ fn Engine.watching<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine
 
 fn Engine.watch<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, c: u64) needs { std.sys.Fs } {
     let r = eng.cmds[c].rec
-    if r.state == .Running || eng.watch_of(root_of(r)) is .Some(_) { return }
+    if r.source == .Marrow || r.state == .Running || eng.watch_of(root_of(r)) is .Some(_) { return }
     let out: Vec<u8> = if eng.cmds[c].private { [] } else { eng.store.output(r.id) }
     eng.watches.push(Watch { root: root_of(r), every: EVERY[FIRST_EVERY], next_at: 0, out, exit: r.exit })
     eng.dirty = true
@@ -357,7 +353,7 @@ fn Engine.abandon<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Eng
 /// Starts what was asked for, and moves along whatever is running.
 priv fn Engine.move_along<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     eng.flesh_tend(now)
-    if eng.session.log.len() == 0 && !eng.flesh.on { return } // no state to run with yet
+    eng.answer_waits()
     let root = std.mem.replace(mut eng.wanted, "")
     if !root.is_empty() { eng.launch(root, false) }
     for i in 0..eng.watches.len() {
@@ -394,7 +390,6 @@ pub fn Engine.read<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: En
 /// Starts and ends whatever is due.
 pub fn Engine.tend<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     eng.move_along(now)
-    if eng.release_at > 0 && now >= eng.release_at { eng.release() }
 }
 
 /// True until every line that was entered has ended, and the prompt is back.
@@ -406,7 +401,6 @@ pub fn Engine.running<S: Screen + std.Storable, C: Card + std.Storable>(eng: Eng
 pub fn Engine.wait<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> u64 {
     if eng.more { return 0 }
     let wait = eng.flesh_wait()
-    if eng.release_at > 0 { wait = std.num.min(wait, 20) }
     if eng.unsettled() { wait = std.num.min(wait, 5) }
     // Programs don't say when they want the keyboard, and a watch is due at a set time.
     if eng.busy() { wait = std.num.min(wait, if eng.waiting is .Some(_) { 10 } else { 50 }) }
@@ -577,32 +571,6 @@ fn Engine.redirect<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: En
     false
 }
 
-/// `fg` and `bg` on their own act on Marrow's list. True if there was something for them to do.
-fn Engine.resume_word<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, input: str) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
-    let word = input.trim()
-    if word != "fg" && word != "bg" { return false }
-    let i = eng.cmds.len()
-    while i > 0 {
-        i -= 1
-        let id = eng.cmds[i].rec.id.clone()
-        if eng.paused_at(id) is .Some(t) {
-            eng.resume(t, word == "fg")
-            return true
-        }
-        if word == "fg" && eng.run_at(id) is .Some(t) {
-            eng.terms[t].left = true
-            eng.take(t)
-            return true
-        }
-        if word == "bg" && eng.run_at(id) is .Some(t) && eng.terms[t].root.is_empty() && !eng.terms[t].aside {
-            eng.terms[t].aside = true
-            eng.advance()
-            return true
-        }
-    }
-    false
-}
-
 /// Lets a paused command go on, in the same card.
 fn Engine.resume<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, keys: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
     let .Some(c) = eng.find(eng.terms[i].cmd) else { return }
@@ -613,6 +581,7 @@ fn Engine.resume<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engi
     eng.cmds[c].rec.state = .Running
     eng.cmds[c].view = []
     eng.terms[i].phase = .Running
+    eng.terms[i].paused = false
     eng.terms[i].free = true
     eng.terms[i].stopping = false
     eng.terms[i].left = keys
@@ -624,21 +593,17 @@ fn Engine.resume<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engi
     eng.dirty = true
 }
 
-/// Quoted for the shell.
-fn quoted(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
-
 /// Runs a card again, in a runner of its own.
 priv fn Engine.launch<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, root: str, watch: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
     let .Some(first) = eng.find(root) else { return }
     let old = eng.cmds[first].face
     let from = eng.cmds[old].rec
+    if from.source == .Marrow { return }
     let there = try { std.sys.Fs.exists(from.cwd)? } catch { std.sys.IoError { .. } => false }
-    eng.session.extra += 1
-    let name = "r${eng.session.extra}"
-    let runner: Option<u64> = if there { eng.runner_for(name) } else { .None }
+    let runner: Option<u64> = if there { eng.flesh_take() } else { .None }
     let .Some(i) = runner else {
         eng.unwatch(root)
-        eng.cmds[old].trouble = if there { "couldn't start a shell" } else { "${from.cwd} is gone" }
+        eng.cmds[old].trouble = if there { eng.no_runner() } else { "${from.cwd} is gone" }
         eng.dirty = true
         return
     }
@@ -662,7 +627,7 @@ priv fn Engine.launch<S: Screen + std.Storable, C: Card + std.Storable>(mut eng:
     eng.terms[i].watch = watch
     eng.terms[i].pane = [eng.mold.blank(eng.rows, eng.cols)]
     eng.hand(i, id, input, cwd)
-    if eng.flesh.on { eng.prepare() }
+    eng.prepare()
     eng.regroup()
     eng.dirty = true
 }
@@ -709,9 +674,7 @@ priv fn Engine.wind_up<S: Screen + std.Storable, C: Card + std.Storable>(mut eng
         eng.go_home()
     }
     if ahead {
-        let at = eng.release_at
         eng.hold_keys(i)
-        eng.release_at = at
         if eng.at_prompt() && eng.prompt_ready { eng.release() }
     }
     // `$?` is about the last line, even if the prompt came back before it ended.

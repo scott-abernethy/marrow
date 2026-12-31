@@ -5,22 +5,18 @@ priv fn show(ps: [Piece]) -> str {
     for p in ps {
         match p {
             .Output(b) => out.push(std.text.from_utf8_slice(b) ?? "?")
-            .Mark(.Edit) => out.push("<edit>")
-            .Mark(.Accept) => out.push("<accept>")
-            .Mark(.Prompt) => out.push("<prompt>")
-            .Mark(.Ready) => out.push("<ready>")
-            .Mark(.At { cwd }) => out.push("<at $cwd>")
-            .Mark(.Start { cwd }) => out.push("<start $cwd>")
-            .Mark(.Done { status, changed }) => out.push("<done ${status} ${changed}>")
-            .Mark(.Line { n, private, changed, cwd, input }) => out.push("<line ${n} ${private} ${changed} ${cwd} ${input}>")
-            .Mark(.Typed(b)) => out.push("<typed ${std.text.from_utf8_slice(b) ?? "?"}>")
+            .Mark(.Ready { format }) => out.push("<ready $format>")
+            .Mark(.Errors(on)) => out.push("<errors $on>")
+            .Mark(.Ask { number, words }) => out.push("<ask $number ${words.len()} ${words[0]}>")
+            .Mark(.Start) => out.push("<start>")
+            .Mark(.Done { status, changed, jobs }) => out.push("<done ${status} ${changed} ${jobs}>")
         }
     }
     out
 }
 
-priv const STREAM: str = "\u{1b}]7133;K;accept\u{7}\u{1b}]7133;K;at;/x%25\u{7}\u{1b}]7133;K;start;/a%3Bb\u{7}a\u{1b}]7133;K;done;0;3\u{7}b\u{1b}]7133;K;line;12;0;0;/tmp;echo %C3%A9%3B x\u{7}\u{1b}]7133;K;typed;6c73\u{7}c\u{1b}]7133;X;done;9;0\u{7}d"
-priv const WANT: str = "<accept><at /x%><start /a;b>a<done 0 true>b<line 12 false false /tmp echo é; x><typed ls>c\u{1b}]7133;X;done;9;0\u{7}d"
+priv const STREAM: str = "\u{1b}]7133;K;ready;2\u{7}\u{1b}]7133;K;ask;4;[\"a;b\",\"c\"]\u{7}\u{1b}]7133;K;errors;1\u{7}\u{1b}]7133;K;start\u{7}a\u{1b}]7133;K;done;0;3\u{7}b\u{1b}]7133;K;what;1\u{7}c\u{1b}]7133;X;done;9;0\u{7}d"
+priv const WANT: str = "<ready 2><ask 4 2 a;b><errors true><start>a<done 0 true false>bc\u{1b}]7133;X;done;9;0\u{7}d"
 
 test "a stream splits at its marks, and a wrong key is just output" {
     let s = Splitter.new("K")
@@ -95,4 +91,37 @@ test "git status becomes a list, and surprises fall back" {
     assert s.changes[2] == Change { group: .Untracked, what: "new", path: "d/" }
     assert git_status("fatal: not a git repository") is .None
     assert git_status("Auf Branch main\nnichts zu committen") is .None
+}
+
+test "a result has a name that lasts" {
+    let rs: Vec<Record> = []
+    for i in 0..300 { rs.push(Record { id: "${1_798_000_000_000_000 + i * 7919}", input: "x $i", cwd: "/", source: .You, state: .Finished, started_ms: i.to_i64() }) }
+    let seen = Set.new<str>()
+    for r in rs { assert seen.insert(name_of(r.id)) }
+    let name = short_name(rs, rs[40].id)
+    assert name.len() >= 5
+    assert (if find_result(rs, name, "") is .One(i) { i } else { 0 }) == 40
+    assert (if find_result(rs, "3", "") is .One(i) { i } else { 0 }) == 297
+    assert (if find_result(rs, "1", rs[299].id) is .One(i) { i } else { 0 }) == 298
+    assert find_result(rs, "@zz", "") is .Problem(_)
+}
+
+test "what a line did, in words" {
+    let r = Record { id: "1", input: "make | tee log", cwd: "/", source: .You, started_ms: 0 }
+    r.ran = [Ran { args: ["/usr/bin/make"], exit: 2, pipe: true }, Ran { args: ["yes"], exit: 141, pipe: true }, Ran { args: ["tee", "log"] }]
+    assert r.inner_failures() == ["make: exit 2"]
+    r.effects = [Effect { what: "set", name: "A" }, Effect { what: "moved to", name: "/home/me/x" }, Effect { what: "set", name: "B" }]
+    assert r.effects_text("/home/me") == ["set A, B", "moved to ~/x"]
+    assert (try { std.json.decode<Record>(encode(r))? == r } catch { std.json.Bad { .. } => false })
+}
+
+test "git status is known by what ran, and becomes a table" {
+    let r = Record { id: "1", input: "gs", cwd: "/", source: .You, started_ms: 0 }
+    let text = "On branch main\n\nUntracked files:\n  (use)\n\ta \"b\".txt\n"
+    assert !is_git_status(r)
+    r.ran = [Ran { args: ["git", "status"] }]
+    assert is_git_status(r)
+    assert (if typed(r, text) is .Some(t) { t.table().json() } else { "" }) == r#"{"title":"main","schema":{"fields":[{"name":"group","type":"string"},{"name":"change","type":"string"},{"name":"path","type":"string","role":"path"}]},"data":[{"group":"untracked","change":"new","path":"a \"b\".txt"}]}"#
+    r.ran[0].args.push("--short")
+    assert !is_git_status(r)
 }

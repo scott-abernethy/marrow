@@ -1,4 +1,4 @@
-/// flesh's own shell: runs lines written in the language in lang/.
+/// flesh: runs lines written in the language in lang/.
 ///
 /// The session isn't kept here. Marrow owns it as a value: a line's process is given a copy, and when the
 /// line ends it sends back only what changed. So nothing has to be forked from a live shell, lines can run
@@ -47,6 +47,18 @@ struct Shell {
     go: i32 = -1
     /// True at a prompt, and false in a script.
     asks: bool = false
+    /// The session's folder, and what this line's files in it are called.
+    dir: str = ""
+    name: str = ""
+    /// What was typed, the programs that have run so far, and the session before the line changed it.
+    typed: str = ""
+    ran: Vec<core.Ran> = []
+    more: bool = false
+    noted: Option<lang.Session> = .None
+    /// Questions sent to Marrow so far.
+    asked: u64 = 0
+    /// mise and direnv are being asked about this folder.
+    following: bool = false
     /// The file that is being read.
     file: str = "Standard input"
 }
@@ -362,7 +374,7 @@ priv fn Shell.programs_from(mut sh: Shell, j: lang.Job, k: u64) -> bool needs { 
         let .Simple(ws) = j.stages[i].body else { return false }
         if ws.is_empty() || ws[0].parts.len() != 1 { return false }
         let .Text { s, .. } = ws[0].parts[0] else { return false }
-        if s == "out" || sh.is_inside(s) { return false }
+        if s == "out" || s == "piped" || sh.is_inside(s) { return false }
     }
     true
 }
@@ -382,6 +394,8 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
     let late_fds: Vec<i32> = []
     let late_to: i32 = -1
     let late_in: i32 = -1
+    let names: Vec<Vec<str>> = []
+    let relays: Vec<i32> = []
     for k in 0..n {
         let st = j.stages[k]
         let mine = Io { i: input, ..io }
@@ -398,8 +412,17 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
                 ok = false
             }
         }
-        // Marrow's own command, wherever the program is.
-        if ok && args.len() > 0 && args[0] == "out" && !sh.s.funcs.contains("out") && !sh.text_of("MARROW_BIN").is_empty() {
+        // "piped NAME" gives it pipes instead of the terminal.
+        let apart = ok && args.len() > 0 && args[0] == "piped"
+        if apart {
+            args = std.slice.to_vec(args[1..args.len()])
+            if args.is_empty() {
+                sh.status = sh.bad(io, "piped: a command is missing")
+                ok = false
+            }
+        }
+        // Marrow's own command, wherever the program is. In a script there is no window to ask.
+        if ok && sh.go < 0 && args[0..std.num.min(1, args.len())] == ["out"] && !sh.s.funcs.contains("out") && !sh.text_of("MARROW_BIN").is_empty() {
             let all: Vec<str> = ["command", sh.text_of("MARROW_BIN")]
             for a in args { all.push(a.clone()) }
             args = all
@@ -407,6 +430,7 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
         // "command NAME" passes over functions and builtins.
         let program = ok && args.len() > 1 && args[0] == "command" && !args[1].starts_with("-")
         if program { args = std.slice.to_vec(args[1..args.len()]) }
+        names.push(if st.body is .Simple(ws) { sh.safe_args(ws, args) } else { ["begin"] })
         let inside = !(st.body is .Simple(_)) || (ok && !program && sh.is_inside(args[0]))
         let from: i32 = -1
         let to: i32 = -1
@@ -419,6 +443,7 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
         }
         let opened: Vec<i32> = []
         if ok && !sh.redirect(st.redirects, mut mine, mut opened) { ok = false }
+        if apart && ok { sh.keep_apart(mut mine, mut opened, mut relays) }
         if waits && ok {
             late = .Some(k)
             late_args = args
@@ -474,8 +499,12 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
     if j.background {
         if kids.len() > 0 {
             let pids: Vec<i32> = []
-            for c in kids { pids.push(c.pid) }
+            for c in kids {
+                pids.push(c.pid)
+                sh.note(core.Ran { args: names[c.stage].clone(), behind: true, pipe: c.stage + 1 < n })
+            }
             sh.last_pid = pids[pids.len() - 1]
+            for r in relays { pids.push(r) }
             sh.works.push(Work { id: sh.works.len() + 1, group, pids, text: j.text.clone() })
         }
         // Like fish, starting a job says nothing about how it went.
@@ -484,6 +513,11 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
     }
     for c in kids { codes[c.stage] = sh.wait_for(c.pid, group, j.text, io) }
     if kids.len() > 0 && outer == 0 { Native.sh_front(0) }
+    for r in relays {
+        // Until everything it wrote has been passed on. Ctrl-C ends that too.
+        while Native.sh_wait(r, 2) == -1 { if Native.sh_broke() != 0 { sh.stop(); Native.sh_end(r, 15) } }
+    }
+    if n > 1 || kids.len() > 0 { for k in 0..names.len() { sh.note(core.Ran { args: names[k].clone(), exit: codes[k], pipe: k + 1 < n }) } }
     let shown: Vec<str> = []
     for c in codes { shown.push("$c") }
     if n > 1 || kids.len() > 0 || !(j.stages[0].body is .Simple(_)) { sh.s.pipestatus = shown }
@@ -491,6 +525,55 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
     if sh.flow == .Stop { sh.status = 130; return }
     if j.not && sh.flow == .Go { sh.status = if sh.status == 0 { 1 } else { 0 } }
     if j.time { sh.say(io.e, "\nTook ${took((std.sys.Clock.now() - began) / 1_000_000)}\n") }
+}
+
+/// Gives something pipes where it would have had the terminal, and nothing to read. It then behaves as it does
+/// in a script: no pager, no progress bar and no questions. What it writes still reaches the terminal.
+priv fn Shell.keep_apart(mut sh: Shell, mut io: Io, mut opened: Vec<i32>, mut relays: Vec<i32>) needs { Native } {
+    if Native.sh_tty(io.i) != 0 {
+        io.i = Native.sh_open(cstr("/dev/null"), 0)
+        opened.push(io.i)
+    }
+    let out = Native.sh_tty(io.o) != 0
+    let err = Native.sh_tty(io.e) != 0 && io.e != io.o
+    if !out && !err { return }
+    let from: i32 = -1
+    let to: i32 = -1
+    let from_err: i32 = -1
+    let to_err: i32 = -1
+    if out { let _ = Native.sh_pipe(mut from, mut to) }
+    if err { let _ = Native.sh_pipe(mut from_err, mut to_err) }
+    let pid = Native.sh_relay(from, from_err, io.o, io.e, cstr(sh.key))
+    Native.close(from)
+    Native.close(from_err)
+    if pid > 0 { relays.push(pid) }
+    if out { if io.e == io.o { io.e = to }; io.o = to; opened.push(to) }
+    if err { io.e = to_err; opened.push(to_err) }
+}
+
+/// Remembers that something ran. A loop may run thousands, so only the first are kept.
+fn Shell.note(mut sh: Shell, move r: core.Ran) { if sh.ran.len() < 50 { sh.ran.push(move r) } else { sh.more = true } }
+
+/// Arguments as they can be saved. One that came from a variable or another command may be a password that isn't
+/// in the line, so it is left out unless the line or the alias says it too.
+priv fn Shell.safe_args(sh: Shell, ws: [lang.Word], args: [str]) -> Vec<str> {
+    let given = ws.any({ w => from_elsewhere(w.parts) })
+    let plain = Set.new<str>()
+    for w in ws { if !from_elsewhere(w.parts) { plain.insert(written_word(w.parts)) } }
+    let out: Vec<str> = []
+    for i in 0..std.num.min(args.len(), 40) {
+        let a = args[i]
+        if i > 0 && given && !plain.contains(a) && !sh.typed.contains(a) { out.push("…"); continue }
+        out.push(if a.len() > 300 { "${a[0..a.floor_char_boundary(300)]}…" } else { a.clone() })
+    }
+    if args.len() > 40 { out.push("…") }
+    out
+}
+priv fn from_elsewhere(ps: [lang.Part]) -> bool { ps.any({ p => match p { .Var { .. } | .Sub { .. } => true, .Brace(ws) => ws.any({ w => from_elsewhere(w.parts) }), _ => false } }) }
+priv fn written_word(ps: [lang.Part]) -> str {
+    let out = ""
+    for p in ps { if p is .Text { s, .. } { out.push(s) } }
+    out
 }
 
 priv fn took(ms: u64) -> str { if ms < 1000 { "$ms ms" } else { "${ms / 1000}.${ms % 1000 / 100} s" } }
@@ -808,17 +891,38 @@ fn Shell.reap(mut sh: Shell) needs { Native } {
 fn Shell.mark(sh: Shell, what: str) needs { Native } { sh.say(sh.tty, "\u{1b}]7133;${sh.key};$what\u{7}") }
 
 /// The next line that Marrow sends.
-fn Shell.answer(sh: Shell) -> str needs { Native } {
+fn Shell.answer(mut sh: Shell, stops: bool = false) -> str needs { Native } {
     let out = Vec.new<u8>()
     let b = Vec.filled<u8>(1, 0)
     while true {
         let n = Native.sh_read(sh.go, mut b)
-        if n < 0 { let _ = Native.sh_broke(); continue }
+        if n < 0 {
+            if Native.sh_broke() != 0 && stops { sh.stop(); return "" }
+            continue
+        }
         if n == 0 { Native.sh_leave(1) }
         if b[0] == 10 { return std.text.from_utf8_lossy(out) }
         out.push(b[0])
     }
     ""
+}
+
+/// Asks Marrow for something, and waits. `None` if Ctrl-C was pressed first. Otherwise a status and some text.
+fn Shell.ask(mut sh: Shell, words: [str]) -> Option<(i64, str)> needs { Native, std.sys.Fs } {
+    sh.asked += 1
+    let all = std.slice.to_vec(words)
+    sh.mark("ask;${sh.asked};${std.json.encode(all)}")
+    while true {
+        let said = sh.answer(true)
+        if sh.flow == .Stop { return .None }
+        // An answer to a question that Ctrl-C ended may still come.
+        if said == "re ${sh.asked}" { break }
+    }
+    let path = "${sh.dir}/reply.${sh.name}"
+    let b = std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? [])
+    std.sys.Fs.remove(path) ?? ()
+    let cut = b.find("\n") ?? 0
+    .Some((std.num.parse_i64(b[0..cut]) ?? 1, b[std.num.min(b.len(), cut + 1)..b.len()].clone()))
 }
 
 /// `marrow run`: gets ready, runs one line for a window, and says what it changed.
@@ -827,28 +931,38 @@ fn shell_run() -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let dir = std.sys.Env.var("MARROW_DIR") ?? ""
     let n = std.sys.Env.var("MARROW_RUN") ?? ""
     sh.tmp = dir.clone()
+    sh.dir = dir.clone()
+    sh.name = n.clone()
     sh.tty = Native.sh_start(1)
     sh.go = Native.sh_open(cstr("$dir/go.$n"), 0)
     if sh.tty < 0 || sh.go < 0 { return 1 }
     sh.key = sh.answer()
-    sh.mark("ready")
+    sh.mark("ready;${core.FORMAT}")
     let status: i64 = std.num.parse_i64(sh.answer()) ?? 0
     sh.s.apply(std.sys.Fs.read("$dir/run.$n") ?? [])
     let line = std.sys.Fs.read_text("$dir/line.$n") ?? ""
     let io = Io { i: 0, o: 1, e: 2 }
     let there = Native.sh_chdir(cstr(sh.s.cwd)) == 0
     if !sh.s.mask.is_empty() { let _ = Native.sh_mask(octal(sh.s.mask) ?? 18) }
-    let was = lang.Session.new()
-    was.apply(lang.changes(lang.Session.new(), sh.s))
+    let was = copied(sh.s)
+    sh.noted = .Some(copied(sh.s))
+    sh.typed = line.clone()
     sh.asks = true
-    sh.mark("start;")
+    sh.mark("start")
     if !there { status = sh.bad(io, "${sh.s.cwd} is gone, so the line was not run", 1) } else {
         sh.status = status
-        status = sh.line(line, io)
+        sh.follow(io)
+        if sh.flow == .Go { status = sh.line(line, io) } else { status = 130 }
+        // `mise trust` and the like change the answer, but none of the files.
+        if sh.ran.any({ r => { let n = core.base_name(r.args[0]); n == "mise" || n == "direnv" } }) { sh.s.folder = LOOK_AGAIN }
     }
+    sh.reap()
     let changed = sh.flow != .Stop && sh.flow != .Exit
-    if changed { std.sys.write_text("$dir/now.$n", std.text.from_utf8(lang.changes(was, sh.s)) ?? "") ?? () }
-    sh.mark("done;$status;${if changed { "1" } else { "0" }}")
+    if changed { put_text("$dir/now.$n", std.text.from_utf8(lang.changes(was, sh.s)) ?? "") }
+    let effects: Vec<core.Effect> = []
+    if changed && sh.noted is .Some(b) { for (what, name) in lang.effects(b, sh.s) { effects.push(core.Effect { what: what.clone(), name: name.clone() }) } }
+    put_text("$dir/did.$n", std.json.encode(core.Report { ran: std.mem.replace(mut sh.ran, []), more: sh.more, effects }))
+    sh.mark("done;$status;${if changed { "1" } else { "0" }};${if sh.works.is_empty() { "0" } else { "1" }}")
     // Stay until Marrow has finished with the terminal: it takes back the keys that nothing read, and what
     // `stty` changed, and can do neither once this has gone. Then stay while there are jobs that need it.
     while true {
@@ -894,23 +1008,39 @@ fn first_session(cwd: str) -> lang.Session needs { std.sys.Env } {
     s
 }
 
+/// How long the user's own shell has to say what it sets up. It may be asking something that nobody can see.
+priv const ASK_NS: u64 = 8_000_000_000
+
 /// `marrow start FILE`: works out how a session begins, for a window. The variables and aliases come from the
-/// user's own shell, and then their flesh settings are run.
+/// user's own shell, and then their flesh settings are run. Whatever this prints is shown in the window.
 fn shell_start(out: str, config: str) -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let sh = Shell.new()
     let _ = Native.sh_start(0)
     sh.tmp = std.sys.Env.var("MARROW_DIR") ?? "/tmp"
     let cwd = std.sys.Env.var("PWD") ?? "/"
     sh.s = first_session(cwd)
-    let io = Io { i: 0, o: 1, e: 2 }
+    // Nobody sees 2.
+    let io = Io { i: 0, o: 1, e: 1 }
+    let quiet = Io { i: 0, o: 2, e: 2 }
     let user = std.sys.Env.var("SHELL") ?? "/bin/sh"
     let fd = Native.sh_temp(cstr(sh.tmp))
+    let grumbles = Native.sh_temp(cstr(sh.tmp))
     let fence = "MARROW:${random_key()}"
     // Whatever the startup files print comes before the first fence.
     let ask = if user.ends_with("/fish") { "echo '$fence'; /usr/bin/env -0; echo '$fence'" } else { "echo '$fence'; /usr/bin/env -0; echo '$fence'; alias" }
-    let pid = sh.start_program([user.clone(), "-lic", ask], Io { i: 0, o: fd, e: 2 }, 0, false)
+    let pid = sh.start_program([user.clone(), "-lic", ask], Io { i: 0, o: fd, e: grumbles }, 0, false)
+    let trouble = if pid > 0 { "" } else { "couldn't be started" }
     if pid > 0 {
-        let _ = Native.sh_wait(pid, 1)
+        let until = std.sys.Clock.now() + ASK_NS
+        while Native.sh_wait(pid, 0) == -1 {
+            if std.sys.Clock.now() > until {
+                Native.sh_end(pid, 9)
+                let _ = Native.sh_wait(pid, 1)
+                trouble = "took more than ${ASK_NS / 1_000_000_000} seconds to start"
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
         Native.sh_rewind(fd)
         let b = sh.read_all(fd)
         let f = std.bytes.of_str("$fence\n")
@@ -922,15 +1052,27 @@ fn shell_start(out: str, config: str) -> u8 needs { Native, std.sys.Env, std.sys
             sh.s.cwd = cwd.clone()
             for (k, v) in given { if !core.own_to_shell(k) && k != "MARROW_DIR" && k != "MARROW_RUN" { sh.s.import(k, v) } }
             for (name, body) in read_aliases(std.text.from_utf8_lossy(b[z + f.len()..b.len()])) {
-                if (try { let _ = lang.parse(body)?; true } catch { lang.Wrong { .. } => false }) { let _ = sh.builtin(["alias", name.clone(), body.clone()], io) }
+                if (try { let _ = lang.parse(body)?; true } catch { lang.Wrong { .. } => false }) { let _ = sh.builtin(["alias", name.clone(), body.clone()], quiet) }
             }
-        }
+        } else if trouble.is_empty() { trouble = "ended before it said what it sets up" }
     }
     Native.close(fd)
+    if !trouble.is_empty() {
+        sh.say(1, "Your shell, $user, $trouble. Its variables and aliases are missing here.\n")
+        Native.sh_rewind(grumbles)
+        let said = std.text.from_utf8_lossy(sh.read_all(grumbles)).trim().clone()
+        if !said.is_empty() { sh.say(1, "It said:\n$said\n") }
+    }
+    Native.close(grumbles)
+    // Kept now too, in case the settings bring this down.
+    put_text(out, std.text.from_utf8(lang.changes(lang.Session.new(), sh.s)) ?? "")
     sh.asks = true
     if Native.sh_look(cstr(config)) > 0 { let _ = sh.source(config, [], io) }
+    let _ = Native.sh_chdir(cstr(cwd))
     sh.s.cwd = cwd
-    std.sys.write_text(out, std.text.from_utf8(lang.changes(lang.Session.new(), sh.s)) ?? "") ?? ()
+    sh.flow = .Go
+    sh.follow(io)
+    put_text(out, std.text.from_utf8(lang.changes(lang.Session.new(), sh.s)) ?? "")
     0
 }
 

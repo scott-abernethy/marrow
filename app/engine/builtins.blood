@@ -1,13 +1,13 @@
-/// The commands that are part of flesh's own shell. They follow what fish documents for its own.
+/// The commands that are part of flesh. They follow what fish documents for its own.
 namespace engine
 
 @derive(Copy, Eq, Show)
 enum Scope { Usual, Local, Func, Global }
 
-priv const NAMES: [str; 44] = [
+priv const NAMES: [str; 46] = [
     "abbr", "alias", "break", "builtin", "cd", "command", "contains", "continue", "count", "dirh", "dirs", "echo", "eval", "exec", "exit", "export",
     "false", "fish_add_path", "functions", "jobs", "math", "nextd", "popd", "prevd", "pushd", "pwd", "random", "read", "return", "set", "source",
-    "status", "string", "true", "type", "umask", "wait", ":", ".", "bg", "fg", "disown", "history", "ulimit",
+    "status", "string", "true", "type", "umask", "wait", ":", ".", "bg", "fg", "disown", "history", "ulimit", "out", "piped",
 ]
 
 /// Parts of fish that need a shell that stays, or that this one leaves out.
@@ -18,6 +18,7 @@ priv const MISSING: [(str, str); 11] = [
     ("funced", "edit ~/.config/fish/functions instead"), ("funcsave", "put it in ~/.config/marrow/config.flesh"), ("suspend", "there is no shell here to pause"),
 ]
 
+pub fn builtin_names() -> Vec<str> { NAMES.to_vec() }
 fn is_builtin(name: str) -> bool { NAMES.any({ n => n == name }) }
 fn unsupported(name: str) -> bool { MISSING.any({ m => m.0 == name }) }
 
@@ -186,13 +187,28 @@ fn Shell.builtin(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.
         if !g.wrong.is_empty() { return sh.bad(io, "jobs: ${g.wrong}") }
         sh.reap()
         for w in sh.works { if g.has("q") { continue }; if g.has("p") { for p in w.pids { sh.say(io.o, "$p\n") }; continue }; sh.say(io.o, "${w.id}\t${w.group}\t${if w.paused { "paused" } else { "running" }}\t${w.text}\n") }
+        // What other lines are doing, which only Marrow knows. `%1` names them, for wait, fg and bg.
+        if sh.go >= 0 && !g.has("p") && !g.has("l") {
+            let .Some((_, text)) = sh.ask(["jobs"]) else { return 130 }
+            if !g.has("q") { sh.say(io.o, text) }
+            if !text.is_empty() { return 0 }
+        }
         return if sh.works.is_empty() { 1 } else { 0 }
     }
     if name == "wait" { return sh.wait_all(rest, io) }
     if name == "status" { return sh.about(rest, io) }
     if name == "random" { return sh.random(rest, io) }
     if name == "fish_add_path" { return sh.add_path(rest, io) }
-    if name == "fg" || name == "bg" { return sh.bad(io, "type \"$name\" on a line of its own, where Marrow looks after paused commands", 1) }
+    if name == "fg" || name == "bg" {
+        if sh.go < 0 { return sh.bad(io, "$name: this only works in Marrow", 1) }
+        if rest.len() > 1 { return sh.bad(io, "$name: this takes one command, such as %1") }
+        return sh.pass(name, rest, io)
+    }
+    if name == "out" {
+        if sh.go < 0 { return sh.bad(io, "out: this only works in Marrow", 1) }
+        return sh.pass(name, rest, io)
+    }
+    if name == "piped" { return sh.bad(io, "piped goes before a command: piped git log") }
     if name == "disown" { return sh.bad(io, "disown: this isn't here. A command with \"&\" already goes on after its line", 1) }
     if name == "history" { return sh.bad(io, "history: Ctrl-R searches what you have run, and \"marrow out\" prints it", 1) }
     if name == "ulimit" { return sh.bad(io, "ulimit: a limit would end with this line. Use: zsh -c 'ulimit …; COMMAND'", 1) }
@@ -653,11 +669,12 @@ fn Shell.full(sh: Shell, path: str) -> str {
 }
 
 /// Goes to a folder, without noting where we were.
-priv fn Shell.move_to(mut sh: Shell, to: str, io: Io) -> bool needs { Native } {
+priv fn Shell.move_to(mut sh: Shell, to: str, io: Io) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
     let path = sh.full(to)
     let why = Native.sh_chdir(cstr(path))
     if why != 0 { let _ = sh.bad(io, "cd: can't go to $to: ${reason(why)}", 1); return false }
     sh.s.cwd = path
+    sh.follow(io)
     true
 }
 
@@ -726,7 +743,30 @@ priv fn Shell.places(mut sh: Shell, name: str, args: [str], io: Io) -> i64 needs
 
 // Other small ones
 
-priv fn Shell.wait_all(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+/// Has Marrow do it. It answers with what to print, or with what is wrong.
+priv fn Shell.pass(mut sh: Shell, name: str, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs } {
+    let words: Vec<str> = [name.clone()]
+    for a in args { words.push(a.clone()) }
+    let .Some((status, text)) = sh.ask(words) else { return 130 }
+    if text.is_empty() { return status }
+    if status != 0 { return sh.bad(io, "$name: $text", status) }
+    if Native.sh_write(io.o, std.bytes.of_str(text)) == 0 { 0 } else { 1 }
+}
+
+/// `wait` waits for what this line left running, and then for the lines before it. `wait %1` waits for one of
+/// those, and says how it ended.
+priv fn Shell.wait_all(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs } {
+    let theirs: Vec<str> = []
+    for a in args { if a.starts_with("%") || a.starts_with("@") { theirs.push(a.clone()) } }
+    if !theirs.is_empty() && theirs.len() < args.len() { return sh.bad(io, "wait: this takes processes or commands such as %1, but not both") }
+    if theirs.is_empty() {
+        let last = sh.wait_mine(args, io)
+        if !args.is_empty() || sh.flow == .Stop || sh.go < 0 { return last }
+    } else if sh.go < 0 { return sh.bad(io, "wait: %1 and the like only work in Marrow", 1) }
+    sh.pass("wait", theirs, io)
+}
+
+priv fn Shell.wait_mine(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
     let last: i64 = 0
     let all: Vec<i32> = []
     if args.is_empty() { for w in sh.works { for p in w.pids { all.push(p) } } }

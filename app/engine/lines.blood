@@ -1,21 +1,19 @@
-/// Running lines for flesh, Marrow's own prompt. The prompt itself is the window's: see marrow/flesh.blood.
+/// Running lines for flesh, Marrow's prompt. The prompt itself is the window's: see marrow/flesh.blood.
 ///
-/// Each line runs in a fresh fish, or with `own` in Marrow's own shell: see shell.blood. Fish has read
-/// the user's startup files by then: see shell/flesh.fish.
-/// A few are kept waiting, because starting one is slow. The folder and the exported variables that lines
-/// change are kept here and given to the next line. Nothing else carries over, and a line that doesn't
-/// finish changes nothing. docs/own-prompt.md explains why.
+/// The session is a value that lives here. Each line runs in a process of its own (see shell.blood), which gets
+/// a copy and sends back what it changed. A few are kept waiting, because starting one takes a moment. A line
+/// that doesn't finish changes nothing. docs/flesh-shell.md explains why.
 ///
-/// The rest of Marrow sees flesh as the prompt shell's terminal, with no terminal behind it.
+/// The rest of Marrow sees flesh as a terminal, with no terminal behind it.
 namespace engine
 
 /// Where the prompt's terminal would be.
-const FLESH_FD: i32 = -2
+const PROMPT_FD: i32 = -2
 priv const POOL: u64 = 3
-/// A shell that takes this long to start may be asking something, so what it printed is shown.
+/// A runner that takes this long to start is in trouble, so what it printed is shown.
 priv const SLOW_START_NS: u64 = 3_000_000_000
-/// How long the user's own shell has to say what it sets up.
-priv const START_NS: u64 = 10_000_000_000
+/// How long the session has to begin. It has shorter limits of its own, so this is only if something is broken.
+priv const START_NS: u64 = 20_000_000_000
 priv const BEAT: u64 = 1_000_000_000
 
 /// A program run in the background, which writes to a file.
@@ -25,14 +23,13 @@ pub struct Helper { pid: i32, path: str, about: str }
 pub struct Held { name: str, id: str, input: str, cwd: str }
 
 pub struct Flesh {
-    on: bool = false
-    /// Lines run in Marrow's own shell. `mind` is the whole session then, and `base`, `changes` and `old` aren't used.
-    own: bool = false
+    /// The whole session, as the last line left it.
     mind: lang.Session = lang.Session.new()
     /// The user's variables and aliases are read once, and lines entered before that wait here.
     starts: Option<Helper> = .None
     starts_at: u64 = 0
     held: Vec<Held> = []
+    /// fish, which is asked for completions if it is installed. Empty if not.
     fish: str = ""
     /// Something the prompt shows may have changed: the folder, the variables or how the last line ended.
     stale: bool = false
@@ -40,23 +37,15 @@ pub struct Flesh {
     draft: bool = false
     /// Keys that arrived as bytes, because they were pressed while a command had the keyboard.
     typed: Vec<u8> = []
-    /// What a new shell has, and what lines have changed since.
-    base: Vec<(str, str)> = []
-    changes: Vec<(str, Option<str>)> = []
-    old: str = ""
-    /// Shells started so far, for their names.
-    made: u64 = 0
-    /// When the startup files last changed, so that shells which read the old ones aren't used.
-    stamp: str = ""
     beat_at: u64 = 0
 }
 
-/// True if what is typed goes to flesh.
-fn Engine.fleshed<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> bool { eng.flesh.on && eng.cur == eng.session.home }
+/// True if what is typed goes to the prompt.
+fn Engine.fleshed<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> bool { eng.cur == eng.session.home }
 
-// Shells
+// Runners
 
-/// Everything a new shell starts with. The user's own startup files do the rest.
+/// Everything a runner starts with. The session does the rest.
 priv fn flesh_env() -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
     let set = shell_env()
@@ -70,30 +59,24 @@ priv fn flesh_env() -> Vec<str> needs { std.sys.Env } {
     out
 }
 
-fn Engine.flesh_start<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, fish: str) needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+/// Opens the prompt, and asks the user's shell what it sets up.
+fn Engine.flesh_start<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let bin = exe_path()
-    eng.flesh.fish = fish.clone()
-    eng.session.shell = if eng.flesh.own { bin.clone() } else { fish.clone() }
+    eng.flesh.fish = find_fish() ?? ""
+    eng.session.bin = bin.clone()
     eng.session.env = flesh_env()
     eng.session.env.push("MARROW_DIR=${eng.dir}")
     eng.session.env.push("MARROW_BIN=$bin")
-    // Its text is read once, so an update doesn't change it under an open window.
-    if !eng.flesh.own { eng.session.code = std.sys.Fs.read_text("${resource_dir(bin)}/shell/flesh.fish")? }
     let here = std.sys.Env.var("PWD") ?? "/"
     eng.here = if here == "/" { eng.home.clone() } else { here }
-    eng.session.home = FLESH_FD
-    eng.cur = FLESH_FD
-    eng.terms.push(Term { fd: FLESH_FD, phase: .Prompt, marks: core.Splitter.new("") })
+    eng.cur = PROMPT_FD
+    eng.terms.push(Term { fd: PROMPT_FD, phase: .Prompt, marks: core.Splitter.new("") })
     eng.prompt_ready = true
-    eng.flesh.stamp = eng.startup_stamp()
     eng.look_around()
-    if eng.flesh.own {
-        let env = core_env(eng.session.env)
-        let config = config_path().replace("config.toml", "config.flesh")
-        eng.flesh.starts = eng.flesh_help("said", [bin, "start", "${eng.dir}/start", config], env)
-        eng.flesh.starts_at = std.sys.Clock.now()
-        if eng.flesh.starts is .None { eng.flesh_begin([]) }
-    }
+    let config = config_path().replace("config.toml", "config.flesh")
+    eng.flesh.starts = eng.flesh_help("said", [bin, "start", "${eng.dir}/start", config], core_env(eng.session.env))
+    eng.flesh.starts_at = std.sys.Clock.now()
+    if eng.flesh.starts is .None { eng.flesh_begin([]) }
     eng.prepare()
 }
 
@@ -112,22 +95,24 @@ priv fn Engine.flesh_begin<S: Screen + std.Storable, C: Card + std.Storable>(mut
     if s.vars.is_empty() { for (k, v) in core_env(eng.session.env) { if k != "MARROW_DIR" { s.import(k, v) } } }
     s.cwd = eng.here.clone()
     eng.flesh.mind = s
-    eng.flesh.base = eng.flesh_vars()
     let held = std.mem.replace(mut eng.flesh.held, [])
-    for h in held { for i in 0..eng.terms.len() { if eng.terms[i].name == h.name && !eng.terms[i].ended { eng.flesh_hand(i, h.id, h.input, h.cwd) } } }
+    for h in held { for i in 0..eng.terms.len() { if eng.terms[i].name == h.name && !eng.terms[i].ended { eng.hand(i, h.id, h.input, h.cwd) } } }
     eng.flesh.stale = true
     eng.dirty = true
 }
 
-/// Where fish is. An app opened from the Dock isn't told where Homebrew puts things.
+/// Where fish is. An app opened from the Dock isn't told where Homebrew puts things. `$MARROW_FISH` is for
+/// tests: another place, or nothing to do without.
 fn find_fish() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("MARROW_FISH") is .Some(f) { return if f.is_empty() { .None } else { .Some(f) } }
     let user = std.sys.Env.var("SHELL") ?? ""
     if user.ends_with("/fish") { return .Some(user) }
     find_program("fish", [("PATH", "${std.sys.Env.var("PATH") ?? ""}:/opt/homebrew/bin:/usr/local/bin:/usr/bin")])
 }
 
-/// Keeps a few shells waiting.
-fn Engine.flesh_fill<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs } {
+/// Keeps a few runners waiting.
+fn Engine.prepare<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs } {
+    if eng.session.outdated { return }
     let n: u64 = 0
     for t in eng.terms { if t.pooled && !t.ended { n += 1 } }
     while n < POOL && eng.session.failures < 3 {
@@ -137,20 +122,17 @@ fn Engine.flesh_fill<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: 
 }
 
 priv fn Engine.flesh_spawn<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) -> Option<u64> needs { Native, std.sys.Fs } {
-    eng.flesh.made += 1
-    let n = "f${eng.flesh.made}"
+    eng.session.made += 1
+    let n = "f${eng.session.made}"
     let key = random_key()
     // Made now, because the user's umask may be too strict.
-    for f in ["was", "now", "run", "line"] { std.sys.write_text("${eng.dir}/$f.$n", "") ?? () }
+    for f in ["now", "run", "line", "did"] { put_text("${eng.dir}/$f.$n", "") }
     let go = Native.pipe(cstr("${eng.dir}/go.$n"))
     let _ = Native.write(go, std.bytes.of_str("$key\n"))
     let env: Vec<str> = []
     for e in eng.session.env { env.push(e.clone()) }
     env.push("MARROW_RUN=$n")
-    let words: Vec<str> = [eng.session.shell.clone()]
-    for w in if eng.flesh.own { "run" } else { "-l -i -c" }.split(" ") { words.push(w.clone()) }
-    if !eng.flesh.own { words.push(eng.session.code.clone()) }
-    let args = cstrs(words)
+    let args = cstrs([eng.session.bin.clone(), "run"])
     let vars = cstrs(env)
     let pid: i32 = -1
     let fd = Native.spawn(mut args, mut vars, eng.rows.to_u32(), eng.cols.to_u32(), cstr(eng.here), mut pid)
@@ -163,98 +145,98 @@ priv fn Engine.flesh_spawn<S: Screen + std.Storable, C: Card + std.Storable>(mut
     .Some(eng.terms.len() - 1)
 }
 
-/// A waiting shell, or a new one if there is none. It is no longer in the pool.
+/// A waiting runner, or a new one if there is none. It is no longer in the pool.
 fn Engine.flesh_take<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) -> Option<u64> needs { Native, std.sys.Fs } {
     let best: Option<u64> = .None
     for i in 0..eng.terms.len() {
         if !eng.terms[i].pooled || eng.terms[i].ended { continue }
         if best is .None || (eng.terms[i].ready && (if best is .Some(b) { !eng.terms[b].ready } else { false })) { best = .Some(i) }
     }
-    if best is .None { best = eng.flesh_spawn() }
+    if best is .None && !eng.session.outdated { best = eng.flesh_spawn() }
     if best is .Some(i) { eng.terms[i].pooled = false }
     best
 }
 
-/// Gives a waiting shell its line, and the session as it is now.
-fn Engine.flesh_hand<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, id: str, input: str, cwd: str) needs { Native, std.sys.Fs, std.sys.Clock } {
-    if eng.flesh.own {
-        let n = eng.terms[i].name.clone()
-        eng.terms[i].handed_at = std.sys.Clock.now()
-        Native.refresh(eng.terms[i].fd)
-        if eng.flesh.starts is .Some(_) {
-            eng.flesh.held.push(Held { name: n, id: id.clone(), input: input.clone(), cwd: cwd.clone() })
-            return
-        }
-        let s = lang.Session.new()
-        s.apply(lang.changes(s, eng.flesh.mind))
-        s.cwd = cwd.clone()
-        s.import("MARROW_ID", id)
-        std.sys.write_text("${eng.dir}/run.$n", std.text.from_utf8(lang.changes(lang.Session.new(), s)) ?? "") ?? ()
-        std.sys.write_text("${eng.dir}/line.$n", "$input\n") ?? ()
-        let _ = Native.write(eng.terms[i].go, std.bytes.of_str("${eng.session.last}\n"))
+/// Gives a runner its line, and the session as it is now.
+fn Engine.hand<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, id: str, input: str, cwd: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let n = eng.terms[i].name.clone()
+    eng.terms[i].handed_at = std.sys.Clock.now()
+    Native.refresh(eng.terms[i].fd)
+    if eng.flesh.starts is .Some(_) {
+        eng.flesh.held.push(Held { name: n, id: id.clone(), input: input.clone(), cwd: cwd.clone() })
         return
     }
-    let run = ""
-    for (k, v) in eng.flesh.changes { run.push(if v is .Some(s) { "set -gx $k ${fish_quoted(s)}\n" } else { "set -e $k\n" }) }
-    run.push("set -gx MARROW_ID $id\n")
-    if !eng.flesh.old.is_empty() { run.push("set -g dirprev ${fish_quoted(eng.flesh.old)}\n") } // for "cd -"
-    // It usually starts there already, and then the user's hooks for a new folder needn't run again.
-    run.push("test \"$$PWD\" = ${fish_quoted(cwd)}; or builtin cd ${fish_quoted(cwd)}\n")
-    let n = eng.terms[i].name.clone()
-    std.sys.write_text("${eng.dir}/run.$n", run) ?? ()
-    std.sys.write_text("${eng.dir}/line.$n", "$input\n") ?? ()
-    eng.terms[i].given = eng.flesh.changes.clone()
-    eng.terms[i].at = cwd.clone()
-    eng.terms[i].handed_at = std.sys.Clock.now()
-    let _ = Native.write(eng.terms[i].go, std.bytes.of_str("${eng.session.last}\n"))
+    let s = lang.Session.new()
+    s.apply(lang.changes(s, eng.flesh.mind))
+    s.cwd = cwd.clone()
+    s.import("MARROW_ID", id)
+    put_text("${eng.dir}/run.$n", std.text.from_utf8(lang.changes(lang.Session.new(), s)) ?? "")
+    put_text("${eng.dir}/line.$n", "$input\n")
+    eng.terms[i].due = "${eng.session.last}\n"
+    eng.send_due(i)
 }
 
-/// Quoted for fish, where a backslash still means something inside quotes.
-fn fish_quoted(s: str) -> str { "'${s.replace("\\", "\\\\").replace("'", "\\'")}'" }
+priv fn Engine.send_due<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) needs { Native } {
+    if !eng.terms[i].ready || eng.terms[i].due.is_empty() { return }
+    let _ = Native.write(eng.terms[i].go, std.bytes.of_str(eng.terms[i].due))
+    eng.terms[i].due = ""
+}
 
-/// A line has ended by itself, so what it exported and its folder are now the session's.
+/// A runner is ready. If Marrow was updated while this window was open, it may not speak the same language.
+fn Engine.greeted<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, format: i64) needs { Native, std.sys.Clock } {
+    if format == core.FORMAT {
+        eng.terms[i].ready = true
+        eng.session.failures = 0
+        eng.send_due(i)
+        return
+    }
+    // It has been told nothing yet, so nothing has run.
+    Native.kill(eng.terms[i].fd, eng.terms[i].pid)
+    eng.terms[i].pooled = false
+    if !eng.session.outdated {
+        eng.session.outdated = true
+        eng.say("Marrow was updated", "This window is from before the update, and can't run anything new. What is running goes on.\nOpen a new window to carry on.")
+    }
+    if eng.find(eng.terms[i].cmd) is .Some(c) { eng.cmds[c].trouble = eng.no_runner() }
+}
+
+/// Keeps what a line's process says that it did.
+priv fn Engine.take_report<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) needs { std.sys.Fs } {
+    let .Some(c) = eng.find(eng.terms[i].cmd) else { return }
+    let text = std.sys.Fs.read_text("${eng.dir}/did.${eng.terms[i].name}") ?? ""
+    let read: Option<core.Report> = try { .Some(std.json.decode<core.Report>(text)?) } catch { std.json.Bad { .. } => .None }
+    let .Some(r) = read else { return }
+    eng.cmds[c].rec.ran = r.ran
+    eng.cmds[c].rec.more = r.more
+    // What a card changes when it runs again is dropped, and someone who has moved on isn't moved.
+    if !eng.terms[i].root.is_empty() { return }
+    let moves = eng.latest(i)
+    eng.cmds[c].rec.effects = r.effects.filter({ e => moves || e.what != "moved to" })
+}
+
+/// A line has ended by itself, so what it changed is now the session's.
 priv fn Engine.flesh_absorb<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) needs { std.sys.Fs } {
     if eng.terms[i].absorbed || !eng.terms[i].root.is_empty() { return }
     eng.terms[i].absorbed = true
-    let n = eng.terms[i].name.clone()
-    if eng.flesh.own {
-        // Someone who has moved on since isn't moved again. Where two lines change the same thing, the later one wins.
-        eng.flesh.mind.apply(std.sys.Fs.read("${eng.dir}/now.$n") ?? [], eng.latest(i))
-        if eng.flesh.mind.cwd != eng.here {
-            eng.here = eng.flesh.mind.cwd.clone()
-            eng.look_around()
-        }
-        return
-    }
-    let now = core.read_env(std.sys.Fs.read("${eng.dir}/now.$n") ?? [])
-    if now.is_empty() { return }
-    let was = with_changes(core.read_env(std.sys.Fs.read("${eng.dir}/was.$n") ?? []), eng.terms[i].given)
-    for (k, v) in core.env_changes(was, now) {
-        let at: Option<u64> = .None
-        for j in 0..eng.flesh.changes.len() { if eng.flesh.changes[j].0 == k { at = .Some(j) } }
-        if at is .Some(j) { eng.flesh.changes[j] = (k.clone(), v.clone()) } else { eng.flesh.changes.push((k.clone(), v.clone())) }
-    }
-    // Someone who has moved on since shouldn't be moved again.
-    let to = core.value_of(now, "PWD") ?? ""
-    if to.starts_with("/") && to != eng.terms[i].at && eng.latest(i) {
-        eng.flesh.old = eng.terms[i].at.clone()
-        eng.here = to
+    // Someone who has moved on since isn't moved again. Where two lines change the same thing, the later one wins.
+    eng.flesh.mind.apply(std.sys.Fs.read("${eng.dir}/now.${eng.terms[i].name}") ?? [], eng.latest(i))
+    if eng.flesh.mind.cwd != eng.here {
+        eng.here = eng.flesh.mind.cwd.clone()
         eng.look_around()
     }
 }
 
-fn with_changes(base: [(str, str)], changes: [(str, Option<str>)]) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    for (k, v) in base { if !changes.any({ c => c.0 == k }) { out.push((k.clone(), v.clone())) } }
-    for (k, v) in changes { if v is .Some(s) { out.push((k.clone(), s.clone())) } }
-    out
-}
-
 /// A line has reported how it ended.
-fn Engine.flesh_ended<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, status: i64, changed: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
-    // Our own shell's line isn't over when it is only paused.
-    if !eng.flesh.own || changed || status != 148 { eng.flesh_absorb(i) }
-    eng.flesh_fresh()
+fn Engine.ended<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, status: i64, changed: bool, jobs: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if eng.terms[i].phase != .Running { return }
+    eng.terms[i].waits = .None
+    eng.terms[i].jobs = jobs
+    // It isn't over when it is only paused.
+    eng.terms[i].paused = !changed && status == 148
+    if !eng.terms[i].paused {
+        eng.take_report(i)
+        eng.flesh_absorb(i)
+    }
     if eng.terms[i].free {
         eng.settle(i, status)
     } else {
@@ -262,7 +244,7 @@ fn Engine.flesh_ended<S: Screen + std.Storable, C: Card + std.Storable>(mut eng:
         eng.terms[i].phase = .Left
         eng.hold_keys(i)
         Native.remember(eng.terms[i].fd)
-        eng.back(status, "")
+        eng.back(status)
     }
     // It leaves now, unless it has jobs.
     let _ = Native.write(eng.terms[i].go, std.bytes.of_str("look\n"))
@@ -271,69 +253,24 @@ fn Engine.flesh_ended<S: Screen + std.Storable, C: Card + std.Storable>(mut eng:
     eng.flesh.stale = true
 }
 
-/// The prompt has the keys again.
-fn Engine.flesh_back<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native } {
-    for i in 0..eng.terms.len() { if eng.terms[i].fd == FLESH_FD { eng.terms[i].phase = .Prompt } }
-    eng.prompt_ready = true
-    eng.held_until = 0
-    eng.touched = eng.flesh.draft
-    eng.release()
-}
-
-/// Shells that read startup files which have changed since are replaced, so the next line sees the change.
-priv fn Engine.flesh_fresh<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs } {
-    if eng.flesh.own { return }
-    let now = eng.startup_stamp()
-    if now == eng.flesh.stamp { return }
-    eng.flesh.stamp = now
-    for i in 0..eng.terms.len() {
-        if !eng.terms[i].pooled { continue }
-        eng.terms[i].pooled = false
-        Native.kill(eng.terms[i].fd, eng.terms[i].pid)
-    }
-}
-
-priv fn Engine.startup_stamp<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> str needs { std.sys.Fs } {
-    let dir = "${core.value_of(eng.flesh.base, "XDG_CONFIG_HOME") ?? "${eng.home}/.config"}/fish"
-    let files: Vec<str> = ["$dir/config.fish"]
-    for e in std.sys.Fs.list("$dir/conf.d") ?? [] { files.push("$dir/conf.d/${e.name}") }
-    let out = ""
-    for f in files {
-        // A link's target is what people edit.
-        let real = try { std.sys.Fs.resolve(f)? } catch { std.sys.IoError { .. } => "" }
-        if real.is_empty() { continue }
-        let said = try { "${std.sys.Fs.stat(real)?.modified.ns}" } catch { std.sys.IoError { .. } => "" }
-        out.push("$said;")
-    }
-    out
-}
-
-/// A shell has read the startup files, and written down the variables they left.
-fn Engine.flesh_ready<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) needs { Native, std.sys.Fs } {
-    eng.terms[i].ready = true
-    eng.session.failures = 0
-    if eng.flesh.own { return }
-    let first = eng.flesh.base.is_empty()
-    eng.flesh.base = core.read_env(std.sys.Fs.read("${eng.dir}/was.${eng.terms[i].name}") ?? [])
-    if first {
-        eng.flesh.stamp = eng.startup_stamp()
-        eng.flesh.stale = true
-    }
-}
-
-/// Deals with keys, helpers and slow shells. Called each time round the loop.
+/// Deals with the start of the session, and with slow runners. Called each time round the loop.
 fn Engine.flesh_tend<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
-    if !eng.flesh.on { return }
     if eng.flesh.starts is .Some(h) {
-        let over = Native.ended(h.pid) >= 0
-        // The user's shell may be asking something that nobody can see.
+        let how = Native.ended(h.pid)
+        let over = how >= 0
         let stuck = !over && now > eng.flesh.starts_at + START_NS
         if stuck { Native.kill(-1, h.pid) }
-        if over || stuck { eng.flesh_begin(std.sys.Fs.read("${eng.dir}/start") ?? []) }
+        if over || stuck {
+            let said = std.text.from_utf8_lossy(std.sys.Fs.read(h.path) ?? [])
+            if stuck { said = "$said\nYour settings took more than ${START_NS / 1_000_000_000} seconds, and were stopped. Look in config.flesh." }
+            else if how != 0 { said = "$said\nYour settings brought flesh down, so some of them are missing. Look in config.flesh." }
+            if !said.trim().is_empty() { eng.say("Starting up", said) }
+            eng.flesh_begin(std.sys.Fs.read("${eng.dir}/start") ?? [])
+        }
     }
     for i in 0..eng.terms.len() {
         if eng.terms[i].phase != .Running || eng.terms[i].begun || eng.terms[i].handed_at == 0 { continue }
-        // Ctrl-C stops a shell that never got as far as the line.
+        // Ctrl-C stops a runner that never got as far as the line.
         if eng.waiting is .Some(w) && eng.terms[i].fd == eng.cur && w.contains(3) {
             eng.waiting = .Some([])
             Native.kill(eng.terms[i].fd, eng.terms[i].pid)
@@ -345,7 +282,8 @@ fn Engine.flesh_tend<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: 
             eng.output(i, said, now)
         }
     }
-    if now > eng.flesh.beat_at + BEAT {
+    let hurry = eng.terms.any({ t => t.waits is .Some(_) })
+    if now > eng.flesh.beat_at + if hurry { BEAT / 10 } else { BEAT } {
         eng.flesh.beat_at = now
         for t in eng.terms { if t.absorbed && t.phase == .Left && !t.ended { let _ = Native.write(t.go, std.bytes.of_str("look\n")) } }
     }
@@ -353,7 +291,6 @@ fn Engine.flesh_tend<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: 
 
 /// How soon flesh needs the loop again, in milliseconds.
 fn Engine.flesh_wait<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> u64 {
-    if !eng.flesh.on { return 60_000 }
     if eng.flesh.starts is .Some(_) || eng.flesh.typed.len() > 0 { return 4 }
     if eng.terms.any({ t => (t.absorbed && t.phase == .Left) || (t.phase == .Running && !t.begun) }) { return 250 }
     60_000
@@ -363,7 +300,6 @@ fn Engine.flesh_wait<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engi
 
 /// The variables that a line would start with.
 fn Engine.flesh_vars<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Vec<(str, str)> {
-    if !eng.flesh.own { return with_changes(eng.flesh.base, eng.flesh.changes) }
     let out: Vec<(str, str)> = []
     for (k, v) in eng.flesh.mind.vars.entries() { if v.exported { out.push((k.clone(), v.text())) } }
     out
@@ -391,6 +327,8 @@ pub fn Engine.submit<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: 
         eng.hurry = false
         return
     }
+    // It is about what is running now, so it can't wait for that to end.
+    if input.trim() == "jobs" { eng.hurry = true }
     if !eng.hurry && eng.holder() is .Some(_) {
         eng.enqueue(private, eng.here.clone(), input)
         return
@@ -399,13 +337,13 @@ pub fn Engine.submit<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: 
     let cwd = eng.here.clone()
     if eng.flesh_take() is .Some(i) {
         eng.start(i, id, private, cwd, input)
-        eng.flesh_hand(i, id, input, cwd)
+        eng.hand(i, id, input, cwd)
         eng.waiting = .Some([])
         eng.hold(std.sys.Clock.now())
-        for t in 0..eng.terms.len() { if eng.terms[t].fd == FLESH_FD { eng.terms[t].phase = .Away } }
+        for t in 0..eng.terms.len() { if eng.terms[t].fd == PROMPT_FD { eng.terms[t].phase = .Away } }
     } else {
         eng.enqueue(private, cwd, input)
-        if eng.last_queued() is .Some(c) { eng.never_ran(c, 127, "couldn't start a shell") }
+        if eng.last_queued() is .Some(c) { eng.never_ran(c, 127, eng.no_runner()) }
     }
     eng.hurry = false
 }

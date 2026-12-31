@@ -59,11 +59,7 @@ test "long commands and folders are cut to fit" {
     assert core.short_dir("/u/me/projects", "/u/me", 6) == "…jects"
 }
 
-priv fn flesh(text: str) -> bool { try { settings_from(config.parse_toml_config(text, "c.toml")?, "c.toml").flesh } catch { config.Error { .. } => false } }
-
-test "the prompt can be chosen" {
-    assert !flesh("")
-    assert !flesh("prompt = \"shell\"")
-    assert flesh("prompt = \"flesh\"")
-    assert parsed("prompt = \"flash\"") == "dark save problem"
+test "a file from when the prompt could be chosen still works" {
+    assert parsed("prompt = \"flesh-shell\"\nsave_output = true") == "dark save"
+    assert parsed("prompt = \"shell\"") == "dark save"
 }

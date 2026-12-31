@@ -2,7 +2,12 @@
 namespace core
 
 @derive(Copy, Eq, Show, std.Json)
-pub enum Source { You, Agent }
+pub enum Source {
+    You
+    Agent
+    /// Marrow has something to say. Nothing ran, and it is never saved.
+    Marrow
+}
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum State {
@@ -11,6 +16,26 @@ pub enum State {
     /// Marrow or the machine stopped before the command ended.
     Lost
 }
+
+/// A program that a line ran, or a block or function that was part of a pipe.
+@derive(Eq, Show, std.Json)
+pub struct Ran {
+    /// Its name and arguments. One that came from a variable, and isn't in the line, is only "…": it may be secret.
+    args: Vec<str>
+    exit: i64 = 0
+    /// What it wrote went to the next one.
+    pipe: bool = false
+    /// It was left running with "&", so how it ended isn't known.
+    behind: bool = false
+}
+
+/// Something that a line changed for the ones after it. Values may be secret, so only names are kept.
+@derive(Eq, Show, std.Json)
+pub struct Effect { what: str, name: str }
+
+/// What a line's process says about it when it ends.
+@derive(Eq, Show, std.Json)
+pub struct Report { ran: Vec<Ran> = [], more: bool = false, effects: Vec<Effect> = [] }
 
 @derive(Eq, Show, std.Json)
 pub struct Record {
@@ -34,6 +59,13 @@ pub struct Record {
     /// Bytes of output saved. `cut` means there was more.
     bytes: u64 = 0
     cut: bool = false
+    /// The programs it ran, in the order they ended. `more` means that there were others.
+    ran: Vec<Ran> = []
+    more: bool = false
+    effects: Vec<Effect> = []
+    /// Its errors were kept apart from its output, and are these parts of it: where each starts and ends.
+    apart: bool = false
+    errors: Vec<u64> = []
 }
 
 pub struct Limits {
@@ -135,4 +167,37 @@ pub fn exit_text(code: i64) -> str {
         146 | 148 => "paused"
         _ => "exit ${code}"
     }
+}
+
+/// What went wrong inside a line, which its own exit code doesn't say: "make: exit 2" for `make | tee log`.
+pub fn Record.inner_failures(r: Record) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in r.ran {
+        // 141 only means that the next one had read enough, as in `yes | head`.
+        if !a.pipe || a.exit == 0 || a.exit == 141 || a.args.is_empty() { continue }
+        let text = "${base_name(a.args[0])}: ${exit_text(a.exit)}"
+        if !out.any({ o => o == text }) { out.push(text) }
+    }
+    out
+}
+
+/// What a line changed, in a few words: "set A, B · moved to ~/x".
+pub fn Record.effects_text(r: Record, home: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for what in ["set", "unset", "defined", "removed", "moved to", "umask"] {
+        let names: Vec<str> = []
+        for e in r.effects { if e.what == what { names.push(if what == "moved to" { short_dir(e.name, home, 40) } else { e.name.clone() }) } }
+        if names.is_empty() { continue }
+        let text = names[0].clone()
+        for i in 1..std.num.min(3, names.len()) { text = "$text, ${names[i]}" }
+        if names.len() > 3 { text = "$text and ${names.len() - 3} more" }
+        out.push("$what $text")
+    }
+    out
+}
+
+pub fn base_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == 47 && i + 1 < path.len() { from = i + 1 } }
+    path[from..path.len()].clone()
 }

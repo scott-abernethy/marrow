@@ -12,7 +12,18 @@ pub struct Change { group: Group, what: str, path: str }
 @derive(Eq, Show)
 pub struct GitStatus { branch: str, note: str, changes: Vec<Change> }
 
-pub fn is_git_status(input: str) -> bool { input.trim() == "git status" }
+/// `git status`, however it was typed: an alias for it counts, and options that change its output don't.
+pub fn is_git_status(r: Record) -> bool {
+    r.only_ran(|a: [str]| -> bool { (a.len() == 2 || (a.len() == 4 && a[1] == "-C")) && base_name(a[0]) == "git" && a[a.len() - 1] == "status" })
+}
+
+pub fn GitStatus.table(g: GitStatus) -> Table {
+    let rows: Vec<Vec<str>> = []
+    for c in g.changes {
+        rows.push([match c.group { .Staged => "staged", .Changed => "changed", .Untracked => "untracked", .Conflict => "conflict" }, c.what.clone(), c.path.clone()])
+    }
+    Table { title: g.branch.clone(), about: g.note.clone(), fields: [Field { name: "group" }, Field { name: "change" }, Field { name: "path", role: "path" }], rows }
+}
 
 pub fn git_status(text: str) -> Option<GitStatus> {
     let s = GitStatus { branch: "", note: "", changes: [] }

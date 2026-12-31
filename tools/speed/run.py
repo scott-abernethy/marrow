@@ -89,6 +89,7 @@ class Window:
         shell = fish if env == 'bterm' else host.ZSH
         e = {'HOME': self.home, 'PWD': self.home + '/work', 'TMPDIR': self.home, 'PATH': f'{self.home}/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'SHELL': shell, 'LANG': 'en_US.UTF-8', 'USER': os.environ['USER'], 'LOGNAME': os.environ['USER'],
              'GIT_CONFIG_NOSYSTEM': '1', 'XDG_CONFIG_HOME': self.home + '/.config', 'XDG_DATA_HOME': self.home + '/.local/share', 'XDG_STATE_HOME': self.home + '/.local/state', 'XDG_CACHE_HOME': self.home + '/.cache',
+             # MARROW_PROMPT is for builds from before 31 December 2026, to compare with.
              'MARROW_STORE': self.home + '/store', 'MARROW_PROMPT': 'flesh-shell'}
         size = CELLS
         if env == 'ghostty':

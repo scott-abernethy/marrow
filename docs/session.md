@@ -1,5 +1,7 @@
 # Marrow owns the session
 
+> **Replaced.** Marrow still owns the session, but [flesh](flesh-shell.md) runs the lines, not your own shell. The zsh version was removed on 31 December 2026, and was last present in `4feffc0`. This page is kept as a record.
+
 **Yes, for zsh, bash and fish on macOS.** Commands ran in disposable shells, and the user's own shell edited the line and drew the prompt. It needs no fork and no C module. With a heavy setup it adds 12 to 30 ms per command, depending on the shell.
 
 Tested on 30 December 2026 with Apple's `/bin/zsh` 5.9 and `/bin/bash` 3.2, and Homebrew's bash 5.3 and fish 4.10, on macOS 27.0. The prototype is throwaway code in [`spikes/session`](../spikes/session/run.zsh). The idea is described in [feasibility](feasibility.md#proposal-marrow-owns-the-session).
@@ -66,7 +68,7 @@ With a small setup, a command starts about 4 ms after Enter in zsh, 12 ms in bas
 
 ## In the app
 
-The code is in [`session.blood`](../app/engine/session.blood) and [`app/shell`](../app/shell/marrow.zsh). It differs from the prototype in these ways:
+The code is in [`session.blood`](../app/engine/session.blood) and `app/shell`. It differs from the prototype in these ways:
 
 - **The runner is an ordinary interactive zsh.** Marrow's code puts the line in its editor and accepts it, so error messages, Ctrl-C and Ctrl-Z are zsh's own.
 - **Shells report to Marrow through marks in the terminal**, each with a secret key. Every runner has a new key. Marrow answers through named pipes.

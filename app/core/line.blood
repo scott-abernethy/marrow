@@ -297,17 +297,3 @@ pub fn value_of(env: [(str, str)], name: str) -> Option<str> {
     for (k, v) in env { if k == name { return .Some(v.clone()) } }
     .None
 }
-
-/// What a line changed: each variable's new value, or nothing if it is gone.
-pub fn env_changes(was: [(str, str)], now: [(str, str)]) -> Vec<(str, Option<str>)> {
-    let out: Vec<(str, Option<str>)> = []
-    let old = Map.new<str, str>()
-    for (k, v) in was { old.insert(k.clone(), v.clone()) }
-    let new = Map.new<str, str>()
-    for (k, v) in now {
-        new.insert(k.clone(), v.clone())
-        if !own_to_shell(k) && old.lookup(k) != .Some(v.clone()) { out.push((k.clone(), .Some(v.clone()))) }
-    }
-    for (k, _) in was { if !own_to_shell(k) && !new.contains(k) { out.push((k.clone(), .None)) } }
-    out
-}

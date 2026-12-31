@@ -6,7 +6,7 @@ One command times Marrow against two other terminals, doing the same things in r
 |---|---|---|
 | Ghostty + zsh | Ghostty, as installed | The system's zsh |
 | bterm + fish | Blood's own terminal, built from the version Marrow uses, without [our patches](../patches/blood/README.md) | fish |
-| Marrow + flesh | The build in `app/build` | [`flesh-shell`](flesh-shell.md) |
+| Marrow + flesh | The build in `app/build` | [flesh](flesh-shell.md) |
 
 ## Run them
 

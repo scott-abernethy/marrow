@@ -21,8 +21,8 @@ This is one harness, Claude Code's desktop app on 31 December 2026, seen from in
 | | That harness | Marrow |
 |---|---|---|
 | Folder carries over | Yes | Yes |
-| Variables and functions carry over | No | Yes, in [`flesh-shell`](flesh-shell.md) and zsh. `flesh` with fish keeps only exported variables |
-| Use earlier output again | Partly. Very large output goes to a file | Every saved command, by ID, up to 16 MiB |
+| Variables and functions carry over | No | Yes, in [flesh](flesh-shell.md) |
+| Use earlier output again | Partly. Very large output goes to a file | Every saved command, by a name that lasts, up to 16 MiB |
 | Search past commands and their output | Not built in | Yes, but only in the window |
 | Exit code, times and folder as data | Not as a record it can look up | Yes, in the saved record |
 | Programs that need a terminal | Poorly | Each has its own, but nothing lets an agent type into it yet |
@@ -31,8 +31,8 @@ So the advantage is lasting state, output with an address, and a shared history.
 
 ## What stands in the way
 
-1. **Agents write bash.** `flesh-shell` refuses `<<`, `[[ ]]` and `${x}`, which agents use constantly. A caller must be able to choose the shell for each command, and be told plainly which one it has.
-2. **A real terminal can get in the way.** Programs add colour and progress bars, and open pagers that wait for a key. A terminal also mixes stdout with stderr. Agents need a way to run a command through pipes instead.
+1. **Agents write bash.** flesh refuses `<<`, `[[ ]]` and `${x}`, which agents use constantly. A caller must be able to choose the shell for each command, and be told plainly which one it has.
+2. **A real terminal can get in the way.** Programs add colour and progress bars, and open pagers that wait for a key. A terminal also mixes stdout with stderr. [`piped`](flesh-shell.md#pipes-instead-of-a-terminal) runs one command through pipes and keeps its errors apart.
 3. **Saved output can hold secrets.** By default an agent should see only its own session's commands, and more only if you say so.
 4. **Many commands.** Hundreds of an agent's commands mustn't bury yours.
 5. **Marrow must run without a window.** The engine can, but nothing lets an agent use it yet. See [the layers](architecture.md#the-layers-we-want).

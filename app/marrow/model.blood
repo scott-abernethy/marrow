@@ -161,7 +161,7 @@ fn App.load_view(mut app: App, c: u64, rows: u64) needs { std.sys.Fs } {
     }
     let r = app.eng.cmds[c].rec
     let raw = app.eng.store.output(r.id)
-    if core.is_git_status(r.input) { app.eng.cmds[c].card.git = core.git_status(core.plain(raw)) }
+    app.eng.cmds[c].card.git = if core.is_git_status(r) { core.git_status(core.plain(raw)) } else { .None }
     let from = if raw.len() > 1_048_576 && !app.is_open(c) { raw.len() - 262_144 } else { 0 }
     let p = app.eng.mold.blank(r.rows, r.cols).ui
     let ignored: Vec<ui.terminal.PaneAction> = []
@@ -284,6 +284,8 @@ fn App.acts(app: App, c: u64) -> Vec<Act> {
         if app.eng.in_background(i) { [.Type, .Stop] } else { [.Aside, .Type, .Stop] }
     } else if app.eng.paused_at(app.eng.cmds[c].rec.id) is .Some(_) {
         [.Resume, .Stop]
+    } else if app.eng.cmds[c].rec.source == .Marrow {
+        [.Copy, .More]
     } else {
         [.Copy, .Rerun, .More]
     }
@@ -297,6 +299,7 @@ fn App.acts(app: App, c: u64) -> Vec<Act> {
 
 /// What is under More.
 fn App.more_acts(app: App, c: u64) -> Vec<Act> {
+    if app.eng.cmds[c].rec.source == .Marrow { return [.Delete] }
     let out: Vec<Act> = if app.eng.watch_of(engine.root_of(app.eng.cmds[c].rec)) is .Some(_) { [.Faster, .Slower] } else { [.Watch] }
     out.push(.Reuse)
     if !app.eng.cmds[c].private { out.push(.Pipe) }

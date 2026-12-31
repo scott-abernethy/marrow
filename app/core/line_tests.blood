@@ -69,9 +69,8 @@ test "names are escaped for the shell" {
     assert common(["é", "è"]) == ""
 }
 
-test "what a line exported" {
-    let was = read_env(std.bytes.of_str("A=1\u{0}B=x=y\u{0}PWD=/\u{0}GONE=\u{0}BASH_FUNC_f%%=() {\u{0}"))
-    assert was.len() == 4
-    let now = read_env(std.bytes.of_str("A=1\u{0}B=2\nlines\u{0}PWD=/tmp\u{0}NEW=n\u{0}"))
-    assert env_changes(was, now) == [("B", .Some("2\nlines")), ("NEW", .Some("n")), ("GONE", .None)]
+test "variables are read from what env -0 wrote" {
+    let all = read_env(std.bytes.of_str("A=1\u{0}B=x=y\u{0}PWD=/\u{0}GONE=\u{0}BASH_FUNC_f%%=() {\u{0}"))
+    assert all.len() == 4
+    assert value_of(all, "B") == .Some("x=y")
 }

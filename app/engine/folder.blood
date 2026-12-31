@@ -1,0 +1,68 @@
+/// Following a folder's own tools: mise and direnv.
+///
+/// Both change the variables when you enter or leave a folder, and are meant to be asked at every prompt. That
+/// would slow each line down, so they are only asked if one of the files they read is different, which takes a
+/// few hundred lookups and no program. Both keep what they need to undo in variables of their own.
+namespace engine
+
+/// The files, in a folder or any above it, that say what tools it has.
+priv const FILES: [str; 16] = [
+    "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", "mise/config.toml", ".mise/config.toml", ".config/mise.toml",
+    ".config/mise/config.toml", ".tool-versions", ".node-version", ".nvmrc", ".python-version", ".ruby-version", ".go-version", ".envrc", ".env",
+]
+/// Said when the files have to be looked at again although they are the same, such as after `mise trust`.
+const LOOK_AGAIN: str = "?"
+
+/// Which of those files there are, and when each was last changed.
+priv fn folder_files(cwd: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    let at = cwd.clone()
+    while at.starts_with("/") {
+        for f in FILES {
+            let path = if at == "/" { "/$f" } else { "$at/$f" }
+            let there: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => .None }
+            if there is .Some(s) { out.push("$path:${s.modified.ns}:${s.len}\n") }
+        }
+        if at == "/" { break }
+        at = std.path.parent(at) ?? "/"
+    }
+    out
+}
+
+/// Asks mise and direnv for this folder's variables, if anything they read has changed. A script does its own.
+fn Shell.follow(mut sh: Shell, io: Io) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if !sh.asks || sh.following { return }
+    let files = folder_files(sh.s.cwd)
+    if files == sh.s.folder { return }
+    sh.s.folder = files.clone()
+    let ask: Vec<str> = []
+    // mise sets this for a shell that it was activated in. Someone who only uses its shims doesn't want this.
+    if !sh.text_of("MISE_SHELL").is_empty() && sh.find("mise") is .Some(_) { ask.push("command mise hook-env -s fish | source") }
+    if (files.contains("/.envrc:") || !sh.text_of("DIRENV_DIR").is_empty()) && sh.find("direnv") is .Some(_) { ask.push("command direnv export fish | source") }
+    if ask.is_empty() { return }
+    let was = copied(sh.s)
+    let status = sh.status
+    let ran = std.mem.replace(mut sh.ran, [])
+    let more = sh.more
+    let subbed = sh.subbed
+    sh.following = true
+    for a in ask { if sh.flow == .Go { let _ = sh.run_text(a, "", [], io, false) } }
+    sh.following = false
+    sh.status = status
+    sh.subbed = subbed
+    sh.ran = ran
+    sh.more = more
+    sh.s.pipestatus = was.pipestatus.clone()
+    // The line didn't change these, so its card doesn't say that it did.
+    if sh.noted is .Some(n) {
+        let all = copied(n)
+        all.apply(lang.changes(was, sh.s))
+        sh.noted = .Some(all)
+    }
+}
+
+fn copied(s: lang.Session) -> lang.Session {
+    let out = lang.Session.new()
+    out.apply(lang.changes(out, s))
+    out
+}

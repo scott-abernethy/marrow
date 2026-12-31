@@ -1,4 +1,4 @@
-/// Sessions: commands, the terminals they run in, the shells that run them, and the saved list.
+/// Sessions: commands, the terminals they run in, the shell that runs them, and the saved list.
 ///
 /// `ui` is missing from `deps` on purpose. A session must work with no window: see docs/architecture.md.
 Package {
@@ -13,6 +13,5 @@ Package {
         Dep { name: "core" }
         Dep { name: "lang" }
         Dep { name: "vt", source: .Blood }
-        Dep { name: "pty", source: .Blood, allow_ffi: true }
     ]
 }

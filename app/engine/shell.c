@@ -1,4 +1,4 @@
-/* What flesh's own shell needs from the system: starting programs with their input and output connected,
+/* What flesh needs from the system: starting programs with their input and output connected,
    and job control. See shell.blood. Each line has a process of its own, so nothing here is shared with
    the window. */
 #include <errno.h>
@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -196,3 +197,40 @@ int32_t marrow_sh_mask(int32_t mask) {
 }
 int32_t marrow_sh_pid(void) { return getpid(); }
 void marrow_sh_leave(int32_t status) { _exit(status); }
+/* Passes on what is written to two pipes, in a process of its own, until nothing holds their other ends. -1
+   is a pipe that isn't there. With a `mark`, errors are marked, so that Marrow can tell them from output. */
+static void pass_on(const char *s, size_t n, int to) { while (n > 0) { ssize_t w = write(to, s, n); if (w < 0) { if (errno == EINTR) continue; _exit(1); } s += w; n -= (size_t)w; } }
+int32_t marrow_sh_relay(int32_t out, int32_t err, int32_t to_out, int32_t to_err, const uint8_t *mark, size_t mn) {
+    pid_t p = fork();
+    if (p) return p < 0 ? -errno : p;
+    /* Keys that stop the program must not lose what it said last. */
+    signal(SIGINT, SIG_IGN); signal(SIGQUIT, SIG_IGN); signal(SIGTSTP, SIG_IGN); signal(SIGTTOU, SIG_IGN);
+    signal(SIGTERM, SIG_DFL);
+    /* This process has a copy of every pipe, and would keep them open for good. */
+    long top = sysconf(_SC_OPEN_MAX);
+    for (int fd = 3; fd < (top > 0 && top < 4096 ? top : 4096); fd++) if (fd != out && fd != err && fd != to_out && fd != to_err) close(fd);
+    static char b[65536 + 256];
+    struct pollfd ps[2] = { { .fd = out, .events = POLLIN }, { .fd = err, .events = POLLIN } };
+    char on[128] = "", off[128] = "";
+    size_t k = 0;
+    if (mn > 1 && mn < 100) {
+        k = (size_t)snprintf(on, sizeof on, "\033]7133;%s;errors;1\a", (const char *)mark);
+        snprintf(off, sizeof off, "\033]7133;%s;errors;0\a", (const char *)mark);
+        if (err >= 0) pass_on(off, k, to_err);
+    }
+    while (ps[0].fd >= 0 || ps[1].fd >= 0) {
+        if (poll(ps, 2, -1) < 0) { if (errno == EINTR) continue; break; }
+        for (int i = 0; i < 2; i++) {
+            if (ps[i].fd < 0 || !ps[i].revents) continue;
+            size_t room = i ? k : 0;
+            ssize_t n = read(ps[i].fd, b + room, 65536);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { close(ps[i].fd); ps[i].fd = -1; continue; }
+            memcpy(b, on, room);
+            memcpy(b + room + n, off, room);
+            pass_on(b, (size_t)n + 2 * room, i ? to_err : to_out);
+        }
+    }
+    _exit(0);
+}
+void marrow_sh_end(int32_t pid, int32_t sig) { if (pid > 1) kill(pid, sig); }

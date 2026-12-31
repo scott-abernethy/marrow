@@ -1,0 +1,259 @@
+/// What a line can ask of Marrow while it runs. An API for agents should offer the same actions, so they are
+/// ordinary functions of the engine, and only `asked` knows about words and replies.
+namespace engine
+
+/// A line that `jobs` lists.
+pub struct Job { number: u64, id: str, input: str, state: str }
+
+/// A line that waits for others to end.
+pub struct Waits { number: u64, on: Vec<str> }
+
+/// True if a line still has something running, or could go on.
+priv fn is_job<S: Screen + std.Storable>(t: Term<S>) -> bool {
+    !t.ended && !t.discard && t.root.is_empty() && !t.cmd.is_empty() && (t.phase == .Running || (t.phase == .Left && (t.jobs || t.paused)))
+}
+
+/// The number that `%1` means. It stays the same until the line has ended.
+priv fn Engine.job_number<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64) -> u64 {
+    if eng.terms[i].job > 0 { return eng.terms[i].job }
+    let n: u64 = 1
+    while eng.terms.any({ t => t.job == n && is_job(t) }) { n += 1 }
+    eng.terms[i].job = n
+    n
+}
+
+/// Every line that is running, paused or has left something running, apart from `me`.
+pub fn Engine.jobs<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, me: str) -> Vec<Job> {
+    let out: Vec<Job> = []
+    for c in 0..eng.cmds.len() {
+        let id = eng.cmds[c].rec.id.clone()
+        if id == me { continue }
+        let .Some(i) = eng.job_term(id) else { continue }
+        let t = eng.terms[i]
+        let state = if t.paused { "paused" } else if t.phase == .Left { "in the background" } else if t.asking || t.stuck { "needs an answer" } else { "running" }
+        out.push(Job { number: eng.job_number(i), id, input: eng.cmds[c].rec.input.trim().clone(), state })
+    }
+    out
+}
+
+priv fn Engine.job_term<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, id: str) -> Option<u64> {
+    for i in 0..eng.terms.len() { if eng.terms[i].cmd == id && is_job(eng.terms[i]) { return .Some(i) } }
+    .None
+}
+
+/// The job that `%1`, `@k3fa` or an id names.
+priv fn Engine.job_named<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, word: str, me: str) -> Option<str> {
+    for j in eng.jobs(me) {
+        if word == "%${j.number}" || word == j.id || (word.len() > 4 && word.starts_with("@") && core.name_of(j.id).starts_with(word[1..word.len()])) { return .Some(j.id.clone()) }
+    }
+    .None
+}
+
+/// Every record, for finding a result by its number or name.
+priv fn Engine.records<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> Vec<core.Record> {
+    let out: Vec<core.Record> = []
+    for c in eng.cmds { out.push(c.rec.clone()) }
+    out
+}
+
+/// The shortest name that means this result and no other.
+pub fn Engine.name_of<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, c: u64) -> str { core.short_name(eng.records(), eng.cmds[c].rec.id) }
+
+/// Goes on with a job. With `keys`, it gets the keyboard.
+priv fn Engine.go_on<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, t: u64, keys: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
+    if eng.terms[t].paused {
+        eng.resume(t, keys)
+    } else if keys && eng.terms[t].phase == .Running {
+        eng.terms[t].left = true
+        eng.take(t)
+    } else if !keys && eng.terms[t].phase == .Running && !eng.terms[t].aside {
+        eng.terms[t].aside = true
+        eng.advance()
+    }
+}
+
+/// `fg` and `bg` on a line of their own act at once, and needn't wait for a turn. True if there was something
+/// for them to do.
+fn Engine.resume_word<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, input: str) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    let words = input.trim().split(" ")
+    let word = words[0].clone()
+    if words.len() > 2 || (word != "fg" && word != "bg") { return false }
+    let id = if words.len() == 2 { eng.job_named(words[1], "") } else { eng.usual_job(word == "fg", "") }
+    let .Some(name) = id else { return false }
+    let .Some(t) = eng.job_term(name) else { return false }
+    eng.go_on(t, word == "fg")
+    true
+}
+
+/// The job that `fg` or `bg` means without a name: the latest that is paused, or else running.
+priv fn Engine.usual_job<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>, fg: bool, me: str) -> Option<str> {
+    let i = eng.cmds.len()
+    while i > 0 {
+        i -= 1
+        let id = eng.cmds[i].rec.id.clone()
+        if id == me { continue }
+        if eng.job_term(id) is .Some(t) && (eng.terms[t].paused || (eng.terms[t].phase == .Running && (fg || !eng.terms[t].aside))) { return .Some(id) }
+    }
+    .None
+}
+
+/// A line asks for something. The answer may take a while.
+fn Engine.asked<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, number: u64, words: [str]) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let me = eng.terms[i].cmd.clone()
+    eng.terms[i].waits = .None
+    let what = if words.is_empty() { "" } else { words[0].clone() }
+    let rest = std.slice.to_vec(words[std.num.min(1, words.len())..words.len()])
+    if what == "jobs" {
+        let text = ""
+        for j in eng.jobs(me) { text.push("%${j.number}\t${j.state}\t${j.input.replace("\n", " ")}\n") }
+        eng.reply(i, number, 0, text)
+    } else if what == "out" {
+        let (status, text) = eng.show_out(rest, me)
+        eng.reply(i, number, status, text)
+    } else if what == "wait" {
+        let on: Vec<str> = []
+        for w in rest {
+            let .Some(id) = eng.job_named(w, me) else { eng.reply(i, number, 127, "nothing here is called $w. \"jobs\" lists what is running"); return }
+            on.push(id)
+        }
+        // Only for what began before it, so that two lines never wait for each other. A paused one may never end.
+        if rest.is_empty() { for t in eng.terms { if is_job(t) && !t.paused && t.cmd != me && (t.seq < eng.terms[i].seq || eng.terms[i].seq == 0) { on.push(t.cmd.clone()) } } }
+        eng.terms[i].waits = .Some(Waits { number, on })
+    } else if what == "fg" || what == "bg" {
+        let id = if rest.is_empty() { eng.usual_job(what == "fg", me) } else { eng.job_named(rest[0], me) }
+        let .Some(name) = id else {
+            eng.reply(i, number, 1, if rest.is_empty() { "nothing is paused or running" } else { "nothing here is called ${rest[0]}. \"jobs\" lists what is running" })
+            return
+        }
+        let .Some(t) = eng.job_term(name) else { return }
+        if what == "bg" {
+            eng.go_on(t, false)
+            eng.reply(i, number, 0, "")
+            return
+        }
+        // The line that asked has no use for the keys until the other one ends.
+        if !eng.terms[i].free { eng.let_go(i) }
+        eng.go_on(t, true)
+        eng.terms[i].waits = .Some(Waits { number, on: [name] })
+    } else {
+        eng.reply(i, number, 2, "this window doesn't know \"$what\"")
+    }
+}
+
+/// Answers the lines whose wait is over.
+fn Engine.answer_waits<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs } {
+    for i in 0..eng.terms.len() {
+        let .Some(w) = eng.terms[i].waits else { continue }
+        // One that is paused won't end by itself, and saying so is better than waiting for good.
+        if w.on.any({ id => if eng.job_term(id) is .Some(t) { !eng.terms[t].paused } else { false } }) { continue }
+        let status: i64 = 0
+        if w.on.len() > 0 && eng.find(w.on[w.on.len() - 1]) is .Some(c) { status = eng.cmds[c].rec.exit }
+        let number = w.number
+        eng.terms[i].waits = .None
+        eng.reply(i, number, status, "")
+    }
+}
+
+priv fn Engine.reply<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, number: u64, status: i64, text: str) needs { Native, std.sys.Fs } {
+    put_text("${eng.dir}/reply.${eng.terms[i].name}", "$status\n$text")
+    let _ = Native.write(eng.terms[i].go, std.bytes.of_str("re $number\n"))
+}
+
+// Results
+
+/// How `out` was asked to show a result.
+pub struct OutHow { want: str = "1", form: str = "" }
+
+pub const OUT_USAGE: str = "use out [--json | --bundle | --errors | --output] [N | @NAME | ID], or out --list"
+
+/// Reads what follows `out`. `None` if it makes no sense.
+pub fn read_out(args: [str]) -> Option<OutHow> {
+    let how = OutHow {}
+    let named = false
+    for a in args {
+        if a == "-l" || a == "--list" || a == "--json" || a == "--bundle" || a == "--errors" || a == "--output" {
+            if !how.form.is_empty() { return .None }
+            how.form = if a == "-l" { "--list" } else { a.clone() }
+        } else if named || a.starts_with("-") { return .None } else {
+            how.want = a.clone()
+            named = true
+        }
+    }
+    .Some(how)
+}
+
+/// Recent results, the latest first, with the name and number of each.
+pub fn out_list(rs: [core.Record], me: str) -> str {
+    let out = ""
+    for n in 1..21 {
+        let .One(i) = core.find_result(rs, "$n", me) else { break }
+        out.push("${core.short_name(rs, rs[i].id)}\t$n\t${rs[i].input.trim().replace("\n", " ")}\n")
+    }
+    out
+}
+
+/// One result in the form that was asked for: a status, and the text or what is wrong.
+pub fn out_text(r: core.Record, raw: [u8], form: str) -> (i64, str) {
+    let text = core.plain(raw)
+    if form == "--bundle" { return (0, "${core.bundle(r, text)}\n") }
+    if form == "--json" {
+        let .Some(t) = core.typed(r, text) else { return (1, "Marrow has no table for \"${r.input.trim()}\". \"git status\" has one") }
+        return (0, "${t.table().json()}\n")
+    }
+    if form == "--errors" || form == "--output" {
+        if !r.apart { return (1, "the errors of \"${r.input.trim()}\" weren't kept apart. Run it with \"piped\" before the command") }
+        let picked = Vec.new<u8>()
+        let at: u64 = 0
+        let k: u64 = 0
+        while k + 1 < r.errors.len() {
+            let a = std.num.min(raw.len(), r.errors[k])
+            let z = std.num.min(raw.len(), r.errors[k + 1])
+            picked.push_bytes(if form == "--errors" { raw[a..z] } else { raw[std.num.min(at, a)..a] })
+            at = z
+            k += 2
+        }
+        if form == "--output" { picked.push_bytes(raw[std.num.min(at, raw.len())..raw.len()]) }
+        return (0, core.plain(picked))
+    }
+    (0, text)
+}
+
+priv fn Engine.show_out<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, args: [str], me: str) -> (i64, str) needs { std.sys.Fs } {
+    let .Some(how) = read_out(args) else { return (2, OUT_USAGE) }
+    let rs = eng.records()
+    if how.form == "--list" { return (0, out_list(rs, me)) }
+    match core.find_result(rs, how.want, me) {
+        .Problem(why) => (1, why)
+        .One(c) => {
+            if !eng.cmds[c].private { return out_text(rs[c], eng.store.output(rs[c].id), how.form) }
+            // Only its text is left, so what its bytes were can't be told.
+            let r = rs[c].clone()
+            r.apart = false
+            let text = eng.output_text(c)
+            if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+            out_text(r, std.bytes.of_str(text), how.form)
+        }
+    }
+}
+
+// What Marrow itself has to say
+
+/// Shows a card for something that went wrong with Marrow and not with a command. It isn't saved.
+fn Engine.say<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, title: str, text: str) needs { std.sys.Clock } {
+    let now = now_ms()
+    let rec = core.Record { id: "${std.time.wall_ns() / 1000}", input: title.clone(), cwd: eng.here.clone(), source: .Marrow, state: .Finished, exit: 1, started_ms: now, ended_ms: now, rows: eng.rows, cols: eng.cols }
+    let p = eng.mold.blank(eng.rows, eng.cols)
+    let ignored: Vec<Ask> = []
+    p.feed(std.bytes.of_str(text.trim().replace("\r", "").replace("\n", "\r\n")), 0, mut ignored)
+    rec.lines = p.lines()
+    p.freeze()
+    eng.cmds.push(Cmd { rec, card: Card.fresh<C>(), private: true, view: [move p], face: eng.cmds.len() })
+    eng.to_end = true
+    eng.regroup()
+    eng.dirty = true
+}
+
+/// Why a line has nothing to run in.
+fn Engine.no_runner<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> str {
+    if eng.session.outdated { "Marrow was updated, so this needs a new window" } else { "couldn't start a shell" }
+}

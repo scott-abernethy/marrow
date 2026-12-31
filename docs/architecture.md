@@ -10,14 +10,16 @@ How the app is built today, and the shape we want. The [roadmap](roadmap.md) exp
 ├─────────────────────── app/engine ───────────────────────┤
 │  Session:    queue · running lines · saved list          │
 │  Terminals:  one PTY and one emulator per command        │
-│  Shells:     your zsh  ·  fish  ·  flesh-shell           │
+│  Shell:      flesh                                       │
 │              (each line runs in a process of its own)    │
 ├────────────────────────────┬─────────────────────────────┤
 │  app/core                  │  app/lang                   │
 │  records · line editing ·  │  flesh's syntax ·           │
-│  `git status` adapter      │  its session as a value     │
+│  `git status` adapter      │  shell state as a value     │
 └────────────────────────────┴─────────────────────────────┘
 ```
+
+**Marrow owns the session, and flesh runs a line.** The session is the queue, the running lines and their terminals, the saved commands, and the shell state that carries from line to line. flesh gets a copy of that state, hands back what the line changed, and remembers nothing. The code that runs a line is flesh, although it sits in `app/engine` today: `shell.blood`, `builtins.blood` and `shell.c`. The prompt belongs to the window.
 
 The build keeps these apart. `core` and `lang` can't touch the machine, a window or VT. `engine` can't use the UI, because its [`package.blood`](../app/engine/package.blood) doesn't list it.
 
@@ -42,7 +44,7 @@ The [native channel](#the-native-protocol) isn't built.
 │  VT guest         │  Adapters         │  Native channel  │
 │  the default      │  known tools      │  not built       │
 ├───────────────────┴───────────────────┴──────────────────┤
-│  Shells:       flesh-shell · fish · zsh                  │
+│  Shell:        flesh                                     │
 ├──────────────────────────────────────────────────────────┤
 │  core + lang:  records and language, no machine access   │
 └──────────────────────────────────────────────────────────┘
@@ -75,7 +77,7 @@ Commands and results go into a **store** that outlives the window, so that yeste
 
 The program gets a real PTY and its own emulator. The core sees a surface that has a size, accepts input, and shows either flowing lines or a full screen. When a program switches to the alternate screen, as `vim` does, its view grows to fill the space.
 
-We use Blood's `pkg/vt` and `pkg/pty`, plus [our own function](../app/engine/native.c) to open an empty terminal for each command. Command boundaries arrive as private marks that carry a secret key. Shell hooks send them for zsh and fish, and `flesh-shell` sends its own.
+We use Blood's `pkg/vt` and `pkg/pty`, plus [our own function](../app/engine/native.c) to open an empty terminal for each command. Command boundaries arrive as private marks that carry a secret key. [flesh](flesh-shell.md) sends them. The same way, a running line can ask the engine for something, such as `jobs`. Those actions are ordinary functions of the engine, so the session API can offer them too.
 
 ### Adapter: structure for existing tools
 
@@ -105,7 +107,7 @@ There is one exception. Over plain `ssh`, the VT stream may be the only path ava
 
 ### Proposal: one format for typed results
 
-**Status:** proposed and untested. The message names below are a sketch, not a specification.
+**Status:** the typed result is built for `git status`, in [`typed.blood`](../app/core/typed.blood). `out --json` prints the table and `out --bundle` prints every version. It is worked out from the saved text each time, so nothing else is stored. The channel is proposed and untested, and the message names below are a sketch.
 
 Adapters, shims and native programs should all produce the same thing: a **typed result**. It holds one or more versions of the same content, each labelled with its type, and always includes plain text. Marrow shows the richest version it understands. The program's raw output is still saved separately, exactly as it arrived.
 
@@ -145,7 +147,7 @@ Most of this comes from [Jupyter](prior-art.md#jupyter) and [Nushell](prior-art.
 - **Exit status:** this comes from the shell, never from the program's claim.
 - **Order:** a separate channel doesn't record where a result falls among ordinary printed lines. A program that mixes the two needs a way to say, which is another open question. Jupyter avoids this by sending both on one channel.
 
-**Order of work:** define the typed result first, and make the `git status` adapter produce it. That tests the format without a socket or any outside tool. The channel waits for [step 3](roadmap.md#step-3-test-the-protocol), and the format isn't final until real programs have used it.
+**Order of work:** define the typed result first, and make the `git status` adapter produce it. That tests the format without a socket or any outside tool. The channel waits for [step 4](roadmap.md#step-4-test-the-protocol), and the format isn't final until real programs have used it.
 
 ### Proposal: supporting existing tools
 
@@ -208,8 +210,8 @@ Platform code stays below the core. A Linux build of the core and its tests, wit
 
 ## Open questions
 
-1. Does [the session design](session.md) also work on Linux, and in the app with bash and fish? What replaces it on Windows?
-2. Who owns line editing? If Marrow does, how do existing shell completions still work?
+1. What does [flesh](flesh-shell.md) need on Windows, which has no process groups or terminals like these?
+2. Marrow owns line editing. Can it have good completions without asking fish?
 3. How do interactive prompts, such as `sudo` or `[y/N]`, fit in a list of commands?
 4. What happens when `tmux` runs inside Marrow, with its own windows and history?
 5. Do sessions survive Marrow closing? If so, a background process must own them, and that affects the design early.

@@ -1,5 +1,7 @@
 # A simpler design: Marrow's own prompt
 
+> **Built, then replaced.** Marrow's own prompt is now the only one, and lines run in [Marrow's own shell](flesh-shell.md), not in fish. That shell is now what `flesh` means. The fish version described here was removed on 31 December 2026, and was last present in `4feffc0`. This page is kept as a record. Its table of keys is still right.
+
 **Status:** proposed on 30 December 2026, and a first version built the same day. It is called **`flesh`**, it is off by default, and it runs lines in **fish**. Nobody has used it for real work yet. The rest of this page is the proposal, which covers zsh and bash too.
 
 ## Try it
@@ -31,7 +33,7 @@ There is also a prototype that runs lines [in a shell of Marrow's own](flesh-she
 ## How the first version works
 
 - **The editor** is in [`line.blood`](../app/core/line.blood), and knows nothing about shells or terminals. The prompt is in [`flesh.blood`](../app/marrow/flesh.blood), and running its lines in [`lines.blood`](../app/engine/lines.blood).
-- **Three fish shells wait**, with your startup files read. Each runs one line, then leaves. [`flesh.fish`](../app/shell/flesh.fish) is all the shell code: about 50 lines, against about 490 for zsh.
+- **Three fish shells wait**, with your startup files read. Each runs one line, then leaves. `flesh.fish` is all the shell code: about 50 lines, against about 490 for zsh.
 - **Marrow compares the exported variables** before and after a line, and gives the changes to the next one.
 - **Completion** asks fish, with `complete -C`. Typing never waits for it.
 - **Suggestions and history** come from Marrow's saved commands, best from this folder first.

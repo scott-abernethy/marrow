@@ -9,10 +9,6 @@ struct Settings {
     theme: Palette = MOCHA
     /// Whether a new window saves commands and output, and whether hooks do.
     save_output: bool = true
-    /// The prompt is Marrow's own, and not the user's shell.
-    flesh: bool = false
-    /// And lines run in flesh's own shell, and not in fish. This is an experiment.
-    own: bool = false
     /// What was wrong with the file, in words. Empty if nothing was.
     problem: str = ""
 }
@@ -36,13 +32,11 @@ fn settings_from(s: config.Snapshot, path: str) -> Settings {
         if t != "true" { out.save_output = false }
         if t != "true" && t != "false" { out.problem = "save_output should be true or false, not \"${t}\", so saving is off (in ${path})" }
     }
-    if s.get_str("prompt") is .Some(t) {
-        known += 1
-        if t == "flesh" { out.flesh = true } else if t == "flesh-shell" { out.own = true } else if t != "shell" { out.problem = "prompt should be \"shell\", \"flesh\" or \"flesh-shell\", not \"${t}\" (in ${path})" }
-    }
+    // From when there was a choice of prompt. It does nothing now, but a file that has it isn't wrong.
+    if s.get_str("prompt") is .Some(_) { known += 1 }
     if s.len() > known {
         out.save_output = false
-        out.problem = "the only settings are theme, prompt and save_output, so saving is off until the others are removed (in ${path})"
+        out.problem = "the only settings are theme and save_output, so saving is off until the others are removed (in ${path})"
     }
     out
 }

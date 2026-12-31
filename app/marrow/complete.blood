@@ -1,0 +1,133 @@
+/// What Marrow can offer to finish a word by itself.
+///
+/// With fish installed, this is only what fish doesn't know: the session's own functions and variables. Without
+/// it, there are also programs, files, git's branches, and the words that earlier lines used with the same
+/// program. No program is run to find any of this.
+namespace marrow
+
+/// What people type after `git`, for when no earlier line has said.
+priv const GIT: [str; 32] = [
+    "add", "bisect", "blame", "branch", "checkout", "cherry-pick", "clean", "clone", "commit", "config", "diff", "fetch", "grep", "init", "log", "merge",
+    "mv", "pull", "push", "rebase", "reflog", "remote", "reset", "restore", "revert", "rm", "show", "stash", "status", "switch", "tag", "worktree",
+]
+/// The ones that are often given a branch.
+priv const TAKES_BRANCH: [str; 15] = ["branch", "checkout", "cherry-pick", "diff", "fetch", "log", "merge", "pull", "push", "rebase", "reset", "revert", "show", "switch", "worktree"]
+/// These run whatever follows them.
+priv const BEFORE_COMMANDS: [str; 9] = ["and", "builtin", "command", "exec", "not", "or", "piped", "sudo", "time"]
+
+/// The words of the command that the cursor is in, without the one it is on.
+priv fn command_words(before: str) -> Vec<str> {
+    let from: u64 = 0
+    let quote: u8 = 0
+    for i in 0..before.len() {
+        let c = before.byte(i)
+        if quote != 0 { if c == quote { quote = 0 }; continue }
+        if c == 34 || c == 39 { quote = c }
+        else if c == 124 || c == 59 || c == 38 || c == 10 || c == 40 { from = i + 1 }
+    }
+    let out: Vec<str> = []
+    let mine = before[from..before.len()].clone()
+    for w in mine.split(" ") {
+        if w.is_empty() { continue }
+        let sets = lang.is_name(w[0..w.find("=") ?? 0])
+        if out.is_empty() && (sets || BEFORE_COMMANDS.any({ b => b == w })) { continue }
+        out.push(w.clone())
+    }
+    out
+}
+
+/// Collects what Marrow can offer for the word at the end of `upto`.
+fn App.flesh_mine(mut app: App, upto: str) needs { std.sys.Fs, engine.Native } {
+    let out: Vec<Choice> = []
+    let (from, word) = core.word_before(upto, upto.len())
+    let given = command_words(upto[0..std.num.min(from, upto.len())])
+    let s = app.eng.flesh.mind
+    let alone = app.eng.flesh.fish.is_empty()
+    let path = word.contains("/")
+    if word.starts_with("$$") {
+        let names = s.vars.keys()
+        names.sort()
+        for n in names { out.push(Choice { text: "$$$n", note: "" }) }
+    } else if given.is_empty() {
+        let names = s.funcs.keys()
+        names.sort()
+        for n in names { out.push(Choice { text: n.clone(), note: if s.funcs.lookup(n) is .Some(f) { f.about } else { "" } }) }
+        if alone && !path && !word.is_empty() { app.programs(word, mut out) }
+    } else if alone && !path {
+        app.words_after(given, word, mut out)
+    }
+    if alone && !word.starts_with("$$") && !word.starts_with("-") { app.files(word, !given.is_empty() && (given[0] == "cd" || given[0] == "pushd"), mut out) }
+    app.edit.mine = out
+}
+
+/// Builtins, and programs in $PATH, that start with `word`.
+priv fn App.programs(app: App, word: str, mut out: Vec<Choice>) needs { std.sys.Fs, engine.Native } {
+    let names = engine.builtin_names()
+    names.sort()
+    for n in names { if n.len() > 1 { out.push(Choice { text: n.clone(), note: "built in" }) } }
+    let found = Set.new<str>()
+    if app.eng.flesh.mind.vars.lookup("PATH") is .Some(v) {
+        for d in v.values {
+            if !d.starts_with("/") { continue }
+            for e in std.sys.Fs.list(d) ?? [] {
+                if e.name.starts_with(word) && !(e.kind is .Dir) && !found.contains(e.name) && engine.runnable("$d/${e.name}") { found.insert(e.name.clone()) }
+            }
+        }
+    }
+    let all: Vec<str> = []
+    for n in found.items_view() { all.push(n.clone()) }
+    all.sort()
+    for n in all { out.push(Choice { text: n.clone(), note: "" }) }
+}
+
+/// What usually follows these words: git's own, and what earlier lines had there.
+priv fn App.words_after(app: App, given: [str], word: str, mut out: Vec<Choice>) needs { std.sys.Fs } {
+    let git = given[0] == "git"
+    // Options before git's command, as in `git -C dir log`, aren't followed.
+    let which = if git && given.len() > 1 { given[1].clone() } else { "" }
+    if git && given.len() == 1 && !word.starts_with("-") { for g in GIT { out.push(Choice { text: g.clone(), note: "" }) } }
+    if TAKES_BRANCH.any({ t => t == which }) && !word.starts_with("-") { for (name, what) in engine.git_names(app.eng.here) { out.push(Choice { text: name.clone(), note: what.clone() }) } }
+    // With a word begun, or a command that has parts of its own, such as `cargo` or `mise`.
+    let seen = Set.new<str>()
+    let i = app.eng.cmds.len()
+    let lines: u64 = 0
+    while i > 0 && lines < 2000 && seen.len() < 200 {
+        i -= 1
+        let r = app.eng.cmds[i].rec
+        if r.source != .You || r.failed() || !r.input.contains(given[0]) { continue }
+        lines += 1
+        let words = r.input.trim().split(" ")
+        if words.len() <= 1 || words[0] != given[0] { continue }
+        for k in 1..words.len() {
+            let w = words[k]
+            // Only the next word of the same command, or an option anywhere in it.
+            let next = k == given.len() && words[0..k] == given
+            let option = w.starts_with("-") && word.starts_with("-") && (!git || which.is_empty() || words[1] == which)
+            if !(next || option) || w.is_empty() || !plain_word(w) || !seen.insert(w.clone()) { continue }
+            out.push(Choice { text: w.clone(), note: "used before" })
+        }
+    }
+}
+
+/// A word that means itself, and isn't part of something quoted.
+priv fn plain_word(w: str) -> bool {
+    for i in 0..w.len() {
+        let c = w.byte(i)
+        if !(lang.name_byte(c) || c == 45 || c == 46 || c == 47 || c == 58 || c == 61 || c == 64 || c == 43 || c == 44 || c >= 128) { return false }
+    }
+    true
+}
+
+priv fn App.files(app: App, word: str, only_folders: bool, mut out: Vec<Choice>) needs { std.sys.Fs, engine.Native } {
+    let cut: u64 = 0
+    for i in 0..word.len() { if word.byte(i) == 47 { cut = i + 1 } }
+    let dir = word[0..cut].clone()
+    let place = if dir.starts_with("/") { dir.clone() } else if dir.starts_with("~/") { "${app.eng.home}${dir[1..dir.len()]}" } else { "${app.eng.here}/$dir" }
+    for e in std.sys.Fs.list(place) ?? [] {
+        if !e.name.starts_with(word[cut..word.len()]) || (e.name.starts_with(".") && !word[cut..word.len()].starts_with(".")) { continue }
+        // A link to a folder is one too.
+        let folder = e.kind is .Dir || engine.is_folder("$place${if place.ends_with("/") { "" } else { "/" }}${e.name}")
+        if only_folders && !folder { continue }
+        out.push(Choice { text: "$dir${e.name}${if folder { "/" } else { "" }}", note: "" })
+    }
+}

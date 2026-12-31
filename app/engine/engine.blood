@@ -78,9 +78,8 @@ pub struct Engine<S, C> {
     here: str = ""
     home: str = ""
     branch: str = ""
-    /// Keys pressed while no terminal is ready for them, and when to stop waiting for a slow prompt.
+    /// Keys pressed while no terminal is ready for them.
     waiting: Option<Vec<u8>> = .None
-    release_at: u64 = 0
     /// The prompt is complete, not half printed.
     prompt_ready: bool = false
     /// Nothing need be drawn until this time, unless the prompt comes back first. See `Engine.hold`.
@@ -102,8 +101,6 @@ pub struct Engine<S, C> {
     order: u64 = 0
     /// A command was added, so a list should show its end.
     to_end: bool = false
-    /// Something the user should be told about how the session started.
-    trouble: str = ""
     /// What programs asked for that isn't the engine's to give: the clipboard.
     asks: Vec<Ask> = []
 }
@@ -142,9 +139,9 @@ pub struct Cmd<S, C> {
 pub enum Phase {
     /// A runner that is getting ready, or waiting for a line.
     Empty
-    /// The prompt shell, at its prompt.
+    /// The prompt, which has no terminal behind it.
     Prompt
-    /// The prompt shell, while a runner has its line.
+    /// The prompt, while a line that was just entered has the keys.
     Away
     Running
     /// The line has ended. A job may still be printing here.
@@ -154,13 +151,13 @@ pub enum Phase {
 pub struct Term<S> {
     fd: i32
     phase: Phase = .Empty
-    /// For a runner: its process, its number, and where it waits to be told things.
+    /// For a runner: its process.
     pid: i32 = -1
-    n: u64 = 0
     /// For a line that has started: how many had by then. See `Engine.latest`.
     seq: u64 = 0
     /// Later lines don't wait for this one.
     aside: bool = false
+    /// Where it waits to be told things.
     go: i32 = -1
     /// The line's own output has begun.
     begun: bool = false
@@ -172,7 +169,7 @@ pub struct Term<S> {
     tx: Vec<u8> = []
     sent: u64 = 0
     ended: bool = false
-    /// Names its files: its number, or a letter and a number when it is running a card again.
+    /// Names its files.
     name: str = ""
     /// The prompt is free while this runs, so it has the keys only if `cur` says so.
     free: bool = false
@@ -201,13 +198,21 @@ pub struct Term<S> {
     stopping: bool = false
     /// Forget it entirely.
     discard: bool = false
-    /// For flesh: waiting for a line, and past the user's startup files.
+    /// Waiting for a line, and ready for one.
     pooled: bool = false
     ready: bool = false
-    /// The changes and folder its line started with, when, and whether what it changed has been kept.
-    given: Vec<(str, Option<str>)> = []
-    at: str = ""
+    /// When it was given its line, and whether what that changed has been kept.
     handed_at: u64 = 0
+    /// Kept back until it has said that it is ready, and is the same version as this window.
+    due: str = ""
+    /// The line has ended or paused, but left programs that haven't.
+    jobs: bool = false
+    paused: bool = false
+    /// What `%1` calls it, once someone has asked. See actions.blood.
+    job: u64 = 0
+    waits: Option<Waits> = .None
+    /// What arrives is errors, from something that was run with `piped`.
+    errors: bool = false
     absorbed: bool = false
 }
 
@@ -221,44 +226,22 @@ pub struct Deleted<S, C> {
     until: u64
 }
 
-/// Opens a session. `prompt` says what runs its lines: "shell", "flesh" or "flesh-shell". `trouble` says so
-/// if it can't be had, and the session then uses the user's shell. That shell comes back too: give it to `close`.
-pub fn open<S: Screen + std.Storable, C: Card + std.Storable>(move mold: S, prompt: str, saving: bool, rows: u64, cols: u64) -> (Engine<S, C>, Option<pty.Pty>) needs { pty.PtySys, std.os.Libc, Native, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+/// Opens a session.
+pub fn open<S: Screen + std.Storable, C: Card + std.Storable>(move mold: S, saving: bool, rows: u64, cols: u64) -> Engine<S, C> needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let store = Store.open(store_dir())?
     store.prune(now_ms())
     let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/marrow-${random_key()}"
     std.sys.Fs.create_dir_mode(dir, 448)?
-    errdefer { std.sys.Fs.remove_tree(dir) ?? () }
-    let key = random_key()
-    std.sys.write_text("$dir/key.0", key)?
-    let eng: Engine<S, C> = Engine { mold, store, dir: dir.clone(), saving, rows, cols, home: std.sys.Env.var("HOME") ?? "" }
+    let eng: Engine<S, C> = Engine { mold, store, dir, saving, rows, cols, home: std.sys.Env.var("HOME") ?? "" }
     let _ = Native.watch_start()
-    eng.session.answer = Native.pipe(cstr("$dir/result"))
-    eng.session.pokes = Native.pipe(cstr("$dir/poke"))
     eng.restore()
-    eng.flesh.own = prompt == "flesh-shell"
-    let fish: Option<str> = if eng.flesh.own { .Some(find_fish() ?? "") } else if prompt == "flesh" { find_fish() } else { .None }
-    if prompt == "flesh" && fish is .None { eng.trouble = "flesh needs fish, which isn't installed, so this window uses your shell's prompt" }
-    if fish is .Some(f) {
-        eng.flesh.on = true
-        eng.flesh_start(f)?
-    } else {
-        let p = start_shell(mut eng)?
-        let fd = p.wait_handle().as_raw_fd() ?? -1
-        Native.nonblock(fd)
-        let _ = Native.watch(fd)
-        eng.terms.push(Term { fd, phase: .Prompt, marks: core.Splitter.new(key), pane: [eng.mold.blank(eng.rows, eng.cols)] })
-        eng.cur = fd
-        eng.session.home = fd
-        return (move eng, .Some(move p))
-    }
-    (move eng, .None)
+    eng.flesh_start()
+    eng
 }
 
 /// Ends everything that is still running, and removes the session's files.
-pub fn Engine.close<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, move shell: Option<pty.Pty>) needs { pty.PtySys, std.os.Libc, Native, std.sys.Fs, std.sys.Clock } {
+pub fn Engine.close<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Fs, std.sys.Clock } {
     eng.end_runs()
-    if move shell is .Some(p) { let _ = pty.Pty.close(move p) }
     std.sys.Fs.remove_tree(eng.dir) ?? ()
 }
 
@@ -326,14 +309,10 @@ fn Engine.pump<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine
     eng.sweep()
 }
 
-/// Lets go of terminals that have ended. If it was the prompt shell's, the window closes.
+/// Lets go of terminals that have ended.
 priv fn Engine.sweep<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native, std.sys.Clock, std.sys.Fs } {
     let i: u64 = 0
     while i < eng.terms.len() {
-        if eng.terms[i].ended && eng.terms[i].fd == eng.session.home {
-            eng.quit = true
-            return
-        }
         if eng.terms[i].ended && eng.gone(i) {
             if eng.find(eng.terms[i].cmd) is .Some(c) { eng.close_file(c) }
             Native.close(eng.terms[i].fd)
@@ -349,7 +328,7 @@ fn Engine.close_file<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: 
     eng.cmds[c].file = -1
 }
 
-/// Keeps the last frame on screen while the shell is between prompts. A quick command then goes
+/// Keeps the last frame on screen while a line that was just entered starts. A quick command then goes
 /// straight to its result, and the prompt doesn't vanish and come back within a few frames.
 fn Engine.hold<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) {
     eng.prompt_ready = false
@@ -359,68 +338,42 @@ fn Engine.hold<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine
 priv fn Engine.piece<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, move p: core.Piece, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     match move p {
         .Output(b) => eng.output(i, b, now)
-        .Mark(.Accept) => { if eng.terms[i].phase == .Prompt { eng.hold(now) } }
-        .Mark(.Line { n, private, changed, cwd, input }) => { if eng.terms[i].fd == eng.session.home { eng.line(i, n, private, changed, cwd, input) } }
-        .Mark(.Typed(b)) => {
-            // It went to the prompt shell before the line did, so it goes first.
-            if eng.waiting is .Some(w) {
-                b.push_bytes(w)
-                eng.waiting = .Some(b)
-            } else {
-                eng.keys(b)
-            }
-        }
-        .Mark(.Start { cwd }) => {
+        .Mark(.Start) => {
             eng.terms[i].begun = true
-            if eng.flesh.on { eng.terms[i].out = [] }
+            eng.terms[i].out = []
             eng.terms[i].begun_at = now
             eng.terms[i].wanted_at = now
             // Keys stay held until it is known whether the line wants them: see `Engine.look`.
             if eng.terms[i].free && eng.find(eng.terms[i].cmd) is .Some(c) {
                 eng.cmds[c].rec.started_ms = now_ms()
-                // An earlier line may have moved a queued one to another folder.
-                if !cwd.is_empty() { eng.cmds[c].rec.cwd = cwd }
             }
         }
-        .Mark(.Done { status, changed }) => eng.ended(i, status, changed)
-        .Mark(.Prompt) => {
-            eng.terms[i].phase = .Prompt
-            eng.hurry = false
-            eng.terms[i].pane = [eng.mold.blank(eng.rows, eng.cols)]
-            eng.hold(now)
-            if eng.waiting is .Some(_) { eng.release_at = now + KEYS_NS }
-            eng.dirty = true
-        }
-        .Mark(.Edit) => {
-            eng.prompt_ready = true
-            eng.held_until = 0
-            eng.touched = false
-            if eng.cur == eng.session.home { eng.release() }
-            eng.dirty = true
-        }
-        .Mark(.Ready) => { if eng.flesh.on { eng.flesh_ready(i) } else { eng.ready() } }
-        .Mark(.At { cwd }) => {
-            if eng.terms[i].fd == eng.session.home {
-                eng.here = cwd
-                eng.look_around()
-            }
+        .Mark(.Done { status, changed, jobs }) => eng.ended(i, status, changed, jobs)
+        .Mark(.Ready { format }) => eng.greeted(i, format)
+        .Mark(.Ask { number, words }) => { if eng.terms[i].phase == .Running { eng.asked(i, number, words) } }
+        .Mark(.Errors(on)) => {
+            eng.terms[i].errors = on
+            if eng.find(eng.terms[i].cmd) is .Some(c) { eng.cmds[c].rec.apart = true }
         }
     }
 }
 
 fn Engine.output<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, b: [u8], now: u64) needs { Native } {
     let phase = eng.terms[i].phase
-    // Until its line starts, what a runner prints is only its own editor.
     if phase == .Empty || (phase == .Running && !eng.terms[i].begun) {
-        // Startup files that ask something have to be seen: see `flesh_tend`.
-        if eng.flesh.on && eng.terms[i].out.len() < 4096 { eng.terms[i].out.push_bytes(b) }
+        // Kept in case it never gets as far as its line: see `flesh_tend`.
+        if eng.terms[i].out.len() < 4096 { eng.terms[i].out.push_bytes(b) }
         return
     }
     if phase == .Running || phase == .Left {
         if eng.find(eng.terms[i].cmd) is .Some(c) {
             eng.terms[i].printed = true
             eng.terms[i].output_at = now
-            if eng.terms[i].watch { eng.keep_watch(i, c, b) } else { eng.keep(c, b) }
+            if eng.terms[i].watch { eng.keep_watch(i, c, b) } else {
+                let from = eng.cmds[c].rec.bytes
+                eng.keep(c, b)
+                if eng.terms[i].errors { add_span(mut eng.cmds[c].rec.errors, from, eng.cmds[c].rec.bytes) }
+            }
             if phase == .Left && !eng.cmds[c].private { eng.cmds[c].view = [] }
         }
     }
@@ -428,6 +381,13 @@ fn Engine.output<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engi
     if eng.terms[i].pane.len() > 0 { eng.terms[i].pane[0].feed(b, now, mut asks) }
     eng.act(i, move asks)
     if !eng.terms[i].free || eng.terms[i].shown { eng.dirty = true }
+}
+
+/// Notes that these bytes are errors. Ones that follow each other are kept as one.
+priv fn add_span(mut all: Vec<u64>, from: u64, to: u64) {
+    let n = all.len()
+    if from == to { return }
+    if n > 0 && all[n - 1] == from { all[n - 1] = to } else if n < 4000 { all.push(from); all.push(to) }
 }
 
 /// Saves output as it arrives, so a crash loses nothing that was on screen.
@@ -497,24 +457,61 @@ fn Engine.look_around<S: Screen + std.Storable, C: Card + std.Storable>(mut eng:
 /// The branch, or the start of the commit if there is none. Empty outside a repository. This reads git's
 /// own file, because running git for every prompt would be slow.
 fn branch_of(dir: str) -> str needs { std.sys.Fs } {
+    let git = git_folder(dir)
+    if git.is_empty() { return "" }
+    let said = (std.sys.Fs.read_text("$git/HEAD") ?? "").trim().clone()
+    if said.starts_with("ref: refs/heads/") { return said[16..said.len()].clone() }
+    if said.len() >= 7 { said[0..7].clone() } else { "" }
+}
+
+/// Where git keeps what it knows about a folder. Empty outside a repository.
+fn git_folder(dir: str) -> str needs { std.sys.Fs } {
     let at = dir.clone()
     while at.starts_with("/") {
-        let head = std.sys.Fs.read_text("$at/.git/HEAD") ?? ""
-        if head.is_empty() {
-            // In a worktree or submodule, .git is a file that says where the folder is.
-            let link = (std.sys.Fs.read_text("$at/.git") ?? "").trim().clone()
-            if link.starts_with("gitdir: ") {
-                let to = link[8..link.len()].clone()
-                head = std.sys.Fs.read_text(if to.starts_with("/") { "$to/HEAD" } else { "$at/$to/HEAD" }) ?? ""
-            }
+        let here = if at == "/" { "/.git" } else { "$at/.git" }
+        if !(std.sys.Fs.read_text("$here/HEAD") ?? "").is_empty() { return here }
+        // In a worktree or submodule, .git is a file that says where the folder is.
+        let link = (std.sys.Fs.read_text(here) ?? "").trim().clone()
+        if link.starts_with("gitdir: ") {
+            let to = link[8..link.len()].clone()
+            let there = if to.starts_with("/") { to } else { "$at/$to" }
+            if !(std.sys.Fs.read_text("$there/HEAD") ?? "").is_empty() { return there }
         }
-        let said = head.trim().clone()
-        if said.starts_with("ref: refs/heads/") { return said[16..said.len()].clone() }
-        if said.len() >= 7 { return said[0..7].clone() }
         if at == "/" { return "" }
         at = std.path.parent(at) ?? "/"
     }
     ""
+}
+
+/// The branches of the repository that a folder is in, and then its tags.
+pub fn git_names(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let git = git_folder(dir)
+    if git.is_empty() { return [] }
+    // A worktree keeps only its own HEAD, and says where the rest is.
+    let shared = (std.sys.Fs.read_text("$git/commondir") ?? "").trim().clone()
+    if !shared.is_empty() { git = if shared.starts_with("/") { shared } else { "$git/$shared" } }
+    let out: Vec<(str, str)> = []
+    let packed = std.sys.Fs.read_text("$git/packed-refs") ?? ""
+    for (place, what) in [("refs/heads/", "branch"), ("refs/remotes/", "remote branch"), ("refs/tags/", "tag")] {
+        let names = Set.new<str>()
+        refs_in("$git/$place", "", 0, mut names)
+        for l in packed.lines() {
+            let at = l.find(" ") ?? 0
+            if at > 0 && !l.starts_with("#") && l[at + 1..l.len()].starts_with(place) { names.insert(l[at + 1 + place.len()..l.len()].clone()) }
+        }
+        let all: Vec<str> = []
+        for n in names.items_view() { if !n.ends_with("/HEAD") { all.push(n.clone()) } }
+        all.sort()
+        for n in all { out.push((n.clone(), what.clone())) }
+    }
+    out
+}
+
+priv fn refs_in(place: str, before: str, deep: u64, mut out: Set<str>) needs { std.sys.Fs } {
+    if deep > 8 { return }
+    for e in std.sys.Fs.list("$place$before") ?? [] {
+        if e.kind is .Dir { refs_in(place, "$before${e.name}/", deep + 1, mut out) } else { out.insert("$before${e.name}") }
+    }
 }
 
 /// Carries out what an emulator asked for. Only live terminals may ask.
@@ -717,60 +714,19 @@ fn Engine.live_cmd<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine
     if eng.terms[i].phase == .Running && !eng.terms[i].free { eng.find(eng.terms[i].cmd) } else { .None }
 }
 
-/// The folder holding `shell`: beside the program, or in Resources inside a Mac app.
-fn resource_dir(bin: str) -> str {
-    let dir = std.path.parent(bin) ?? "."
-    if dir.ends_with("/Contents/MacOS") { "${std.path.parent(dir) ?? "."}/Resources" } else { "${dir}" }
-}
-
 /// What another terminal may have left behind, which isn't true of this one.
-const UNSET: [str; 6] = ["MARROW_PROMPT", "TERMINFO", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "MARROW_ID"]
-
-fn user_shell() -> str needs { std.sys.Env } {
-    let user = std.sys.Env.var("SHELL") ?? ""
-    if user.ends_with("/zsh") { user } else { "/bin/zsh" }
-}
+const UNSET: [str; 5] = ["TERMINFO", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "MARROW_ID"]
 
 fn shell_env() -> Vec<(str, str)> needs { std.sys.Env } {
     let set: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Marrow")]
-    // An app opened from the Dock gets no language, and zsh then mishandles anything but ASCII.
+    // An app opened from the Dock gets no language, and programs then mishandle anything but ASCII.
     if on_mac() && std.sys.Env.var("LANG") is .None && std.sys.Env.var("LC_ALL") is .None && std.sys.Env.var("LC_CTYPE") is .None {
         set.push(("LANG", "en_US.UTF-8"))
     }
     set
 }
 
-/// Starts the user's shell in the first terminal, with Marrow's hooks and none of their files changed.
-priv fn start_shell<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) -> pty.Pty needs { pty.PtySys, std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed } {
-    let bin = exe_path()
-    let res = resource_dir(bin)
-    let shell = user_shell()
-    let here = std.sys.Env.var("PWD") ?? "/"
-    // A copy, because every command reads these, and an update must not change them under an open window.
-    let shell_dir = "${eng.dir}/shell"
-    std.sys.Fs.create_dir_mode(shell_dir, 448)?
-    std.sys.Fs.create_dir_mode("$shell_dir/zdot", 448)?
-    for f in ["marrow.zsh", "run.zsh", "state.zsh", "zdot/.zshenv"] { std.sys.write_text("$shell_dir/$f", std.sys.Fs.read_text("$res/shell/$f")?)? }
-    let set = shell_env()
-    set.push(("ZDOTDIR", "$shell_dir/zdot"))
-    set.push(("MARROW_SHELL", shell_dir.clone()))
-    set.push(("MARROW_DIR", eng.dir.clone()))
-    set.push(("MARROW_BIN", bin.clone()))
-    eng.session.shell = shell.clone()
-    for (k, v) in set { eng.session.env.push("$k=$v") }
-    // Runners get everything else from the prompt shell's state. These are for before that.
-    for k in ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "SHLVL", "LANG", "LC_ALL", "LC_CTYPE", "MARROW_STORE"] {
-        if std.sys.Env.var(k) is .Some(v) { eng.session.env.push("$k=$v") }
-    }
-    if std.sys.Env.var("ZDOTDIR") is .Some(z) { set.push(("MARROW_USER_ZDOTDIR", z)) }
-    pty.Pty.spawn(shell, ["-l"], pty.SpawnOptions {
-        cwd: if here == "/" { std.sys.Env.var("HOME") ?? "/" } else { "" },
-        env: .Overlay { set, unset: std.slice.to_vec(UNSET) },
-        size: pty.WinSize.new(eng.rows.to_u16(), eng.cols.to_u16()),
-    })?
-}
-
-/// Text is waiting because a program is slow to read it, or a shell is about to have gone.
+/// Text is waiting because a program is slow to read it, or a runner is about to have gone.
 fn Engine.unsettled<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engine<S, C>) -> bool { eng.terms.any({ t => t.tx.len() > 0 || t.ended }) }
 
 fn on_linux() -> bool { std.os.target() is .Linux }

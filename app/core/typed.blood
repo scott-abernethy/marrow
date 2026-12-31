@@ -1,0 +1,57 @@
+/// Typed results: the same result in more than one form, each labelled with its MIME type, as in Jupyter. There
+/// is always plain text. See "one format for typed results" in docs/architecture.md.
+///
+/// They are worked out from the saved output whenever they are wanted, so only what the program printed is saved.
+namespace core
+
+pub const TABLE: str = "application/vnd.dataresource+json"
+pub const TEXT: str = "text/plain"
+
+/// A table as Table Schema describes one. `role` says what a field is for, and is our addition.
+pub struct Field { name: str, kind: str = "string", role: str = "" }
+pub struct Table { title: str = "", about: str = "", fields: Vec<Field>, rows: Vec<Vec<str>> }
+
+/// What an adapter made of a result.
+pub enum Typed { Git(GitStatus) }
+
+/// The richest form of a result, if an adapter knows the program that printed it.
+pub fn typed(r: Record, text: str) -> Option<Typed> {
+    if !is_git_status(r) { return .None }
+    if git_status(text) is .Some(g) { .Some(.Git(g)) } else { .None }
+}
+
+pub fn Typed.table(t: Typed) -> Table { match t { .Git(g) => g.table() } }
+
+/// True if all that a line ran was this program. Before Marrow kept what ran, only the line itself says.
+pub fn Record.only_ran(r: Record, fits: |[str]| -> bool) -> bool {
+    if r.ran.is_empty() { return !r.input.contains("\n") && fits(r.input.trim().split(" ")) }
+    r.ran.len() == 1 && !r.more && !r.ran[0].behind && fits(r.ran[0].args)
+}
+
+pub fn Table.json(t: Table) -> str {
+    let fields = ""
+    for f in t.fields {
+        if !fields.is_empty() { fields.push(",") }
+        fields.push("{\"name\":${std.json.encode(f.name)},\"type\":${std.json.encode(f.kind)}${if f.role.is_empty() { "" } else { ",\"role\":${std.json.encode(f.role)}" }}}")
+    }
+    let rows = ""
+    for r in t.rows {
+        if !rows.is_empty() { rows.push(",") }
+        rows.push("{")
+        for i in 0..std.num.min(t.fields.len(), r.len()) {
+            if i > 0 { rows.push(",") }
+            rows.push("${std.json.encode(t.fields[i].name)}:${if t.fields[i].kind == "string" { std.json.encode(r[i]) } else { r[i].clone() }}")
+        }
+        rows.push("}")
+    }
+    let head = ""
+    if !t.title.is_empty() { head.push("\"title\":${std.json.encode(t.title)},") }
+    if !t.about.is_empty() { head.push("\"description\":${std.json.encode(t.about)},") }
+    "{$head\"schema\":{\"fields\":[$fields]},\"data\":[$rows]}"
+}
+
+/// Every form of a result, by type.
+pub fn bundle(r: Record, text: str) -> str {
+    let more = if typed(r, text) is .Some(t) { ",${std.json.encode(TABLE)}:${t.table().json()}" } else { "" }
+    "{\"data\":{${std.json.encode(TEXT)}:${std.json.encode(text)}$more},\"metadata\":{}}"
+}

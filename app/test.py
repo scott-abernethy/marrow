@@ -1,4 +1,4 @@
-"""End-to-end tests: the real app and a real zsh, with no window. Run with `mise run test`."""
+"""End-to-end tests: the real app, with no window. Run with `mise run test`, or `test.py NAME...` for some."""
 import json, os, shutil, subprocess, sys, tempfile, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); BIN = HERE + '/build/marrow'
@@ -7,8 +7,9 @@ OWN, CTRL = (1, 8) if sys.platform == 'darwin' else (3, 1)
 
 class Run:
     def __init__(s):
-        s.d = tempfile.mkdtemp(prefix='marrow-e2e-'); s.home = s.d + '/home'; os.mkdir(s.home); s.store = s.d + '/store/Marrow'
-        open(s.home + '/.zshrc', 'w').write('PS1="> "\nPATH=/usr/bin:/bin\n')
+        s.d = os.path.realpath(tempfile.mkdtemp(prefix='marrow-e2e-')); s.home = s.d + '/home'; os.mkdir(s.home); s.store = s.d + '/store/Marrow'
+        open(s.home + '/.zshrc', 'w').write('PATH=/usr/bin:/bin\n')
+        s.rc = s.home + '/.config/marrow/config.flesh'; s.config(''); open(s.rc, 'w').write('set -gx PATH /usr/bin /bin\nalias hi "echo hello"\nfunction greet; echo "hi $argv"; end\n')
         s.env = {'HOME': s.home, 'PATH': '/usr/bin:/bin', 'TMPDIR': s.d, 'MARROW_STORE': s.store, 'LANG': 'en_US.UTF-8', 'SHELL': '/bin/zsh', 'PWD': '/'}
     def drive(s, script, t=50):
         f = s.d + '/script'; open(f, 'w').write(script.replace(' OWN\n', f' {OWN}\n').replace(' CTRL\n', f' {CTRL}\n'))
@@ -29,8 +30,8 @@ class Run:
 def typed(*lines): return 'idle\n' + ''.join(f'type {l}\nenter\nidle\n' for l in lines)
 
 def saves(r):
-    r.drive(typed('echo one', 'cd /usr; false', 'pwd', 'kill -9 $$$$' if 0 else '(exit 3)'))
-    c = r.cmds(); yield 'saves each command', [x['input'] for x in c], ['echo one', 'cd /usr; false', 'pwd', '(exit 3)']
+    r.drive(typed('echo one', 'cd /usr; false', 'pwd', "sh -c 'exit 3'"))
+    c = r.cmds(); yield 'saves each command', [x['input'] for x in c], ['echo one', 'cd /usr; false', 'pwd', "sh -c 'exit 3'"]
     yield 'saves exit codes', [x['exit'] for x in c], [0, 1, 0, 3]
     yield 'saves output exactly', r.out(c[0]), 'one\r\n'
     yield 'saves the folder', [x['cwd'] for x in c][1:], [os.path.realpath(r.home), '/usr', '/usr']
@@ -43,7 +44,7 @@ def saves(r):
     yield 'out says when there is nothing', r.tool('out', '99').returncode, 1
 
 def errors(r):
-    r.drive(typed('ls /nope', 'print -u2 builtin', "sh -c 'echo a; echo b >&2; test -t 0 && test -t 1 && test -t 2'", 'echo quiet 2>/dev/null >&2'))
+    r.drive(typed('ls /nope', 'echo builtin >&2', "sh -c 'echo a; echo b >&2; test -t 0 && test -t 1 && test -t 2'", 'echo quiet 2>/dev/null >&2'))
     c = r.cmds(); yield 'error output from programs is kept', r.out(c[0]), subprocess.run(['ls', '/nope'], env=r.env, capture_output=True, text=True).stderr.replace('\n', '\r\n')
     yield 'and from the shell itself', (r.out(c[1]), c[1]['exit']), ('builtin\r\n', 0)
     yield 'all three streams are the terminal', (r.out(c[2]), c[2]['exit']), ('a\r\nb\r\n', 0)
@@ -55,7 +56,7 @@ def pipes(r):
     yield 'the Pipe key does too', (c[2]['input'].endswith('| tail -1'), r.out(c[2]).strip()), (True, '5')
 
 def private(r):
-    r.drive(typed('setopt hist_ignore_space', ' echo secret1', 'echo kept') + 'key 115 3\n' + 'type echo secret2\nenter\nidle\nkey 115 3\ntype echo later\nenter\nidle\n')
+    r.drive(typed('true', ' echo secret1', 'echo kept') + 'key 115 3\n' + 'type echo secret2\nenter\nidle\nkey 115 3\ntype echo later\nenter\nidle\n')
     c = r.cmds(); yield 'a leading space and pausing leave commands out', [x['input'] for x in c][1:], ['echo kept', 'echo later']
     yield 'their output is nowhere on disk', subprocess.run(['grep', '-rl', 'secret', r.store], capture_output=True, text=True).stdout, ''
 
@@ -106,7 +107,7 @@ def opening(r):
     yield 'an opened result starts at the top of the window', s.split()[:3], ['copied:', '1', '2']
 
 def jobs(r):
-    r.drive(typed('(sleep 0.4; echo late) &', 'echo now') + 'wait 700\n' + typed('echo end'))
+    r.drive(typed("sh -c 'sleep 0.4; echo late' &", 'echo now') + 'wait 700\n' + typed('echo end'))
     c = r.cmds(); yield 'a background job writes to its own command', ['late' in r.out(x) for x in c], [True, False, False]
     yield 'later commands are clean', r.out(c[1]), 'now\r\n'
 
@@ -124,7 +125,7 @@ def stops(r):
 def drawing(r):
     # The program doesn't echo, so a key press has nothing to show and must not cost a frame:
     # it would delay the frame with the letter. See docs/step-2.md.
-    s = r.drive(typed(*['seq 200'] * 4) + 'type stty -echo; read -k 9\nenter\nwait 300\nframes\n' + 'type x\nwait 40\n' * 5 + 'frames\nscroll 300\nwait 60\nframes\ntype x\nwait 60\nframes\n')
+    s = r.drive(typed(*['seq 200'] * 4) + 'type stty raw -echo; dd bs=1 count=9 of=/dev/null 2>/dev/null; stty sane\nenter\nwait 300\nframes\n' + 'type x\nwait 40\n' * 5 + 'frames\nscroll 300\nwait 60\nframes\ntype x\nwait 60\nframes\n')
     a, b, c, d = [int(x.split()[1]) for x in s.splitlines()]
     yield 'a key press alone draws nothing', b - a, 0
     yield 'scrolling draws, and typing then returns to the end', (c > b, d > c), (True, True)
@@ -135,7 +136,7 @@ def selecting(r):
     s = r.drive(typed('echo one', 'echo two') + 'key 63232 CTRL\nkey 63232 CTRL\nkey 63233 CTRL\nkey 99 OWN\ncopied\n' if CTRL == 1 else typed('echo one', 'echo two') + 'key 63232 OWN\nkey 99 OWN\ncopied\n')
     yield 'arrows select a command', s.strip(), 'copied: two'
     if CTRL == 1:
-        r.drive("idle\ntype read -k 6 k; print -r -- ${(q+)k}\nenter\nwait 300\nkey 63232 CTRL\nidle\n")
+        r.drive("idle\ntype stty raw -echo; dd bs=1 count=6 2>/dev/null | cat -v; stty sane\nenter\nwait 300\nkey 63232 CTRL\nidle\n")
         yield 'a running program still gets Ctrl-Up', '1;5A' in r.out(r.cmds()[-1]), True
 def hovering(r):
     s = r.drive(typed('echo one', 'echo two') + 'wait 60\nframes\nmove 100 50\nwait 60\nframes\nmove 120 52\nwait 60\nframes\nmove -1 -1\nwait 60\nframes\n')
@@ -210,7 +211,7 @@ def commands(r):
 def finding(r):
     # `found` prints the count, then matches/matches in view for each card on screen.
     f = lambda q, more='': 'key 102 OWN\n' + (f'type {q}\n' if q else '') + 'wait 80\n' + more + 'found\n'
-    r.drive(typed('seq 300 | sed s/^7$/needle/', "printf 'ha\\033[1mys\\033[0mtack\\n'", "printf 'ghost 10%%\\rreal\\n'", 'echo Plain', ' echo unsaved words'))
+    r.drive(typed('seq 300 | sed s/^7\\$/needle/', "printf 'ha\\033[1mys\\033[0mtack\\n'", "printf 'ghost 10%%\\rreal\\n'", 'echo Plain', ' echo unsaved words'))
     s = r.drive('idle\n' + f('needle') + f('haystack') + f('HAYS') + f('ghost') + f('echo plain') + f('zebra') + f('') + f('7'))
     got = [x[7:] for x in s.splitlines()]
     yield 'output is searched, and the match is brought into view', got[0], '1 result|1/1'
@@ -289,7 +290,7 @@ def turning(r):
 
 def answering(r):
     # The card is still selected, so it has the keys as soon as it runs.
-    r.drive(typed('read a; echo got $a', 'echo') .replace('enter\nidle\ntype echo', 'enter\nwait 1300\nkey 63232 OWN\ntype one\nenter\nwait 300\nidle\ntype echo') + 'key 63232 OWN\nkey 63232 OWN\nkey 13 OWN\nwait 500\ntype two\nenter\nwait 400\ntype echo free\nenter\nidle\n')
+    r.drive(typed("sh -c 'read a; echo got $a'", 'echo') .replace('enter\nidle\ntype echo', 'enter\nwait 1300\nkey 63232 OWN\ntype one\nenter\nwait 300\nidle\ntype echo') + 'key 63232 OWN\nkey 63232 OWN\nkey 13 OWN\nwait 500\ntype two\nenter\nwait 400\ntype echo free\nenter\nidle\n')
     c = r.cmds(); yield 'a command running again can be answered', [r.out(x).split()[-2:] for x in c if x.get('again')], [['got', 'two']]
     yield 'and then the prompt has the keys back', c[-1]['input'], 'echo free'
     r.drive(typed('sleep 30').replace('enter\nidle', 'enter\nwait 200\nkey 99 CTRL\nidle') + 'key 63232 OWN\nkey 13 OWN\nwait 300\nkey 27\n' + 'type echo meanwhile\nenter\nidle\n')
@@ -298,17 +299,19 @@ def answering(r):
 
 def watching(r):
     # Prints something new every second run.
-    r.drive(typed('echo x >> n; echo $(( $(wc -l < n) / 2 ))') + 'key 63232 OWN\nkey 101 OWN\nwait 300\nkey 45 OWN\nkey 45 OWN\nwait 5200\nkey 101 OWN\nwait 200\n')
+    r.drive(typed("echo x >> n; sh -c 'echo $(( $(wc -l < n) / 2 ))'") + 'key 63232 OWN\nkey 101 OWN\nwait 300\nkey 45 OWN\nkey 45 OWN\nwait 5200\nkey 101 OWN\nwait 200\n')
     ran = len(open(r.home + '/n').read().split()); wait = open(r.home + '/n').read(); time.sleep(1.5)
     yield 'a watch runs until stopped', (ran >= 4, open(r.home + '/n').read() == wait), (True, True)
     c = r.cmds(); yield 'and keeps only results that differ', [r.out(x).strip() for x in c], [str(i) for i in range(ran // 2 + 1)]
     yield 'with nothing left over', len(os.listdir(r.store + '/out')), len(c)
 
-def lines(*lines): return ''.join(f'type {l}\nenter\n' for l in lines)
+def lines(*lines, wait=''): return ''.join(f'type {l}\nenter\n{wait}' for l in lines)
+def by(r): return {x['input']: x for x in r.cmds()}
+def git(d): subprocess.run(['/usr/bin/git', 'init', '-q', '-b', 'main', d], check=True)
 def now(l): return f'type {l}\nkey 13 OWN\nwait 100\n'  # runs beside whatever is running
 def words(r, n): return [' '.join(r.out(x).split()).replace(os.path.realpath(r.home), '~') for x in r.cmds()[-n:]]
 def queued(r):
-    r.drive('idle\n' + lines('mkdir -p far; sleep 0.6; cd far; v=1; false') + 'prompt\n' + lines('echo $? $PWD $v; sleep 0.3; v=2; cd ..') + 'prompt\n' + lines('echo $v $PWD') + 'idle\nwait 200\n' + lines('echo $v $PWD') + 'idle\n')
+    r.drive('idle\n' + lines('mkdir -p far; sleep 0.6; cd far; set v 1; false') + 'prompt\n' + lines('echo $status $PWD $v; sleep 0.3; set v 2; cd ..') + 'prompt\n' + lines('echo $v $PWD') + 'idle\nwait 200\n' + lines('echo $v $PWD') + 'idle\n')
     c = r.cmds(); yield 'lines wait their turn, and see what earlier ones changed', words(r, 3), ['1 ~/far 1', '2 ~', '2 ~']
     yield 'one after another', [a['ended_ms'] <= b['started_ms'] for a, b in zip(c, c[1:])], [True] * 3
     yield 'each is recorded where it ran', [x['cwd'].replace(os.path.realpath(r.home), '~') for x in c], ['~', '~/far', '~', '~']
@@ -326,12 +329,12 @@ def queued(r):
 def beside(r):
     r.drive('idle\n' + lines('sleep 20') + 'prompt\n' + lines('echo two') + 'prompt\n' + lines('bg') + 'wait 400\n')
     yield 'or for one let go with bg', r.out(r.cmds()[-1]), 'two\r\n'
-    r.drive('idle\n' + lines('sleep 0.8; w=late; cd /usr') + 'prompt\n' + now('cd /tmp') + 'prompt\n' + lines('echo $w $PWD') + 'idle\n')
+    r.drive('idle\n' + lines('sleep 0.8; set w late; cd /usr') + 'prompt\n' + now('cd /tmp') + 'prompt\n' + lines('echo $w $PWD') + 'idle\n')
     yield 'a queued line gets the variables, but not a folder that is out of date', last(r).replace('/private', ''), 'late /tmp\n'
     for what, at in ('its button', '769 114'), ('the hint', '769 440'):
         shutil.rmtree(r.store); r.drive('size 860 460\nwait 200\nidle\n' + lines('sleep 1') + 'prompt\n' + lines('echo hi') + f'prompt\nwait 100\nclick {at}\nidle\n')
         a, b = r.cmds(); yield f'clicking {what} runs a queued line', b['ended_ms'] < a['ended_ms'], True
-    n = len(r.cmds()); r.drive('idle\n' + lines('sleep 0.8') + 'prompt\n' + 'enter\n' + now('echo a |') + lines('cat') + 'wait 200\nidle\n')
+    n = len(r.cmds()); r.drive('idle\n' + lines('sleep 0.8') + 'prompt\n' + 'type echo a |\nkey 13 2\n' + now('cat') + 'wait 200\nidle\n')
     a, b = r.cmds()[n:]; yield 'a line of two parts can run now', (r.out(b), b['ended_ms'] < a['ended_ms']), ('a\r\n', True)
 def run_now(r):
     # Queued lines are saved when they start, so these are found by name.
@@ -405,16 +408,16 @@ def newest(r):
 def together(r):
     r.drive('idle\n' + lines('sleep 0.8; echo slow') + 'prompt\n' + now('echo quick') + 'idle\n')
     c = r.cmds(); yield 'the prompt comes back while a command runs', (c[1]['ended_ms'] < c[0]['ended_ms'], [r.out(x) for x in c]), (True, ['slow\r\n', 'quick\r\n'])
-    r.drive('idle\n' + lines('mkdir -p far; sleep 0.5; cd far; v=late') + 'prompt\n' + now('echo $PWD:$v') + 'idle\nwait 300\n' + lines('echo $PWD:$v') + 'idle\n')
-    a, b = [r.out(x).strip().replace(os.path.realpath(r.home), '~') for x in r.cmds()[-2:]]; yield 'what it changes arrives when it ends', (a, b), ('~:', '~/far:late')
-    r.drive('idle\n' + lines('sleep 0.5; cd /usr; v=2') + 'prompt\n' + now('cd /tmp') + 'idle\nwait 300\n' + lines('echo $PWD:$v') + 'idle\n')
+    r.drive('idle\n' + lines('mkdir -p far; sleep 0.5; cd far; set v late') + 'prompt\n' + now('echo "$PWD:$v"') + 'idle\nwait 300\n' + lines('echo "$PWD:$v"') + 'idle\n')
+    a, b = [r.out(x).strip().replace(os.path.realpath(r.home), '~') for x in r.cmds()[-2:]]; yield 'what it changes arrives when it ends, but only the latest line moves you', (a, b), ('~:', '~:late')
+    r.drive('idle\n' + lines('sleep 0.5; cd /usr; set v 2') + 'prompt\n' + now('cd /tmp') + 'idle\nwait 300\n' + lines('echo "$PWD:$v"') + 'idle\n')
     yield 'but someone who has moved on stays there', last(r).replace('/private', ''), '/tmp:2\n'
-    r.drive('idle\n' + lines('sleep 0.3; false') + 'idle\n' + lines('echo $?') + 'idle\n' + lines('x=$(sleep 0.4; echo sub)', 'echo $x') + 'idle\n')
+    r.drive('idle\n' + lines('sleep 0.3; false') + 'idle\n' + lines('echo $status') + 'idle\n' + lines('set x (sleep 0.4; echo sub)', 'echo $x') + 'idle\n')
     c = r.cmds(); yield 'the last status is still right', r.out(c[-3]), '1\r\n'
     yield 'a shell that is still working keeps its place', r.out(c[-1]), 'sub\r\n'
     r.drive('idle\n' + lines('sleep 20') + 'prompt\n' + 'type echo no\nkey 99 CTRL\nwait 100\nkey 99 CTRL\nidle\n')
     c = r.cmds()[-1]; yield 'Ctrl-C clears the line first, and then stops the command', (c['input'], c['exit']), ('sleep 20', 130)
-    t = time.time(); r.drive('idle\n' + lines('sleep 20; exit 4') + 'prompt\n' + lines('exit') + 'wait 3000\n'); yield 'leaving ends what is running', (time.time() - t < 6, r.cmds()[-2]['exit']), (True, 137)
+    t = time.time(); r.drive('idle\n' + lines('sleep 20; exit 4') + 'prompt\n' + 'key 119 OWN\nwait 50\n' * 2 + 'wait 3000\n'); yield 'leaving ends what is running', (time.time() - t < 6, r.cmds()[-1]['exit']), (True, 137)
 
 UP, DOWN, ESC = 'key 63232 OWN\n', 'key 63233 OWN\n', 'key 27\n'
 def inline(r):
@@ -442,15 +445,15 @@ def leaves(r):
 
 def asks_later(r):
     # These print something first, because macOS doesn't say that a silent program is waiting.
-    r.drive('idle\n' + lines('sleep 0.4; printf "a? "; read a; sleep 0.4; echo got $a') + 'prompt\nwait 1200\ntype yes\nenter\nprompt\n' + now('echo free') + 'idle\n')
+    r.drive('idle\n' + lines("""sh -c 'sleep 0.4; printf "a? "; read a; sleep 0.4; echo got $a'""") + 'prompt\nwait 1200\ntype yes\nenter\nprompt\n' + now('echo free') + 'idle\n')
     c = r.cmds(); yield 'a question takes the input area, and gives it back', ([x['input'] for x in c][1:], r.out(c[0]).replace('\r', ''), c[1]['ended_ms'] < c[0]['ended_ms']), (['echo free'], 'a? yes\ngot yes\n', True)
-    r.drive('idle\n' + lines('sleep 0.4; printf "a? "; read a; echo got $a') + 'prompt\ntype echo mi\nwait 1200\nkey 13 OWN\ntype sure\nenter\nprompt\ntype ne\nenter\nidle\n')
+    r.drive('idle\n' + lines("""sh -c 'sleep 0.4; printf "a? "; read a; echo got $a'""") + 'prompt\ntype echo mi\nwait 1200\nkey 13 OWN\ntype sure\nenter\nprompt\ntype ne\nenter\nidle\n')
     c = r.cmds()[-2:]; yield 'but not from someone who is typing', (c[1]['input'], r.out(c[0]).replace('\r', '')), ('echo mine', 'a? sure\ngot sure\n')
-    r.drive('idle\n' + lines('sleep 0.4; printf "a? "; read a; echo got $a') + 'prompt\n' + lines('echo next') + 'wait 1300\ntype yes\nenter\nidle\n')
+    r.drive('idle\n' + lines("""sh -c 'sleep 0.4; printf "a? "; read a; echo got $a'""") + 'prompt\n' + lines('echo next') + 'wait 1300\ntype yes\nenter\nidle\n')
     c = r.cmds()[-2:]; yield 'a question can be answered while a line waits for it', (r.out(c[0]).replace('\r', ''), r.out(c[1])), ('a? yes\ngot yes\n', 'next\r\n')
     r.drive('idle\n' + lines('printf "? "; cat') + 'wait 1000\nkey 13 OWN\nprompt\n' + lines('echo out') + 'wait 200\nkey 13 OWN\ntype in\nenter\nwait 100\nkey 100 CTRL\nidle\n')
     c = r.cmds()[-2:]; yield 'a key moves the keyboard away and back', (c[1]['input'], r.out(c[0]).replace('\r', '').startswith('? in\nin\n')), ('echo out', True)
-    r.drive('idle\n' + lines("stty -echo; read p; stty echo; sleep 0.5; echo len ${#p}") + 'wait 300\ntype hidden\nenter\nprompt\n' + lines('echo x') + 'idle\n')
+    r.drive('idle\n' + lines("sh -c 'stty -echo; read p; stty echo; sleep 0.5; echo len ${#p}'") + 'wait 300\ntype hidden\nenter\nprompt\n' + lines('echo x') + 'idle\n')
     c = r.cmds()[-2:]; yield 'a password goes to what asked for it', (r.out(c[0]).strip(), c[1]['input']), ('len 6', 'echo x')
 
 def asks_unseen(r):
@@ -464,7 +467,7 @@ def resumes(r):
     c = r.cmds(); yield 'fg goes on with a paused command, in its card', ([x['input'] for x in c], c[0]['exit'], 'between' in r.out(c[1])), (['sh -c "sleep 1; echo woke"', 'echo between'], 0, True)
 
 def session_again(r):
-    r.drive(typed('echo $v') + typed('v=set')[5:] + 'key 63232 OWN\nkey 63232 OWN\nkey 13 OWN\nwait 800\n')
+    r.drive(typed('echo $v') + typed('set v set')[5:] + 'key 63232 OWN\nkey 63232 OWN\nkey 13 OWN\nwait 800\n')
     c = r.cmds(); yield 'running again sees the session', [r.out(x).strip() for x in c if x['input'] == 'echo $v'], ['', 'set']
 
 def big(r):
@@ -492,7 +495,7 @@ def agent(r):
     pic = r.d + '/a.png'; r.drive(f'idle\nwait 50\nshot {pic}\n'); yield 'it can be drawn', os.path.getsize(pic) > 5000, True
 
 def ends(r):
-    r.drive('idle\ntype exit\nenter\nwait 3000\n', 10); yield 'exit closes Marrow', r.cmds()[0]['input'], 'exit'
+    t = time.time(); r.drive(typed('sleep 30 &') + 'type exit\nenter\nwait 9000\n', 12); yield 'exit closes Marrow', time.time() - t < 6, True
     time.sleep(.2); yield 'and leaves no shell behind', subprocess.run(['pgrep', '-f', r.d], capture_output=True, text=True).stdout, ''
 
 def resize(r):
@@ -540,171 +543,121 @@ def unsaved_agent(r):
     yield 'an agent in a command that is not saved is not saved either', [x['input'] for x in r.cmds() if x['source'] == 'Agent'], ['make toolu_2']
 
 FISH = shutil.which('fish') or next((p for p in ('/opt/homebrew/bin/fish', '/usr/local/bin/fish') if os.path.exists(p)), None)
-def flesh(test):
-    """The same app, but with its own prompt: see marrow/flesh.blood."""
-    def run(r):
-        r.config('prompt = "flesh"\n'); d = r.home + '/.config/fish'; os.makedirs(d)
-        r.fish = d + '/config.fish'; open(r.fish, 'w').write('set -gx PATH /usr/bin /bin\nalias hi "echo hello"\nfunction greet; echo "hi $argv"; end\n')
-        yield from test(r)
-    run.__name__ = test.__name__; run.test = test
-    return run
-OWN_CONFIG = 'set -gx PATH /usr/bin /bin\nalias hi "echo hello"\nfunction greet; echo "hi $argv"; end\n'
-def own(test, name=None):
-    """The same prompt, where lines run in Marrow's own shell: see engine/shell.blood."""
-    def run(r):
-        r.config('prompt = "flesh-shell"\n'); r.fish = r.home + '/.config/marrow/config.flesh'; open(r.fish, 'w').write(OWN_CONFIG)
-        for what, got, want in test(r):
-            if 'for one window' not in what: yield what.replace('flesh:', 'own shell:'), got, want # that one goes back to fish
-    run.__name__ = name or test.__name__
-    return run
 def outs(r): return [r.out(x).replace('\r', '') for x in r.cmds()]
 
-@flesh
 def flesh_lines(r):
     r.drive(typed('hi', 'greet you', "echo 'a;b%c' é", 'nosuchcmd', 'echo )', 'tty', 'tty', 'env', 'false', 'echo $status', 'test -t 0; and test -t 1; and test -t 2', 'printf abc'))
     c = r.cmds(); o = outs(r)
-    yield 'flesh: aliases and functions from startup files work', o[:2], ['hello\n', 'hi you\n']
-    yield 'flesh: command text survives', (c[2]['input'], o[2]), ("echo 'a;b%c' é", 'a;b%c é\n')
-    yield 'flesh: errors are in the output', ('nosuchcmd' in o[3], c[3]['exit'], c[4]['exit'] != 0), (True, 127, True)
-    yield 'flesh: a new terminal each time', o[5] != o[6] and o[5].startswith('/dev/'), True
-    yield 'flesh: programs see nothing of ours', [l for l in o[7].splitlines() if l.startswith(('MARROW_DIR', 'MARROW_RUN', '_mw'))], []
-    r.config(''); r.env['MARROW_PROMPT'] = 'flesh'; r.drive(typed('hi $version; env')); x = last(r)
-    yield 'flesh: a variable turns it on for one window', (x.startswith('hello 4') or x.startswith('hello 3'), 'MARROW_PROMPT' in x), (True, False)
-    yield 'flesh: the last status is known', (c[8]['exit'], o[9]), (1, '1\n')
-    yield 'flesh: output is saved exactly', (c[10]['exit'], o[11]), (0, 'abc')
+    yield 'aliases and functions from startup files work', o[:2], ['hello\n', 'hi you\n']
+    yield 'command text survives', (c[2]['input'], o[2]), ("echo 'a;b%c' é", 'a;b%c é\n')
+    yield 'errors are in the output', ('nosuchcmd' in o[3], c[3]['exit'], c[4]['exit'] != 0), (True, 127, True)
+    yield 'a new terminal each time', o[5] != o[6] and o[5].startswith('/dev/'), True
+    yield 'programs see nothing of ours', [l for l in o[7].splitlines() if l.startswith(('MARROW_DIR', 'MARROW_RUN', '_mw'))], []
+    yield 'the last status is known', (c[8]['exit'], o[9]), (1, '1\n')
+    yield 'output is saved exactly', (c[10]['exit'], o[11]), (0, 'abc')
 
-@flesh
-def flesh_state(r):
-    r.drive(typed('set -gx E "a \'b\' \\\\ c"; set X 5; cd /usr', 'echo "$E|$X|$PWD"', 'cd bin', 'cd -', 'pwd', 'set -e E; set -gx N 1\\n2', 'echo "[$E]"; printenv N | cat', 'cd /nope'))
-    c = r.cmds(); o = outs(r)
-    yield 'flesh: the folder and exports carry over, and nothing else', o[1], "a 'b' \\ c||/usr\n"
-    yield 'flesh: cd - goes back', o[4], '/usr\n'
-    yield 'flesh: removing an export carries over', o[6].startswith('[]\n1\n2'), True
-    yield 'flesh: cards know their folder', [x['cwd'] for x in c][1:5], ['/usr', '/usr', '/usr/bin', '/usr']
-    n = len(c); r.drive('idle\n' + 'type set -gx K 1; cd /tmp; exit 4\nenter\nidle\ntype set -gx K 1; cd /tmp; sleep 20\nenter\nwait 600\nkey 99 CTRL\nidle\n' + typed('echo "$K $PWD"')[5:])
-    c = r.cmds()[n:]; yield 'flesh: exit ends the line and not the window', (len(c), c[0]['exit']), (3, 4)
-    yield 'flesh: Ctrl-C stops the line', c[1]['exit'], 130
-
-@flesh
 def flesh_unfinished(r):
     r.drive(typed('set -gx K 1; cd /tmp; exit 4', 'echo "[$K] $PWD"', 'set -gx K 2; kill -9 $fish_pid', 'echo "[$K]"'))
-    o = outs(r); yield 'flesh: a line that does not finish changes nothing', (o[1], o[3]), (f'[] {r.home}\n', '[]\n')
+    o = outs(r); yield 'a line that does not finish changes nothing', (o[1], o[3]), (f'[] {r.home}\n', '[]\n')
 
-@flesh
 def flesh_slow(r):
-    open(r.fish, 'a').write('sleep 0.5\n')
-    r.drive('idle\ntype echo early\nenter\ntype echo next\nenter\nwait 2500\n')
-    yield 'flesh: lines entered while fish is still starting run', [(x['input'], x['state']) for x in r.cmds()], [('echo early', 'Finished'), ('echo next', 'Finished')]
+    rc(r, 'sleep 0.5; export SLOW=yes'); r.drive('idle\ntype echo early $SLOW\nenter\ntype echo next\nenter\nwait 2500\n')
+    yield 'lines entered while the session is still starting wait for it', outs(r), ['early yes\n', 'next\n']
 
-@flesh
 def flesh_jobs(r):
     s = r.drive('idle\ntype sleep 0.8; echo no\nenter\nwait 400\nkey 122 CTRL\nwait 400\nbadges\ntype echo mid\nenter\nidle\nbadges\ntype fg\nenter\nwait 1500\nidle\nbadges\n')
-    c = r.cmds(); yield 'flesh: Ctrl-Z pauses, and fg goes on', (s.split('\n')[0].split()[1], c[0]['state'], [x['input'] for x in c]), ('Paused', 'Finished', ['sleep 0.8; echo no', 'echo mid'])
+    c = r.cmds(); yield 'Ctrl-Z pauses, and fg goes on', (s.split('\n')[0].split()[1], c[0]['state'], [x['input'] for x in c]), ('Paused', 'Finished', ['sleep 0.8; echo no', 'echo mid'])
     n = len(c); r.drive(typed('sleep 0.6; echo a', 'sh -c "sleep 0.5; echo late" &') + 'wait 1200\nidle\n')
-    c = r.cmds()[n:]; yield 'flesh: a background job writes to its own card', (r.out(c[1]).replace('\r', ''), c[1]['exit']), ('late\n', 0)
+    c = r.cmds()[n:]; yield 'a background job writes to its own card', (r.out(c[1]).replace('\r', ''), c[1]['exit']), ('late\n', 0)
 
-@flesh
 def flesh_typing(r):
     r.drive('idle\ntype sleep 0.5\nenter\ntype echo a\nenter\ntype echo b\nenter\nwait 900\nidle\n')
-    yield 'flesh: typing ahead runs in order', [x['input'] for x in r.cmds()], ['sleep 0.5', 'echo a', 'echo b']
+    yield 'typing ahead runs in order', [x['input'] for x in r.cmds()], ['sleep 0.5', 'echo a', 'echo b']
     n = len(r.cmds()); r.drive('idle\n' + ''.join(f'type echo {i}\nenter\n' for i in range(12)) + 'wait 1500\nidle\n')
-    yield 'flesh: a burst of lines loses nothing', [x['input'] for x in r.cmds()[n:]], [f'echo {i}' for i in range(12)]
+    yield 'a burst of lines loses nothing', [x['input'] for x in r.cmds()[n:]], [f'echo {i}' for i in range(12)]
     n = len(r.cmds()); r.drive('idle\ntype read -l a; echo got $a\nenter\nwait 1200\ntype hey\nenter\nidle\ntype cat\nenter\nwait 500\nkey 63232 OWN\ntype yo\nenter\nwait 100\nkey 100 CTRL\nidle\n')
-    o = outs(r)[n:]; yield 'flesh: programs can read the keyboard', ('got hey' in o[0], o[1].startswith('yo\nyo\n')), (True, True)
+    o = outs(r)[n:]; yield 'programs can read the keyboard', ('got hey' in o[0], o[1].startswith('yo\nyo\n')), (True, True)
     n = len(r.cmds()); r.drive('idle\ntype for i in 1 2\nkey 13 2\ntype echo $i\nkey 13 2\ntype end\nenter\nidle\n')
-    yield 'flesh: Shift-Return adds a line', (r.cmds()[n]['input'], outs(r)[n]), ('for i in 1 2\necho $i\nend', '1\n2\n')
+    yield 'Shift-Return adds a line', (r.cmds()[n]['input'], outs(r)[n]), ('for i in 1 2\necho $i\nend', '1\n2\n')
 
-@flesh
 def flesh_editing(r):
     LEFT, RIGHT, UP, DOWN = 63234, 63235, 63232, 63233; word = 4 if CTRL == 8 else CTRL
     r.drive(typed('echo first', 'echo second', 'ls /') + f'key {UP}\nkey {UP}\nkey {UP}\nkey {DOWN}\nenter\nidle\n')
-    yield 'flesh: Up and Down go through earlier lines', r.cmds()[-1]['input'], 'echo second'
-    r.drive(f'idle\ntype echo f\nkey {RIGHT}\nenter\nidle\n'); yield 'flesh: Right takes the suggestion', r.cmds()[-1]['input'], 'echo first'
+    yield 'Up and Down go through earlier lines', r.cmds()[-1]['input'], 'echo second'
+    r.drive(f'idle\ntype echo f\nkey {RIGHT}\nenter\nidle\n'); yield 'Right takes the suggestion', r.cmds()[-1]['input'], 'echo first'
     r.drive(f'idle\ntype echo one two\nkey 98 CTRL\nkey 119 CTRL\nkey 97 CTRL\nkey {RIGHT} {word}\ntype  X\nenter\nidle\n')
-    yield 'flesh: the usual keys edit', r.cmds()[-1]['input'], 'echo X one o'
+    yield 'the usual keys edit', r.cmds()[-1]['input'], 'echo X one o'
     n = len(r.cmds()); r.drive('idle\ntype rm everything\nkey 99 CTRL\ntype  echo hidden\nenter\nidle\n')
-    yield 'flesh: Ctrl-C clears, and a leading space is private', len(r.cmds()), n
-    yield 'flesh: exit and Ctrl-D leave', [len(r.drive('idle\n' + x + 'wait 100\nframes\n')) for x in ('type exit\nenter\n', 'key 100 CTRL\n')], [0, 0]
+    yield 'Ctrl-C clears, and a leading space is private', len(r.cmds()), n
+    yield 'exit and Ctrl-D leave', [len(r.drive('idle\n' + x + 'wait 100\nframes\n')) for x in ('type exit\nenter\n', 'key 100 CTRL\n')], [0, 0]
 
-@flesh
 def flesh_completing(r):
     os.makedirs(r.home + '/my dir/inner'); open(r.home + '/unique file.txt', 'w').write('found\n'); open(r.home + '/match-a', 'w'); open(r.home + '/match-b', 'w')
-    r.drive('idle\ntype cat uniq\nkey 9\nwait 500\nenter\nidle\n'); yield 'flesh: Tab finishes a name, and escapes it', (r.cmds()[-1]['input'].strip(), last(r)), ('cat unique\\ file.txt', 'found\n')
-    r.drive('idle\ntype echo mat\nkey 9\nwait 500\nkey 9\nkey 9\nenter\nenter\nidle\n'); yield 'flesh: Tab goes through the choices, and Return takes one', last(r), 'match-b\n'
-    r.drive('idle\ntype gree\nkey 9\nwait 500\ntype x\nenter\nidle\n'); yield "flesh: it knows the user's functions", last(r), 'hi x\n'
-    r.drive('idle\ntype cd my\nkey 9\nwait 500\nenter\nidle\n' + typed('pwd')[5:]); yield 'flesh: and folders', last(r), r.home + '/my dir\n'
+    r.drive('idle\ntype cat uniq\nkey 9\nwait 500\nenter\nidle\n'); yield 'Tab finishes a name, and escapes it', (r.cmds()[-1]['input'].strip(), last(r)), ('cat unique\\ file.txt', 'found\n')
+    r.drive('idle\ntype echo mat\nkey 9\nwait 500\nkey 9\nkey 9\nenter\nenter\nidle\n'); yield 'Tab goes through the choices, and Return takes one', last(r), 'match-b\n'
+    r.drive('idle\ntype gree\nkey 9\nwait 500\ntype x\nenter\nidle\n'); yield "it knows the user's functions", last(r), 'hi x\n'
+    r.drive('idle\ntype cd my\nkey 9\nwait 500\nenter\nidle\n' + typed('pwd')[5:]); yield 'and folders', last(r), r.home + '/my dir\n'
 
-@flesh
 def flesh_drawing(r):
     # Starship's prompt is drawn by an emulator, which must not cover what is typed.
     os.mkdir(r.home + '/bin'); s = r.home + '/bin/starship'; open(s, 'w').write('#!/bin/sh\nprintf "\\nfolder\\n> "\n'); os.chmod(s, 0o755)
     def shot(text): p = r.d + '/p.png'; r.drive(f'idle\nwait 400\ntype {text}\nwait 60\nshot {p}\n'); return open(p, 'rb').read()
     for what in ('its own prompt', 'Starship'):
-        yield f'flesh: what is typed can be seen after {what}', (shot('iiii') == shot('iiii'), shot('iiii') == shot('WWWW')), (True, False)
-        open(r.fish, 'a').write('set -gx PATH ~/bin $PATH\n')
+        yield f'what is typed can be seen after {what}', (shot('iiii') == shot('iiii'), shot('iiii') == shot('WWWW')), (True, False)
+        open(r.rc, 'a').write('set -gx PATH ~/bin $PATH\n')
 
-@flesh
 def flesh_again(r):
     r.drive(typed('cd /usr; pwd', 'cd /tmp') + 'key 63232 OWN\nkey 63232 OWN\nkey 13 OWN\nwait 800\nkey 27\nidle\n' + typed('pwd')[5:])
-    c = r.cmds(); yield 'flesh: running again changes nothing', (len([x for x in c if x.get('again')]), last(r)), (1, '/tmp' + '\n')
-    r.drive(typed('echo one')); open(r.fish, 'a').write('function fresh; echo new; end\n')
-    r.drive('idle\ntype echo "function later; echo newer; end" >> ~/.config/fish/config.fish\nenter\nidle\n' + typed('later')[5:])
-    yield 'flesh: changes to startup files reach the next line', last(r), 'newer\n'
-    r.drive('size 500 500\n' + typed('tput cols; tput lines')); yield 'flesh: a waiting shell learns the size', int(last(r).split()[0]) < 70, True
-    open(r.fish, 'a').write('exit 3\n')
-    f = r.d + '/script'; open(f, 'w').write('wait 1500\nframes\n'); yield 'flesh: startup files that exit do not spin or crash', r.tool('drive', f).returncode, 0
+    c = r.cmds(); yield 'running again changes nothing', (len([x for x in c if x.get('again')]), last(r)), (1, '/tmp' + '\n')
+    r.drive('size 500 500\n' + typed('tput cols; tput lines')); yield 'a waiting runner learns the size', int(last(r).split()[0]) < 70, True
+    open(r.rc, 'a').write('exit 3\n'); r.drive(typed('echo still here')); yield 'a config that exits does no harm', last(r), 'still here\n'
 
-@own
 def own_state(r):
     rc(r, "alias zz='echo from zsh'\nalias ls='ls -d'\nalias odd='echo ${x:-1}'\nexport FROM_ZSH='a b'")
     r.drive(typed('zz 1', 'ls /usr; echo $FROM_ZSH', 'set X 5 "6 7"; set -gx L a b c; function f -a n; echo "f $n $X[2]"; end; abbr -a gs echo git status; cd /usr', 'f 1; count $L $X; sh -c \'echo "$L"\'; pwd',
         'cd bin', 'cd -; pwd', 'pushd /tmp', 'popd; pwd', 'false | true', 'echo $pipestatus; echo $status', 'umask 077', 'umask', 'set -e X; functions -e f', 'echo "[$X]"; f 1', 'odd') + 'type gs now\nenter\nidle\n')
     c = r.cmds(); o = outs(r)
-    yield 'own shell: aliases and variables come from zsh', o[:2], ['from zsh 1\n', '/usr\na b\n']
-    yield 'own shell: variables, lists, functions and the folder carry over', o[3], 'f 1 6 7\n5\na b c\n/usr\n'
-    yield 'own shell: cd -, pushd and popd work across lines', (o[5], o[7]), ('/usr\n', '/usr\n')
-    yield 'own shell: so do $pipestatus and umask', (o[9], o[11]), ('1 0\n0\n', '0077\n')
-    yield 'own shell: and removing things', (o[13].startswith('[]\n'), c[13]['exit']), (True, 127)
-    yield "own shell: an alias it can't read is left out", c[14]['exit'], 127
-    yield 'own shell: an abbreviation turns into what it stands for', (c[15]['input'], o[15]), ('echo git status now', 'git status now\n')
+    yield 'aliases and variables come from zsh', o[:2], ['from zsh 1\n', '/usr\na b\n']
+    yield 'variables, lists, functions and the folder carry over', o[3], 'f 1 6 7\n5\na b c\n/usr\n'
+    yield 'cd -, pushd and popd work across lines', (o[5], o[7]), ('/usr\n', '/usr\n')
+    yield 'so do $pipestatus and umask', (o[9], o[11]), ('1 0\n0\n', '0077\n')
+    yield 'and removing things', (o[13].startswith('[]\n'), c[13]['exit']), (True, 127)
+    yield "an alias it can't read is left out", c[14]['exit'], 127
+    yield 'an abbreviation turns into what it stands for', (c[15]['input'], o[15]), ('echo git status now', 'git status now\n')
     n = len(c); r.drive('idle\ntype set K 1; sleep 20\nenter\nwait 600\nkey 99 CTRL\nidle\n' + typed('echo "[$K]"', 'sleep 0.7 | cat; echo $status', 'sh -c "kill -9 \\$\\$"', 'echo "${x}"', 'vim() { :; }')[5:])
     c = r.cmds()[n:]; o = outs(r)[n:]
-    yield 'own shell: Ctrl-C stops the whole line, which changes nothing', (c[0]['exit'], o[1]), (130, '[]\n')
-    yield 'own shell: a program that is killed is reported', (c[3]['exit'], 'signal 9' in o[3]), (137, True)
-    yield 'own shell: bash is refused with a hint', (c[4]['exit'], 'Nothing was run' in o[4], c[5]['exit']), (2, True, 2)
+    yield 'Ctrl-C stops the whole line, which changes nothing', (c[0]['exit'], o[1]), (130, '[]\n')
+    yield 'a program that is killed is reported', (c[3]['exit'], 'signal 9' in o[3]), (137, True)
+    yield 'bash is refused with a hint', (c[4]['exit'], 'Nothing was run' in o[4], c[5]['exit']), (2, True, 2)
 
-@own
 def own_together(r):
     # Lines that ran at the same time change different things, and the later one wins where they agree.
     r.drive('idle\ntype sleep 1.2; set A slow; set B slow; cd /usr\nenter\nwait 300\nkey 63232 OWN\nkey 98 CTRL\nwait 100\n' + typed('sleep 0.2')[5:] + 'wait 1500\nidle\n' + typed('echo $A $B')[5:])
-    yield 'own shell: a line that ran beside others still adds what it changed', last(r), 'slow slow\n'
+    yield 'a line that ran beside others still adds what it changed', last(r), 'slow slow\n'
 
-@own
 def own_terminals(r):
     # Marrow can take these, and any keys that weren't read, only while the line's process is still there. If it left too
     # soon, a later line could start as if it wanted single keys, and be given what was typed for the prompt.
     r.drive(typed('stty -ixon', 'stty -a', 'kill -9 $fish_pid', 'stty -a', 'stty ixon', 'stty -a')); o = outs(r)
-    yield 'own shell: what stty changes lasts, whatever a line does', ['-ixon' in o[i] for i in (1, 3, 5)], [True, True, False]
-    yield 'own shell: and lines start with ordinary settings', [i for i in (1, 3, 5) if '-icanon' in o[i] or '-echo ' in o[i]], []
+    yield 'what stty changes lasts, whatever a line does', ['-ixon' in o[i] for i in (1, 3, 5)], [True, True, False]
+    yield 'and lines start with ordinary settings', [i for i in (1, 3, 5) if '-icanon' in o[i] or '-echo ' in o[i]], []
 
-@own
 def own_long_input(r):
     # Far more than a terminal takes at once, and the program wants only some of it.
     text = ''.join(f'{i:05} ' for i in range(2000))
     r.drive(f'idle\ntype stty raw -echo; dd bs=1 count=12000 of=got 2>/dev/null; stty sane\nenter\nwait 700\ntype {text}echo rest\nenter\nwait 1500\nidle\n')
-    yield 'own shell: a program gets all of a long input', open(r.home + '/got').read() == text, True
-    yield 'own shell: and what it leaves goes to the prompt', (r.cmds()[-1]['input'], last(r)), ('echo rest', 'rest\n')
+    yield 'a program gets all of a long input', open(r.home + '/got').read() == text, True
+    yield 'and what it leaves goes to the prompt', (r.cmds()[-1]['input'], last(r)), ('echo rest', 'rest\n')
 
-@own
 def own_typing(r):
-    r.drive('idle\ntype for i in 1 2\nenter\ntype echo $i\nenter\ntype end\nenter\nidle\n'); yield 'own shell: Return goes on with an unfinished line', (r.cmds()[-1]['input'], last(r)), ('for i in 1 2\necho $i\nend', '1\n2\n')
+    r.drive('idle\ntype for i in 1 2\nenter\ntype echo $i\nenter\ntype end\nenter\nidle\n'); yield 'Return goes on with an unfinished line', (r.cmds()[-1]['input'], last(r)), ('for i in 1 2\necho $i\nend', '1\n2\n')
     s = r.drive('idle\ntype set P 1; sleep 0.8 | cat; set Q 2\nenter\nwait 400\nkey 122 CTRL\nwait 400\nbadges\n' + typed('echo "[$P$Q]"')[5:] + 'type fg\nenter\nwait 1500\nidle\n' + typed('echo "[$P$Q]"')[5:])
-    o = outs(r); yield 'own shell: a paused line has changed nothing until it ends', ('Paused' in s, o[-2], o[-1]), (True, '[]\n', '[12]\n')
+    o = outs(r); yield 'a paused line has changed nothing until it ends', ('Paused' in s, o[-2], o[-1]), (True, '[]\n', '[12]\n')
     open(r.home + '/ask', 'w').write('read -P "name? " n\necho "hi $n"\n')
-    r.drive('idle\ntype source ask\nenter\nwait 700\ntype me\nenter\nidle\n'); yield 'own shell: a script can ask something', 'hi me' in last(r), True
+    r.drive('idle\ntype source ask\nenter\nwait 700\ntype me\nenter\nidle\n'); yield 'a script can ask something', 'hi me' in last(r), True
     t = time.time(); r.drive(typed('while true; echo a; end | head -2', 'function f; while true; /bin/echo b; end; end; f | cat | head -1', "begin; echo c; sleep 1; echo d; end | /usr/bin/perl -ne 'print time, qq( $_)'"))
     o = outs(r)[-3:]; s = [int(x.split()[0]) for x in o[2].splitlines()]
-    yield 'own shell: a block writes to a program as it goes, and stops with it', (o[:2], s[1] > s[0], time.time() - t < 15), (['a\na\n', 'b\n'], True, True)
+    yield 'a block writes to a program as it goes, and stops with it', (o[:2], s[1] > s[0], time.time() - t < 15), (['a\na\n', 'b\n'], True, True)
 
 def own_like_fish(r):
     """Runs each of fish_lines.txt in real fish and in ours. Messages are our own, so only whether there was one is compared."""
@@ -718,8 +671,8 @@ def own_like_fish(r):
     lines = open(os.path.dirname(os.path.abspath(__file__)) + '/fish_lines.txt').read().split('\n%%\n')
     with ThreadPoolExecutor(4) as ex:
         for l, ours, theirs in ex.map(lambda l: (l, one(l, [BIN, 'flesh', '-c']), one(l, [FISH, '--no-config', '-c'])), lines):
-            if ours != theirs: yield 'own shell: the same as fish: ' + l, ours, theirs
-    yield 'own shell: the lines were compared with fish', len(lines) > 300, True
+            if ours != theirs: yield 'the same as fish: ' + l, ours, theirs
+    yield 'the lines were compared with fish', len(lines) > 300, True
 
 def rc(r, text): open(r.home + '/.zshrc', 'a').write(text + '\n')
 def last(r): return r.out(r.cmds()[-1]).replace('\r', '')
@@ -739,67 +692,6 @@ def no_window(r):
     yield 'no window: a program can question its terminal', '^[[1;3R' in r.out(said[4]), True
     yield 'no window: nothing is left behind', [f for f in os.listdir(r.d) if f.startswith('marrow-')], []
 
-def shell(r):
-    rc(r, 'alias hi="echo hello"')
-    r.drive(typed('hi', "print -r -- 'a;b%c'", 'echo é', 'printf abc', 'nosuchcmd', 'cd /nope', 'echo $((1/0)); echo no', 'tty', 'tty', 'env', '(exit 7)', 'echo $?', 'echo {1..3} |', 'cat'))
-    c = r.cmds(); o = [r.out(x).replace('\r', '') for x in c]
-    yield 'aliases work', o[0], 'hello\n'
-    yield 'command text survives', (c[1]['input'], o[1], c[2]['input'], o[2]), ("print -r -- 'a;b%c'", 'a;b%c\n', 'echo é', 'é\n')
-    yield 'no newline leaves no marker', o[3], 'abc'
-    yield 'errors are worded as usual', o[4:7], ['zsh: command not found: nosuchcmd\n', 'cd: no such file or directory: /nope\n', 'zsh: division by zero\n']
-    yield 'a new terminal each time', (o[7] != o[8], o[7].startswith('/dev/')), (True, True)
-    yield 'secrets are not passed to programs', [l for l in o[9].splitlines() if l.startswith(('MARROW_DIR', 'MARROW_SHELL', 'MARROW_RUN', 'ZDOTDIR', '_mw'))], []
-    yield 'the last status is known', (c[10]['exit'], o[11]), (7, '7\n')
-    yield 'a line can continue on the next', (c[12]['input'], o[12]), ('echo {1..3} |\ncat', '1 2 3\n')
-
-def state(r):
-    r.drive(typed('X=5; export E=out; cd /usr; f() { echo "fn $1" }; alias g="echo aliased"; setopt extended_glob; IFS=:; a=("" "x y")', 'umask 027; ulimit -n 200; pushd /tmp >/dev/null', 'unset nothing; false',
-        'echo "$? $X $PWD ${#a} ${(q)IFS} $(umask) $(ulimit -n) ${options[extendedglob]}"; f x; g y; sh -c "echo \\$E"; dirs', 'unset X; unalias g; unfunction f', 'echo "${X-gone} $+functions[f] $+aliases[g]"', 'stty -ixon intr "^X"', 'stty -a', 'stty intr "^C"'))
-    c = r.cmds(); yield 'state carries over', r.out(c[3]).replace('\r', ''), '1 5 /tmp 2 : 027 200 on\nfn x\naliased y\nout\n/tmp /usr\n'
-    yield 'and so does removing it', r.out(c[5]), 'gone 0 0\r\n'
-    rc(r, 'typeset -gi N=0; typeset -gH HID=a; typeset -T TT tt; count() { (( N++ )); REPLY=r$N; HID=h$N; tt+=($N) }; precmd_functions+=(count)')
-    n = len(c); r.drive(typed('echo $N $REPLY $HID $TT', 'N=10 HID=mine', 'echo $N $HID $TT', 'unset HID; line=$(printf "a\\nb"); typeset -Z 4 z=7', 'echo "$line" $z ${HID-none}')); d = r.cmds()[n:]
-    yield 'variables that change at every prompt are right', [r.out(d[i]).replace('\r', '') for i in (0, 2, 4)], ['1 r1 h1 1\n', '11 h11 1:2:11\n', 'a\nb 0007 h13\n']
-    yield 'stty settings carry over', ('intr = ^X' in r.out(c[7]), '-ixon' in r.out(c[7])), (True, True)
-
-def traps(r):
-    r.drive(typed("trap 'echo got\necho \"it'\\''s\"' USR1; TRAPUSR2() { echo fn }", 'kill -USR1 $$; kill -USR2 $$; echo after', 'trap - USR1; unfunction TRAPUSR2', 'trap; echo none', "trap 'echo bye' EXIT; trap 'echo err' ZERR", 'false').replace('got\n', 'got\nenter\ntype '))
-    c = r.cmds(); o = [r.out(x).replace('\r', '') for x in c]
-    yield 'traps carry over', o[1], "got\nit's\nfn\nafter\n"
-    yield 'and can be removed', o[3], 'none\n'
-
-def programs(r):
-    # A line that only starts programs is not compared afterwards. These look like that, but aren't.
-    rc(r, 'alias go="cd /usr"; alias two="true; w=1"; alias -g SET="| read v"; f() { x=1 }; cat() { y=1 }; setopt auto_cd')
-    r.drive(typed('/bin/ls /', 'go', 'pwd', '/bin/ls -d / SET', 'f', 'cat', 'two', 'echo $v $x $y $w', '/bin', 'pwd'))
-    c = r.cmds(); o = [r.out(x).replace('\r', '') for x in c]
-    yield 'only lines that surely change nothing are skipped', (o[2], o[7], o[9]), ('/usr\n', '/ 1 1 1\n', '/bin\n')
-
-def skipped(r):
-    # The prompt shell sends only what a program could notice, and the rest with the next line that needs it.
-    log = r.d + '/log'
-    rc(r, """typeset -gi N=0; hook() { (( N++ )); (( N == 3 )) && { export SEEN=yes; umask 027 }; (( N == 5 )) && { ls() { echo "function $*" }; alias pwdx='/bin/echo alias' }; (( N == 7 )) && cd /usr; hid=$N }; precmd_functions+=(hook)""")
-    r.drive(typed('/usr/bin/env', '/bin/echo 2', "/usr/bin/env", '/bin/sh -c umask', 'ls a', 'pwdx b', '/bin/pwd', 'echo $N $hid'))
-    c = r.cmds(); o = [r.out(x).replace('\r', '') for x in c]
-    yield 'programs see what a hook exported, at once', ('SEEN=yes' in o[0], 'SEEN=yes' in o[2], o[3]), (False, True, '0027\n')
-    yield 'and hooks can change what a word means', o[4:7], ['function a\n', 'alias b\n', '/usr\n']
-    yield 'other changes arrive when needed', o[7], '8 8\n'
-
-def skipped_late(r):
-    # Changes that arrive while the user edits must survive lines that skip the comparison.
-    r.drive('idle\n' + lines('sleep 0.4; v=late; g() { echo "g $v" }; hash -d far=/usr') + 'prompt\nwait 900\n' + typed('/bin/echo a', '/bin/echo b', 'w=1', '/bin/echo c', 'g; echo $w ~far')[5:])
-    yield 'late changes survive lines that skip the comparison', last(r), 'g late\n1 /usr\n'
-
-def many(r):
-    # More than enough for the saved changes to be replaced by one file: see engine/session.blood.
-    r.drive(typed('n=0; keep=yes') + ''.join('type n=$((n+1))\nenter\n' for _ in range(95)) + 'wait 3000\n' + typed('echo $n $keep', f'ls {r.d}/marrow-*/ | wc -l'))
-    c = r.cmds(); yield 'state lasts through many commands', r.out(c[-2]), '95 yes\r\n'
-    yield 'and old files are cleared away', int(r.out(c[-1])) < 70, True
-
-def crash(r):
-    r.drive(typed('x=before', 'x=lost; kill -KILL $$', 'echo $x $?', 'exec sh -c "kill -SEGV \\$$"', 'echo $x'))
-    c = r.cmds(); yield 'a crash costs one command', ([x['exit'] for x in c], r.out(c[2]), r.out(c[4])), ([0, 137, 0, 139, 0], 'before 137\r\n', 'before\r\n')
-
 def early(r):
     r.drive('idle\ntype sleep 20\nenter\nkey 99 CTRL\nidle\n' * 4 + ('type cat\nenter\ntype typed\nenter\nwait 400\nkey 100 CTRL\nidle\n' if CTRL == 1 else typed('echo typed; echo typed')) + 'type sleep 0.3\nenter\ntype echo half\nwait 700\ntype -way\nenter\nidle\n')
     c = r.cmds(); yield 'Ctrl-C straight after Return still works', [x['exit'] for x in c[:4]], [130] * 4
@@ -811,60 +703,132 @@ def paused(r):
     r.drive('idle\ntype sleep 30\nenter\nwait 300\nkey 122 CTRL\nidle\n' + typed('echo after'))
     c = r.cmds(); yield 'Ctrl-Z gives the prompt back', (c[0]['exit'] in (146, 148), r.out(c[1])), (True, 'after\r\n')
 
-def hooks(r):
-    log = r.d + '/log'
-    rc(r, f'HISTFILE={r.home}/hist HISTSIZE=99 SAVEHIST=99\nsetopt inc_append_history\npreexec() {{ echo "pre $1" >> {log} }}\nprecmd() {{ echo "post $?" >> {log} }}\nzshexit() {{ echo "bye $v" >> {log} }}\nchpwd() {{ export AT=$PWD }}')
-    r.drive('idle\ntype v=1; false\nenter\nidle\ntype cd /usr\nenter\nidle\ntype echo $AT\nenter\nidle\ntype v=2; exit 3\nenter\nwait 3000\n')
-    yield 'the user\'s hooks run once for each line', open(log).read(), 'post 0\npre v=1; false\npost 1\npre cd /usr\npost 0\npre echo $AT\npost 0\npre v=2; exit 3\nbye 2\n'
-    c = r.cmds(); yield 'and can change what commands see', r.out(c[2]), '/usr\r\n'
-    yield 'exit reports its code', (c[3]['exit'], c[3]['state']), (3, 'Finished')
-    yield 'history has just what was typed', open(r.home + '/hist').read().splitlines(), ['v=1; false', 'cd /usr', 'echo $AT', 'v=2; exit 3']
+# What the shell knows, and what a line can ask of Marrow
+def rans(c): return [(x['args'], x['exit']) for x in c['ran']]
+def knows(r):
+    git(r.home); open(r.rc, 'a').write("alias gs 'git status'\nset -gx TOKEN hunter2\n")
+    s = r.drive(typed("sh -c 'exit 3' | cat", 'set -gx FOO bar; cd /usr', 'gs', 'echo $TOKEN | cat; /bin/echo $TOKEN', 'set -e FOO; function f; end; true') + f'shot {r.d}/p.png\n')
+    c = r.cmds(); yield 'each part of a pipe is known', rans(c[0]), [(['sh', '-c', 'exit 3'], 3), (['cat'], 0)]
+    yield 'and what a line changed', c[1]['effects'], [{'what': 'set', 'name': 'FOO'}, {'what': 'moved to', 'name': '/usr'}]
+    yield 'and what an alias ran', rans(c[2]), [(['git', 'status'], 128)]
+    yield 'a value that was not typed is not saved', (rans(c[3]), 'hunter2' in open(r.store + '/commands.jsonl').read()), ([(['echo', '…'], 0), (['cat'], 0), (['/bin/echo', '…'], 0)], False)
+    yield 'what went is known too', c[4]['effects'], [{'what': 'unset', 'name': 'FOO'}, {'what': 'defined', 'name': 'f'}]
+    r.drive(typed('for i in (seq 60); true; /usr/bin/true; end', 'sleep 0 &')); c = r.cmds()
+    yield 'only so many are kept', (len(c[5]['ran']), c[5]['more']), (50, True)
+    yield 'one left running says so', c[6]['ran'][0]['behind'], True
 
-def widgets(r):
-    log = r.d + '/log'
-    rc(r, f'zle-line-init() {{ echo "mine $WIDGET" >> {log} }}; zle -N zle-line-init\nlater() {{ autoload -Uz add-zle-hook-widget; other() {{ echo other >> {log} }}; add-zle-hook-widget line-init other; zle -K main }}; zle -N later; bindkey "^G" later')
-    r.drive('idle\nkey 103 CTRL\n' + typed('echo a', 'zle -lL zle-line-init | cat', 'echo b'))
-    c = r.cmds(); yield "the user's line-init widget still runs, even if a plugin wraps it late", open(log).read().split('\n')[:7], ['mine zle-line-init', 'mine zle-line-init', 'other', 'mine zle-line-init', 'other', 'mine zle-line-init', 'other']
-    yield 'and commands see no wrapper of ours', r.out(c[1]), 'zle -N zle-line-init azhw:zle-line-init\r\n'
+def talks(r):
+    r.drive('idle\n' + lines("sh -c 'sleep 1.2; exit 4'", wait='wait 200\n') + 'key 98 OWN\nwait 50\n' + lines('jobs', wait='wait 300\n') + lines('wait %1; echo ended $status') + 'idle\n' + typed('jobs; echo none $status')[5:])
+    c = by(r); yield 'jobs lists other lines', r.out(c['jobs']), "%1\trunning\tsh -c 'sleep 1.2; exit 4'\r\n"
+    yield 'wait waits for one, and says how it ended', r.out(c['wait %1; echo ended $status']), 'ended 4\r\n'
+    yield 'and then there are none', last(r), 'none 1\n'
+    t = time.time(); r.drive(typed('sleep 0.7 &', 'jobs; wait; echo waited')); o = last(r)
+    yield 'a program left by an earlier line counts', (o.split('\t')[1:2], o.split('\n')[-2]), (['in the background'], 'waited')
+    r.drive(typed('wait %7', 'fg %7; echo $status')); c = r.cmds(); yield 'a wrong name is an error', (c[-2]['exit'], last(r).split('\n')[-2]), (127, '1')
+    r.drive('idle\n' + lines('sleep 30', wait='wait 200\n') + 'key 98 OWN\nwait 50\n' + lines('wait; echo no', wait='wait 300\n') + 'key 99 CTRL\nwait 300\n' + 'type echo free\nkey 13 OWN\nwait 500\n' + f'key 119 OWN\nwait 50\n' * 2 + 'wait 500\n')
+    c = r.cmds(); yield 'Ctrl-C ends a wait, and not what it waits for', ([x['exit'] for x in c if x['input'] == 'wait; echo no'], last_of(r, 'echo free')), ([130], 'free\n')
 
-def asks(r):
-    rc(r, 'read -k1 "?update? " a; print; ask() { read -k1 "?again? " b; print; precmd_functions=(${precmd_functions:#ask}) }; ask2() { precmd_functions+=(ask) }')
-    r.drive('wait 500\ntype y\nidle\n' + typed('echo $a') + 'type ask2\nenter\nwait 200\ntype z\nidle\n' + typed('echo $b'))
-    c = r.cmds(); yield 'the user\'s setup can ask questions', (r.out(c[0]), r.out(c[2])), ('y\r\n', 'z\r\n')
+def last_of(r, line): return r.out([x for x in r.cmds() if x['input'] == line][-1]).replace('\r\n', '\n')
 
-# Marrow's own code in the shell has to work whatever the user sets. Above all, the prompt shell must
-# never run a line itself, so each line also says which shell ran it.
-def odd(name, *sets):
-    def options(r):
-        for x in sets:
-            shutil.rmtree(r.store, ignore_errors=True)
-            r.drive(typed(x, 'echo a >&2', 'cd /usr', 'false', 'echo $? $PWD ${MARROW_ID:+runner}'), 20)
-            c = r.cmds(); trace = '+/bin/zsh:1> ' if x == 'set -x' else None
-            want = ['a\n', '1 /usr runner\n']
-            if trace: want = [f'{trace}echo {w}{w}' for w in want]
-            yield f'works after: {x}', [r.out(c[i]).replace('\r', '') for i in (1, 4)] if len(c) == 5 else c, want
-    options.__name__ = name
-    return options
-odd1 = odd('odd1', 'setopt noclobber no_unset err_return', 'setopt ksh_arrays sh_word_split glob_subst', 'setopt local_traps local_options', 'emulate ksh')
-odd2 = odd('odd2', 'emulate sh', 'set -x', 'umask 777', 'setopt ignore_close_braces ignore_braces')
-odd3 = odd('odd3', 'setopt correct_all vi no_aliases csh_junkie_quotes', 'IFS=";d0"', 'print() { echo mine }; read() { echo mine }; kill() { echo mine }', 'alias print=nope read=nope setopt=nope return=nope')
+def fronts(r):
+    r.drive('idle\n' + lines("sh -c 'echo $$ > pid; kill -STOP $$; echo back; exit 5'", wait='wait 500\n') + lines('jobs', wait='wait 300\n') + lines('fg %1; echo then $status', wait='wait 900\n') + 'idle\n')
+    c = by(r); yield 'a paused line is listed', r.out(c['jobs']).split('\t')[:2], ['%1', 'paused']
+    yield 'fg in a line goes on with it, and waits', (r.out(c['fg %1; echo then $status']).replace('\r\n', '\n'), r.out(r.cmds()[0]), r.cmds()[0]['exit']), ('then 5\n', 'back\r\n', 5)
+
+def names(r):
+    r.drive(typed('echo first', 'echo second', 'out --list')); rows = [x.split('\t') for x in last(r).splitlines()]
+    yield 'results have names', ([x[1:] for x in rows], all(x[0].startswith('@') and len(x[0]) == 5 for x in rows)), ([['1', 'echo second'], ['2', 'echo first']], True)
+    first = rows[1][0]; r.drive(typed('echo third', f'out {first}', f'out {first} | wc -l', 'out 4', ' echo hidden', 'out 1 | cat', 'out @0', 'out 99; echo $status')); c = r.cmds()
+    yield 'a name lasts', last_of(r, f'out {first}'), 'first\n'
+    yield 'and pipes', last_of(r, f'out {first} | wc -l').strip(), '1'
+    yield 'a private result can be used while its window is open', last_of(r, 'out 1 | cat'), 'hidden\n'
+    yield 'a name that is too short is refused', (c[-2]['exit'], last(r).splitlines()[-1]), (1, '1')
+    yield 'the program knows names too', r.tool('out', first).stdout, 'first\n'
+    yield 'and refuses what it does not know', r.tool('out', '--nope').returncode, 2
+
+def piped(r):
+    t = "test -t 0 && echo in; test -t 1 && echo out; test -t 2 && echo err; echo bad >&2; echo end"
+    r.drive(typed(f"sh -c '{t}'", f"piped sh -c '{t}'", 'out --errors', 'out --output 2', 'out --errors 4', "piped sh -c 'echo e >&2; exit 7' | cat; echo $pipestatus", 'function two; echo a; sh -c "echo b >&2"; end; piped two', 'piped echo x > f; cat f', 'piped seq 200000 | tail -1', 'piped', 'piped seq 30000 > /dev/null; piped seq 30000')); c = r.cmds()
+    yield 'the terminal is the usual', r.out(c[0]).split(), ['in', 'out', 'err', 'bad', 'end']
+    yield 'piped takes it away', sorted(r.out(c[1]).split()), ['bad', 'end']
+    yield 'and keeps errors apart', (r.out(c[2]), r.out(c[3])), ('bad\r\n', 'end\r\n')
+    yield 'out says when they were not', (c[4]['exit'], 'kept apart' in r.out(c[4])), (1, True)
+    yield 'it works in a pipe', r.out(c[5]).split('\r\n')[-2], '7 0'
+    yield 'and for a function', sorted(r.out(c[6]).split()), ['a', 'b']
+    yield 'and with a redirect', r.out(c[7]), 'x\r\n'
+    yield 'and for a lot', (r.out(c[8]), len(r.out(c[10]).split())), ('200000\r\n', 30000)
+    yield 'alone it is a mistake', c[9]['exit'], 2
+    t0 = time.time(); r.drive('idle\n' + lines('piped sleep 20', wait='wait 400\n') + 'key 99 CTRL\nidle\n'); yield 'Ctrl-C stops it', (r.cmds()[-1]['exit'], time.time() - t0 < 8), (130, True)
+
+def tables(r):
+    open(r.rc, 'a').write("alias gs 'git status'\n")
+    git(r.home + '/real'); open(r.home + '/real/a b.txt', 'w')
+    r.drive(typed('cd real; gs', "out --json", 'out --bundle 2', 'echo hi', 'out --json')); c = r.cmds()
+    j = json.loads(r.out(c[1])); yield 'git status is a table, by any name', (j['title'], [f['name'] for f in j['schema']['fields']], j['data']), ('main', ['group', 'change', 'path'], [{'group': 'untracked', 'change': 'new', 'path': 'a b.txt'}])
+    b = json.loads(r.out(c[2]).replace('\r\n', '\n'))['data']; yield 'and always text too', (sorted(b), b['text/plain'].startswith('On branch main')), (['application/vnd.dataresource+json', 'text/plain'], True)
+    yield 'other results have no table', c[4]['exit'], 1
+
+def alone(r):
+    r.env['MARROW_FISH'] = ''; git(r.home); os.makedirs(r.home + '/.git/refs/heads/feat'); open(r.home + '/.git/refs/heads/feat/login', 'w').write('x'); open(r.home + '/.git/packed-refs', 'w').write('# pack-refs\n0123 refs/heads/packed-one\n')
+    os.mkdir(r.home + '/somewhere'); open(r.home + '/something', 'w')
+    def tab(text): r.drive(f'idle\ntype {text}\nkey 9\nwait 150\nenter\nidle\n'); return r.cmds()[-1]['input'].strip()
+    yield 'without fish, Tab knows programs', tab('tru true; whoam'), 'tru true; whoami'
+    yield 'and builtins', tab('conta'), 'contains'
+    yield 'and git', tab('echo x; git cherry-'), 'echo x; git cherry-pick'
+    yield 'and branches', (tab('git switch fe'), tab('git switch pack')), ('git switch feat/login', 'git switch packed-one')
+    r.drive(typed('echo --colour-scheme x')); yield 'and what earlier lines used', tab('echo --col'), 'echo --colour-scheme'
+    yield 'and only folders after cd', tab('cd some'), 'cd somewhere/'
+
+def folders(r):
+    # Stand-ins that keep their state in a variable, as the real ones do.
+    os.makedirs(r.home + '/bin'); os.makedirs(r.home + '/p/sub'); open(r.home + '/p/mise.toml', 'w').write('1'); os.mkdir(r.home + '/q'); open(r.home + '/q/.envrc', 'w').write('1')
+    def tool(name, text): open(f'{r.home}/bin/{name}', 'w').write('#!/bin/sh\necho run >> ~/' + name + '.log\n' + text); os.chmod(f'{r.home}/bin/{name}', 0o755)
+    tool('mise', 'case $PWD in */home/p*) echo "set -gx TOOL (cat ~/p/mise.toml)";; *) echo "set -e TOOL";; esac\n')
+    tool('direnv', 'case $PWD in */home/q*) echo "set -gx DIRENV_DIR q;set -gx ENVRC yes;";; *) echo "set -e DIRENV_DIR;set -e ENVRC;";; esac\n')
+    open(r.rc, 'a').write('set -gx PATH ~/bin $PATH\nset -gx MISE_SHELL zsh\n')
+    r.drive(typed('echo "a$TOOL"', 'cd p; echo "b$TOOL"', 'cd sub; echo "c$TOOL"', 'echo 2 > ../mise.toml', 'echo "d$TOOL"', 'cd ~/q; echo "e$TOOL$ENVRC"', 'cd ..; echo "f$TOOL$ENVRC"'))
+    c = r.cmds(); yield 'tools follow the folder, within a line too', [r.out(x).strip() for x in c], ['a', 'b1', 'c1', '', 'd2', 'eyes', 'f']
+    yield 'and only run when something changed', (len(open(r.home + '/mise.log').readlines()), len(open(r.home + '/direnv.log').readlines())), (4, 2)
+    yield 'the line does not claim their changes', c[1]['effects'], [{'what': 'moved to', 'name': r.home + '/p'}]
+
+def startup(r):
+    open(r.rc, 'a').write('set -gx BEFORE yes\nif true\n'); s = r.drive('idle\nwait 300\nbadges\nkey 63232 OWN\nselected\nkey 99 OWN\ncopied\n' + typed('echo on')[5:])
+    yield 'a mistake in the settings is shown', ('Starting up' in s, 'config.flesh' in s, last(r)), (True, True, 'on\n')
+    yield 'and is not saved', [x['input'] for x in r.cmds()], ['echo on']
+    open(r.rc, 'w').write('set -gx PATH /usr/bin /bin\nset -gx AFTER yes\n'); open(r.home + '/.zshrc', 'w').write('echo my trouble >&2\nexit 1\n')
+    s = r.drive('idle\nwait 300\nkey 63232 OWN\nkey 99 OWN\ncopied\n' + typed('echo $AFTER')[5:]); yield 'so is a shell that says nothing, and the settings still run', ('my trouble' in s, last(r)), (True, 'yes\n')
+
+def slow_start(r):
+    open(r.home + '/.zshrc', 'w').write('sleep 60\n'); open(r.rc, 'a').write('set -gx AFTER yes\n')
+    s = r.drive('wait 8600\nidle\nkey 63232 OWN\nkey 99 OWN\ncopied\n' + typed('echo $AFTER')[5:]); yield 'a shell that never starts is given up on', ('more than 8 seconds' in s, last(r)), (True, 'yes\n')
+
+def updated(r):
+    # Another version of Marrow takes this one's place while its window is open.
+    bin = r.d + '/marrow'; shutil.copy(BIN, bin); new = r.d + '/new'
+    open(new, 'w').write('#!/bin/sh\nread key < "$MARROW_DIR/go.$MARROW_RUN"\nprintf "\\033]7133;%s;ready;999\\a" "$key" > /dev/tty\nsleep 9\n'); os.chmod(new, 0o755)
+    f = r.d + '/s'; open(f, 'w').write(f'idle\ntype mv {new} {bin}\nenter\nidle\n' + ''.join(f'type echo {i}\nenter\nidle\nwait 200\n' for i in range(4)))
+    p = subprocess.run([bin, 'drive', f], env=r.env, cwd=r.home, capture_output=True, text=True, timeout=40); c = r.cmds()
+    yield 'waiting runners are still used', [r.out(x).strip() for x in c[1:3]], ['0', '1']
+    yield 'and then lines are refused, not misread', (p.returncode, c[-1]['exit'], len(c)), (0, 127, 5)
 
 def go(t):
-    r = Run()
-    try: return t.__name__, list(t(r))
-    except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')]
+    r = Run(); at = time.time()
+    try: return t.__name__, list(t(r)), time.time() - at
+    except Exception as e: return t.__name__, [(t.__name__ + ' ran', f'{type(e).__name__}: {e}', 'no error')], time.time() - at
     finally: r.done()
 
-fleshed = [flesh_lines, flesh_state, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again] if FISH else []
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
-if not FISH: print('skipped: flesh in fish, which needs fish')
-owned = [own_state, own_together, own_terminals, own_long_input, own_typing, own(leaves, 'own_leaves'), own(aside, 'own_aside'), own(counts, 'own_counts'), own(newest, 'own_newest'), own(beneath, 'own_beneath'), own(run_now, 'own_run_now')] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
-tests = fleshed + owned + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+if not FISH4: print('skipped: comparing with fish, which needs fish 4')
+tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, early, paused]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
-with ThreadPoolExecutor(3) as ex:
-    for name, checks in ex.map(go, tests):
+# Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.
+slow = ['run_now', 'undoes', 'finding', 'leaving', 'inline', 'queued', 'counts', 'beside', 'asks_later', 'commands']
+tests.sort(key=lambda t: slow.index(t.__name__) if t.__name__ in slow else 99)
+with ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as ex:
+    for name, checks, took in ex.map(go, tests):
+        if os.environ.get('MARROW_TEST_TIMES'): print(f'time  {took:5.1f} {name}')
         for what, got, want in checks:
             n += 1; ok = got == want; bad += not ok
-            print(('ok    ' if ok else 'FAIL  ') + what + ('' if ok else f'\n      got  {got!r}\n      want {want!r}'))
+            print(('ok    ' if ok else f'FAIL  {name}: ') + what + ('' if ok else f'\n      got  {got!r}\n      want {want!r}'))
 print(f'{n - bad} of {n} passed'); sys.exit(bad > 0)

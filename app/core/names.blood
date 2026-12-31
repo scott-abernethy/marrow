@@ -1,0 +1,70 @@
+/// Names for results. `out 3` counts back, so it means something else after the next command. A name such as
+/// `@k3fa` always means the same result.
+namespace core
+
+priv const LETTERS: str = "0123456789abcdefghjkmnpqrstvwxyz"
+priv const WHOLE: u64 = 8
+priv const SHORT: u64 = 4
+
+/// The whole name of a result, without the "@". It is worked out from the id, so it needn't be saved.
+pub fn name_of(id: str) -> str {
+    // FNV-1a.
+    let h: u64 = 14695981039346656037
+    for b in std.bytes.of_str(id) { h = mixed(h ^ b.to_u64()) }
+    h = h ^ (h >> 32)
+    let out = ""
+    for _ in 0..WHOLE {
+        let i = h % 32
+        out.push(LETTERS[i..i + 1])
+        h = h / 32
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn mixed(h: u64) -> u64 { h * 1099511628211 }
+
+/// As much of the name as it takes to tell it from the others.
+pub fn short_name(rs: [Record], id: str) -> str {
+    let name = name_of(id)
+    let n = SHORT
+    for r in rs {
+        if r.id == id { continue }
+        let other = name_of(r.id)
+        while n < WHOLE && other[0..n] == name[0..n] { n += 1 }
+    }
+    "@${name[0..n]}"
+}
+
+pub enum Found { One(u64), Problem(str) }
+
+/// Finds a saved result: "3" counts back from the latest, "@k3fa" is a name, and anything else is an id. `me`
+/// is the command that asks, which doesn't count.
+pub fn find_result(rs: [Record], want: str, me: str) -> Found {
+    if want.starts_with("@") {
+        let name = std.text.lower(want[1..want.len()])
+        if name.len() < SHORT { return .Problem("a name has at least $SHORT letters after the @") }
+        let hits: Vec<u64> = []
+        for i in 0..rs.len() { if name_of(rs[i].id).starts_with(name) { hits.push(i) } }
+        if hits.is_empty() { return .Problem("no saved result for $want") }
+        if hits.len() > 1 { return .Problem("$want could be ${short_name(rs, rs[hits[0]].id)} or ${short_name(rs, rs[hits[1]].id)}") }
+        return .One(hits[0])
+    }
+    let back = if want.len() < 6 { std.num.parse_u64(want) ?? 0 } else { 0 }
+    let i = rs.len()
+    let seen: u64 = 0
+    while i > 0 {
+        i -= 1
+        let r = rs[i]
+        if r.id == want { return .One(i) }
+        // An agent's commands don't count, nor does running one again.
+        if r.source != .You || r.id == me || !r.again.is_empty() || r.state == .Running { continue }
+        seen += 1
+        if back == 0 || seen != back { continue }
+        // A number means a card, so use what the card shows: its latest run.
+        let at = i
+        for j in i + 1..rs.len() { if rs[j].again == r.id && rs[j].id != me && rs[j].state == .Finished { at = j } }
+        return .One(at)
+    }
+    .Problem("no saved result for $want")
+}

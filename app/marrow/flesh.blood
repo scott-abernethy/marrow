@@ -1,7 +1,5 @@
 /// flesh: Marrow's own prompt. It edits the line, and no shell is involved until Return is pressed. The
-/// engine then runs it: see engine/lines.blood. docs/own-prompt.md explains the design.
-///
-/// The rest of Marrow sees flesh as the prompt shell's terminal, with no terminal behind it.
+/// engine then runs it: see engine/lines.blood. docs/flesh-shell.md explains the design.
 namespace marrow
 priv const MAX_CHOICES: u64 = 8
 
@@ -32,7 +30,6 @@ pub struct Edit {
 
 /// Deals with keys that arrived as bytes, and with helpers. Called each time round the loop, before the engine's turn.
 fn App.flesh_tend(mut app: App, now: u64) needs { engine.Native, std.sys.Fs, std.sys.Clock } {
-    if !app.eng.flesh.on { return }
     app.flesh_drain()
     app.flesh_helpers()
     if std.mem.replace(mut app.eng.flesh.stale, false) { app.flesh_look() }
@@ -63,14 +60,12 @@ priv fn App.flesh_expand(mut app: App) {
 
 /// Runs what has been typed, or queues it if something is running.
 fn App.flesh_enter(mut app: App) needs { engine.Native, std.sys.Fs, std.sys.Clock } {
-    if app.eng.flesh.own {
-        app.flesh_expand()
-        // A line that isn't finished goes on, as in fish.
-        if app.edit.line.at == app.edit.line.text.len() && unfinished(app.edit.line.text) {
-            app.flesh_insert("\n")
-            app.eng.hurry = false
-            return
-        }
+    app.flesh_expand()
+    // A line that isn't finished goes on, as in fish.
+    if app.edit.line.at == app.edit.line.text.len() && unfinished(app.edit.line.text) {
+        app.flesh_insert("\n")
+        app.eng.hurry = false
+        return
     }
     let input = app.edit.line.text.clone()
     app.edit.line.clear()
@@ -231,7 +226,7 @@ fn App.flesh_event(mut app: App, ev: ui.engine.HostEvent, text: str) needs { eng
     }
     if ev.a == ui.engine.HOST_KEY_ESCAPE { return }
     if ev.a == ui.engine.HOST_KEY_SPACE && !m.ctrl && !m.super_key {
-        if app.eng.flesh.own { app.flesh_expand() }
+        app.flesh_expand()
         app.flesh_insert(" ")
         return
     }
@@ -346,22 +341,21 @@ fn App.flesh_point(mut app: App, x: f32, y: f32, extend: bool) -> bool {
     true
 }
 
-// Completion, which fish does. It knows the user's functions, and what most programs accept.
+// Completion. If fish is installed it does most of this, because it knows what most programs accept. Otherwise
+// complete.blood does what it can.
 
 /// Offers ways to finish the word before the cursor.
 priv fn App.flesh_complete(mut app: App) needs { engine.Native, std.sys.Fs } {
     if app.edit.asked is .Some(_) { return }
     let l = app.edit.line
     let upto = l.text[0..l.at].clone()
-    if app.eng.flesh.own {
-        app.flesh_mine(upto)
-        if app.eng.flesh.fish.is_empty() {
-            let (from, word) = core.word_before(l.text, l.at)
-            app.edit.from = from
-            let mine = std.mem.replace(mut app.edit.mine, [])
-            app.flesh_offer(move mine, word)
-            return
-        }
+    app.flesh_mine(upto)
+    if app.eng.flesh.fish.is_empty() {
+        let (from, word) = core.word_before(l.text, l.at)
+        app.edit.from = from
+        let mine = std.mem.replace(mut app.edit.mine, [])
+        app.flesh_offer(move mine, word)
+        return
     }
     // Anyone on this computer can see a program's arguments, but only the user can see its variables.
     let env = app.eng.flesh_vars()
@@ -369,34 +363,6 @@ priv fn App.flesh_complete(mut app: App) needs { engine.Native, std.sys.Fs } {
     if app.eng.flesh_help("offers", [app.eng.flesh.fish.clone(), "-c", "set -l t $$MARROW_TYPED; set -e MARROW_TYPED; complete -C $$t"], env) is .Some(h) {
         app.edit.asked = .Some(engine.Helper { about: upto, ..h })
     }
-}
-
-/// What fish doesn't know: this session's functions and variables. Without fish, files too.
-priv fn App.flesh_mine(mut app: App, upto: str) needs { std.sys.Fs } {
-    let out: Vec<Choice> = []
-    let (from, word) = core.word_before(upto, upto.len())
-    let before = upto[0..std.num.min(from, upto.len())].trim()
-    let s = app.eng.flesh.mind
-    if word.starts_with("$$") {
-        let names = s.vars.keys()
-        names.sort()
-        for n in names { out.push(Choice { text: "$$$n", note: "" }) }
-    } else if before.is_empty() || before.ends_with("|") || before.ends_with(";") || before.ends_with("&") {
-        let names = s.funcs.keys()
-        names.sort()
-        for n in names { out.push(Choice { text: n.clone(), note: if s.funcs.lookup(n) is .Some(f) { f.about } else { "" } }) }
-    }
-    if app.eng.flesh.fish.is_empty() {
-        let cut: u64 = 0
-        for i in 0..word.len() { if word.byte(i) == 47 { cut = i + 1 } }
-        let dir = word[0..cut].clone()
-        let place = if dir.starts_with("/") { dir.clone() } else if dir.starts_with("~/") { "${app.eng.home}${dir[1..dir.len()]}" } else { "${app.eng.here}/$dir" }
-        for e in std.sys.Fs.list(place) ?? [] {
-            if e.name.starts_with(".") && !word[cut..word.len()].starts_with(".") { continue }
-            out.push(Choice { text: "$dir${e.name}${if e.kind is .Dir { "/" } else { "" }}", note: "" })
-        }
-    }
-    app.edit.mine = out
 }
 
 /// Shows what can finish the word, or finishes it if there is only one way.
@@ -430,7 +396,7 @@ priv fn App.flesh_choose(mut app: App, text: str, whole: bool) {
 
 /// Asks Starship for its prompt, if it is installed and something it shows may have changed.
 fn App.flesh_look(mut app: App) needs { engine.Native, std.sys.Fs } {
-    if app.eng.flesh.base.is_empty() || app.edit.looks is .Some(_) { return }
+    if app.eng.flesh.starts is .Some(_) || app.edit.looks is .Some(_) { return }
     let env = app.eng.flesh_vars()
     let about = "${app.eng.here}|${app.eng.session.last}|${app.eng.session.count}|${app.eng.cols}"
     if about == app.edit.look_for { return }

@@ -12,7 +12,7 @@ mise run start
 
 Press Cmd-K (Ctrl-Shift-K on Linux) to see what you can do and the key for it.
 
-See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, and uses your own zsh setup. `mise run test` runs every test.
+See [setup](install.md) for a new computer. You type lines in [flesh](flesh-shell.md), a shell with a language like fish's, with the aliases and exported variables of your usual shell. `mise run test` runs every test.
 
 | Mac | Linux | What they do |
 |---|---|---|
@@ -65,7 +65,20 @@ The prompt stays at the bottom of the window. Under it are its folder, the git b
 
 **Running** and **Background**, at the top of the window, count the commands that are still going, wherever they are in the list. Click one to [search](#search) only those, with their latest output and buttons. Click a command, or press Return, to go to its place in the full list. A search, or an offer to undo a deletion, covers the counts for as long as it is there.
 
-`out` prints the last result and `out 3` prints the third most recent, so `out | grep error` works.
+## Use a result again
+
+`out` prints the last result, so `out | grep error` works.
+
+| Command | What it prints |
+|---|---|
+| `out 3` | The third most recent result. After your next command, that is `out 4` |
+| `out @k3fa` | The result with that name, which never changes. Pipe on a card types it for you |
+| `out --list` | The names and numbers of the last 20 |
+| `out --json` | The result as a table. So far only `git status` has one |
+| `out --bundle` | Every form of the result, labelled by type, as Jupyter does |
+| `out --errors`, `out --output` | One or the other, for something [run with `piped`](flesh-shell.md#pipes-instead-of-a-terminal) |
+
+`marrow out` does the same from a script or another shell, for results that were saved.
 
 ## Keep typing while a command runs
 
@@ -79,7 +92,7 @@ A program that runs for more than about a tenth of a second is *let go*: it carr
 - **Run now:** Cmd-Return (Ctrl-Shift-Return on Linux) runs a line at once instead. It works on the line you are typing, or on the last one queued. Queued cards also have a Run now button. Lines you enter later wait for it as well, but ones already queued don't.
 - **Servers:** if a command that won't end, such as a port-forward, is holding up other lines, move it to the *background* with Cmd-B (Ctrl-Shift-B on Linux). What was queued starts, and later lines don't wait for it. The first queued card and the line under the prompt offer the same, and so does Background on its own card. Entering `bg` does it too. A command that you left with Cmd-Return (Ctrl-Shift-Return on Linux) while it had the keyboard is already in the background.
 - **Changes to the session**, such as `cd` or a new variable, arrive when a line ends. A line that you run now doesn't see them before that. If a later line has already run, a `cd` doesn't move you.
-- **Work done by the shell itself**, such as `x=$(slow)`, holds the prompt for up to a second.
+- **Work done by the shell itself**, such as `set x (slow)`, holds the prompt for up to a second.
 - **Ctrl-C** at an empty prompt stops the command you just started. If you have typed something, it clears that first. For older commands, select the card and choose Stop. Either way, lines queued behind it are not run. `exit` isn't queued.
 - **Ctrl-Z** pauses. `fg` or Resume carries on in the same card, and `bg` does so without giving it the keyboard. `fg` also gives the keyboard to a command that is running.
 - **Closing Marrow** ends everything that is still running, and drops what is queued. It asks first if a command is running, paused, watched or queued. It doesn't notice jobs started with `&`.
@@ -105,7 +118,6 @@ Marrow reads `~/.config/marrow/config.toml` if it exists, or `$XDG_CONFIG_HOME/m
 ```toml
 theme = "light"      # "dark" is the default
 save_output = false  # true is the default
-prompt = "flesh"     # "shell" is the default, and "flesh-shell" is a prototype
 ```
 
 Changes apply to the next window you open.
@@ -114,13 +126,9 @@ The themes are [Catppuccin](https://catppuccin.com)'s four flavours. `light` is 
 
 `save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S (Ctrl-Shift-S on Linux) still turns it on for one window. It also stops `marrow hook` saving an agent's commands. While saving is paused in one window, commands that an agent runs in it aren't saved either. Anything already saved stays until it expires or you delete it.
 
-`prompt = "flesh"` uses [Marrow's own prompt](own-prompt.md) instead of your shell's. It needs fish. To try it in one window and leave the others alone, start Marrow with `MARROW_PROMPT=flesh` instead.
+`prompt` used to choose between shells. It does nothing now, and you can remove it.
 
-`prompt = "flesh-shell"` is the same prompt with [a shell of its own](flesh-shell.md), and doesn't need fish. It is a prototype.
-
-**An older Marrow doesn't know `prompt`**, and turns saving off when it sees it. Update the installed app before adding it.
-
-If the file has a mistake, Marrow says so in the terminal you started it from, and still opens. Saving is off until you fix it, in case the mistake was in `save_output`. A wrong `theme` value only falls back to dark, and a wrong `prompt` to your shell's.
+If the file has a mistake, Marrow says so in the terminal you started it from, and still opens. Saving is off until you fix it, in case the mistake was in `save_output`. A wrong `theme` value only falls back to dark.
 
 ## What it saves
 
@@ -146,7 +154,7 @@ This saves the text of every Bash command the agent runs, and its output, in the
 
 ## How it works
 
-- Each command gets its own terminal, using the design from [step 1](step-1.md). zsh still does the line editing.
+- Each command gets its own terminal, using the design from [step 1](step-1.md). Marrow edits the line, and [flesh](flesh-shell.md) runs it.
 - A finished command gives up its emulator. Its saved output is replayed when it is shown.
 - A separate thread collects output. macOS returned it in pieces of about 1 KB, and reading those from the window's loop was too slow.
 - Keys typed while the shell changes terminals are handed over in order. An early version lost one command in a burst of 12, so the handover no longer depends on timing.
@@ -206,10 +214,9 @@ A search that began from Running or Background has a tag that says so. Press Bac
 
 ## What is missing
 
-- `jobs`, `wait` and `fg %1` don't see other commands. Only `fg` and `bg` on their own do.
 - `sudo` can keep the keyboard until it ends, even when it isn't asking anything.
 - Search ignores the case of accented letters in commands and folders, but not in output.
 - Only Bash commands are recorded from agents.
 - There are no tabs or clickable links, and only two [settings](#settings).
-- bash, fish and Windows don't work yet. Linux is new and has had little use.
+- Lines can't be written for zsh or bash, and Windows doesn't work yet. Linux is new and has had little use.
 - Typing delay has not been compared with Ghostty's.
