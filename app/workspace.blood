@@ -1,5 +1,5 @@
 Workspace {
-    members: ["core", "lang", "engine", "marrow"]
+    members: ["core", "lang", "engine", "marrow", "pretend"]
     toolchain: "0.0.28"
     // `ui.terminal` can also show remote sessions over HTTP. Marrow never calls that code.
     grants: [

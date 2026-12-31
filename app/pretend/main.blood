@@ -1,0 +1,224 @@
+/// `pretend`: behaves like other kinds of program, to see what a terminal makes of them. Each switch is a step,
+/// done in the order given.
+///
+///     pretend --wait 0.5 --lines 20 --key --progress 8
+namespace pretend
+
+/// The terminal: see pretend.c.
+extern service Tty {
+    fn start() = "pretend_start"
+    fn input(how: i32) = "pretend_input"
+    fn whole(on: i32) = "pretend_whole"
+    fn read(mut into: [u8]) -> i64 = "pretend_read"
+    fn write(fd: i32, bytes: [u8]) = "pretend_write"
+}
+
+priv const HELP: str = r#"usage: pretend STEP...
+
+Behaves like other kinds of program. Steps happen in the order given.
+
+  --say [TEXT]       print a line
+  --part [TEXT]      print part of a line, as a program that is busy might
+  --error [TEXT]     print a line as an error
+  --lines [N]        print N numbered lines (20)
+  --styles           print bold, coloured and wide text, to check that it lines up
+  --progress [N]     draw N progress bars over each other until they fill (3)
+  --wait [SECONDS]   do nothing (1)
+  --ask [TEXT]       ask something, and read a line
+  --silent           read a line without asking
+  --secret [TEXT]    ask for a password, which isn't echoed
+  --key [TEXT]       ask something, and read one key, as brew does
+  --keys             read single keys until q, as a pager does
+  --full             take the whole window until a key is pressed
+  --exit [N]         end with that status (1)
+  --brew             all that `brew upgrade` does: a list, one key, then progress
+"#
+
+@derive(Eq, Show)
+pub enum Step {
+    Say(str)
+    Part(str)
+    Error(str)
+    Lines(u64)
+    Styles
+    Progress(u64)
+    /// In milliseconds.
+    Wait(u64)
+    Ask(str)
+    Silent
+    Secret(str)
+    Key(str)
+    Keys
+    Full
+    Exit(u64)
+}
+
+pub enum Steps { Do(Vec<Step>), Wrong(str) }
+
+/// The steps that some switches ask for, or the first thing that is wrong with them.
+fn read_steps(args: [str]) -> Steps {
+    let out: Vec<Step> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i].clone()
+        i += 1
+        let given: Option<str> = if i < args.len() && !args[i].starts_with("--") { .Some(args[i].clone()) } else { .None }
+        if given is .Some(_) { i += 1 }
+        let number = if given is .Some(g) { std.num.parse_i64(g) ?? -1 } else { -1 }
+        let counts = name == "--lines" || name == "--progress" || name == "--exit"
+        if counts && given is .Some(_) && number < 0 { return .Wrong("$name needs a whole number") }
+        let n: Option<u64> = if number < 0 { .None } else { .Some(number.to_u64()) }
+        match name {
+            "--say" => out.push(.Say(given ?? "hello"))
+            "--part" => out.push(.Part(given ?? "Working..."))
+            "--error" => out.push(.Error(given ?? "something went wrong"))
+            "--lines" => out.push(.Lines(n ?? 20))
+            "--progress" => out.push(.Progress(n ?? 3))
+            "--exit" => out.push(.Exit(n ?? 1))
+            "--ask" => out.push(.Ask(given ?? "Your name? "))
+            "--secret" => out.push(.Secret(given ?? "Password: "))
+            "--key" => out.push(.Key(given ?? "Do you want to proceed? [y/n]"))
+            "--wait" => {
+                let .Some(ms) = millis_of(given ?? "1") else { return .Wrong("--wait needs a number of seconds") }
+                out.push(.Wait(ms))
+            }
+            _ => {
+                if given is .Some(g) { return .Wrong("$name doesn't take \"$g\"") }
+                match name {
+                    "--styles" => out.push(.Styles)
+                    "--silent" => out.push(.Silent)
+                    "--keys" => out.push(.Keys)
+                    "--full" => out.push(.Full)
+                    "--brew" => {
+                        for s in [Step.Wait(600), .Lines(22), .Key("Do you want to proceed with the upgrade? [y/n]"), .Styles, .Progress(4), .Say("Done")] { out.push(s.clone()) }
+                    }
+                    _ => return .Wrong("there is no $name")
+                }
+            }
+        }
+    }
+    .Do(out)
+}
+
+/// "1.25" as 1250.
+priv fn millis_of(s: str) -> Option<u64> {
+    let dot = s.find(".") ?? s.len()
+    let whole = std.num.parse_i64(s[0..dot]) ?? -1
+    let rest = if dot < s.len() { s[dot + 1..s.len()].clone() } else { "0" }
+    let part = std.num.parse_i64("${rest}000"[0..3]) ?? -1
+    if whole < 0 || part < 0 { .None } else { .Some(whole.to_u64() * 1000 + part.to_u64()) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Tty } {
+        Tty.start()
+        run(std.os.args())
+    }
+}
+
+priv fn run(args: [str]) -> u8 needs { Tty, std.sys.Clock, std.sys.Stdio } {
+    if args.len() == 0 || args[0] == "--help" {
+        say(HELP)
+        return if args.len() == 0 { 2 } else { 0 }
+    }
+    match read_steps(args) {
+        .Wrong(why) => {
+            std.sys.Stdio.eprintln("pretend: $why. See pretend --help")
+            2
+        }
+        .Do(steps) => {
+            for s in steps {
+                if s is .Exit(n) { return (n % 256).to_u8() }
+                act(s)
+            }
+            0
+        }
+    }
+}
+
+priv fn say(s: str) needs { Tty } { Tty.write(1, std.bytes.of_str(s)) }
+priv fn rest(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+priv fn act(s: Step) needs { Tty, std.sys.Clock } {
+    match s {
+        .Say(t) => say("$t\n")
+        .Part(t) => say(t)
+        .Error(t) => { Tty.write(2, std.bytes.of_str("$t\n")) }
+        .Lines(n) => { for i in 0..n { say("line ${i + 1}\n") } }
+        .Styles => {
+            // Every bar is in the same column if all characters are as wide as they should be.
+            say("plain text here     |\n\u{1b}[1mbold text here      \u{1b}[0m|\n\u{1b}[1;32mbold\u{1b}[39m, \u{1b}[34mblue\u{1b}[39m, \u{1b}[31mred\u{1b}[0m     |\n\u{1b}[3mitalic\u{1b}[0m \u{1b}[4munderlined\u{1b}[0m   |\n✔ ⠓ → 日本 é        |\n")
+        }
+        .Progress(n) => progress(n)
+        .Wait(ms) => rest(ms)
+        .Ask(t) => {
+            say(t)
+            say("got ${answer()}\n")
+        }
+        .Silent => say("got ${answer()}\n")
+        .Secret(t) => {
+            say(t)
+            Tty.input(2)
+            let a = answer()
+            Tty.input(0)
+            let n: u64 = 0
+            for _ in a.chars() { n += 1 }
+            say("\ngot $n characters\n")
+        }
+        .Key(t) => {
+            say("$t\n")
+            Tty.input(1)
+            let k = key()
+            Tty.input(0)
+            say("got ${k ?? "nothing"}\n")
+        }
+        .Keys => {
+            Tty.input(1)
+            say("Reading keys. q ends it.\n")
+            while key() is .Some(k) {
+                if k == "q" { break }
+                say("got $k\n")
+            }
+            Tty.input(0)
+        }
+        .Full => {
+            Tty.input(1)
+            Tty.whole(1)
+            say("\u{1b}[2J\u{1b}[HThis has the whole window. Any key ends it.")
+            let _ = key()
+            Tty.whole(0)
+            Tty.input(0)
+        }
+        .Exit(_) => {}
+    }
+}
+
+/// Each bar fills a little after the one above.
+priv fn progress(n: u64) needs { Tty, std.sys.Clock } {
+    let steps = 9 + n
+    say("\u{1b}[?25l")
+    for at in 0..steps + 1 {
+        if at > 0 && n > 0 { say("\u{1b}[${n}A") }
+        for i in 0..n {
+            let full = std.num.min(10, at - std.num.min(at, i))
+            say("\r\u{1b}[Kitem ${i + 1} ${"##########"[0..full]}${"          "[full..10]} ${full * 10}%\n")
+        }
+        if at < steps { rest(100) }
+    }
+    say("\u{1b}[?25h")
+}
+
+/// One key, or nothing if there is no more input.
+priv fn key() -> Option<str> needs { Tty } {
+    let b = Vec.filled<u8>(1, 0)
+    if Tty.read(mut b) <= 0 { return .None }
+    .Some(if b[0] >= 32 && b[0] < 127 { std.text.from_utf8(b) ?? "?" } else { "key ${b[0]}" })
+}
+
+/// A line, without its end.
+priv fn answer() -> str needs { Tty } {
+    let line: Vec<u8> = []
+    let b = Vec.filled<u8>(1, 0)
+    while Tty.read(mut b) > 0 && b[0] != 10 { line.push(b[0]) }
+    std.text.from_utf8(line) ?? "?"
+}

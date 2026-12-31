@@ -456,6 +456,31 @@ def asks_later(r):
     r.drive('idle\n' + lines("sh -c 'stty -echo; read p; stty echo; sleep 0.5; echo len ${#p}'") + 'wait 300\ntype hidden\nenter\nprompt\n' + lines('echo x') + 'idle\n')
     c = r.cmds()[-2:]; yield 'a password goes to what asked for it', (r.out(c[0]).strip(), c[1]['input']), ('len 6', 'echo x')
 
+# Behaves like other kinds of program: see app/pretend.
+def pretend(steps): return f"'{HERE}/build/pretend' {steps}"
+
+def asks_key(r):
+    # Reading one key is a question, like brew's. Reading more is a conversation, like Python's prompt.
+    s = r.drive('idle\n' + lines(pretend('--wait 0.4 --key --wait 2.5')) + 'wait 900\nnotice\ntype y\nwait 400\nnotice\nwait 1200\nnotice\n' + lines('echo free') + 'idle\n')
+    c = r.cmds(); yield 'a key that was asked for gives the prompt back', (s.split('\n')[:3], [x['input'] for x in c][1:]), (['notice: |Typing goes to this command'] * 2 + ['notice: |nothing'], ['echo free'])
+    s = r.drive('idle\n' + lines(pretend('--wait 0.4 --key --wait 1.5 --key --wait 1.8')) + 'wait 900\ntype a\nwait 1900\ntype b\nwait 1500\nnotice\n')
+    yield 'but not to one that asks for more', s.strip(), 'notice: |Typing goes to this command'
+    s = r.drive('idle\n' + lines(pretend('--wait 0.4 --full --wait 2.5')) + 'wait 900\ntype x\nwait 1700\nnotice\n')
+    yield 'nor to one that took the whole window', s.strip(), 'notice: |Typing goes to this command'
+
+def asks_slowly(r):
+    # What is typed is echoed, which looks like output.
+    s = r.drive('idle\n' + lines(pretend('--wait 0.4 --ask')) + 'wait 1300\ntype s\nwait 200\nnotice\ntype u\nwait 700\ntype re\nenter\nidle\n')
+    yield 'an answer typed slowly all goes to the question', (s.strip(), r.out(r.cmds()[0]).split()[-1]), ('notice: |Type your answer', 'sure')
+
+def pretends(r):
+    r.drive('idle\n' + lines(pretend('--wait 0.4 --secret')) + 'wait 900\ntype hidden\nenter\nidle\n' + lines(pretend('--keys')) + 'wait 400\ntype abq\nidle\n' + lines(pretend('--say one --error two --lines 2 --exit 3')) + 'idle\n')
+    f = lambda x: r.out(x).replace('\r', ''); a, b, c = r.cmds()
+    yield 'pretend asks for a password', f(a), 'Password: \ngot 6 characters\n'
+    yield 'and reads keys until q', f(b), 'Reading keys. q ends it.\ngot a\ngot b\n'
+    yield 'and does its steps in order', (f(c), c['exit']), ('one\ntwo\nline 1\nline 2\n', 3)
+    yield 'and says what it does not know', (lambda x: (x.returncode, '--dance' in x.stderr))(subprocess.run([HERE + '/build/pretend', '--dance'], capture_output=True, text=True)), (2, True)
+
 def asks_unseen(r):
     # Linux doesn't say what another user's program is waiting for, such as one started with sudo.
     f = r.home + '/ask.py'; open(f, 'w').write('import ctypes, sys, time\nif sys.platform == "linux": ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\ntime.sleep(0.4)\nprint("got", input("Continue? [Y/n] "))\n')
@@ -821,7 +846,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, early, paused]
+tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, early, paused]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

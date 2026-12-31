@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs the build in app/build as an ordinary app for this user, or removes it.
-# Run through mise: `mise run install` or `mise run uninstall`.
+# Run through mise: `mise run install` or `mise run uninstall`. `mise run install-pretend` installs only
+# `pretend`, the program for testing terminals.
 #
 # The installed copy doesn't use this folder, so later builds leave it alone until the next install.
 set -e
@@ -82,6 +83,21 @@ ENTRY
     mv -f "$entry.new" "$entry"
 }
 
+install_pretend() {
+    to="$HOME/.local/bin/pretend"
+    # Another program could have the same name.
+    if [ -e "$to" ] && ! "$to" --help </dev/null 2>/dev/null | grep -q "^usage: pretend STEP"; then
+        echo "$to is another program. Move it, then try again." >&2
+        exit 1
+    fi
+    put build/pretend "$to"
+    echo "Installed $to"
+    case ":$PATH:" in
+        *":$HOME/.local/bin:"*) ;;
+        *) echo "Add $HOME/.local/bin to your PATH to run it as pretend." ;;
+    esac
+}
+
 mac=; [ "$(uname)" != Darwin ] || mac=1
 case "$1" in
     "")
@@ -97,5 +113,6 @@ case "$1" in
         fi
         echo "Removed Marrow. Your settings and saved commands are still there."
         ;;
-    *) echo "usage: install.sh [remove]" >&2; exit 2 ;;
+    pretend) install_pretend ;;
+    *) echo "usage: install.sh [remove | pretend]" >&2; exit 2 ;;
 esac

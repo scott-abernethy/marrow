@@ -19,6 +19,11 @@ dir = "app"
 depends = ["build"]
 run = "./install.sh"
 
+[tasks.install-pretend]
+description = "Build pretend, which tests terminals, and install it in ~/.local/bin"
+dir = "app"
+run = ["mkdir -p build", "blood build pretend.main -o build/pretend", "./install.sh pretend"]
+
 [tasks.uninstall]
 description = "Remove the installed app, but not settings or saved commands"
 dir = "app"
@@ -28,7 +33,7 @@ run = "./install.sh remove"
 description = "Run every test: unit and end to end"
 dir = "app"
 depends = ["build"]
-run = ["blood test core lang engine marrow", "python3 test.py"]
+run = ["blood test core lang engine marrow pretend", "python3 test.py"]
 
 [tasks.lint]
 description = "Check the code for likely mistakes and dead code"

@@ -1,0 +1,23 @@
+namespace pretend
+
+priv fn steps(args: [str]) -> str {
+    match read_steps(args) {
+        .Do(s) => "$s"
+        .Wrong(why) => why
+    }
+}
+
+test "steps keep their order, and have defaults" {
+    let .Do(s) = read_steps(["--wait", "0.25", "--lines", "--key", "Sure?", "--exit", "3"]) else { assert false; return }
+    assert s == [Step.Wait(250), .Lines(20), .Key("Sure?"), .Exit(3)]
+    let .Do(b) = read_steps(["--brew"]) else { assert false; return }
+    assert b.len() == 6
+}
+
+test "a mistake is explained" {
+    assert steps(["--lines", "many"]) == "--lines needs a whole number"
+    assert steps(["--wait", "soon"]) == "--wait needs a number of seconds"
+    assert steps(["--full", "yes"]) == "--full doesn't take \"yes\""
+    assert steps(["--dance"]) == "there is no --dance"
+    assert steps(["dance"]) == "there is no dance"
+}

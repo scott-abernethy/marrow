@@ -1,0 +1,12 @@
+/// `pretend`: behaves like other kinds of program, to compare terminals and to test Marrow. It must work the
+/// same in any terminal and shell, so it depends on nothing of Marrow's.
+Package {
+    name: "pretend"
+    version: "0.1.0"
+    entry: "pretend.main"
+    ffi: Ffi {
+        symbols: ["pretend_*"]
+        macos: Link { c_sources: ["pretend.c"] }
+        linux: Link { c_sources: ["pretend.c"] }
+    }
+}
