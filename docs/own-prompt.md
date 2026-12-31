@@ -1,6 +1,6 @@
 # A simpler design: Marrow's own prompt
 
-> **Built, then replaced.** Marrow's own prompt is now the only one, and lines run in [Marrow's own shell](flesh-shell.md), not in fish. That shell is now what `flesh` means. The fish version described here was removed on 31 December 2026, and was last present in `4feffc0`. This page is kept as a record. Its table of keys is still right.
+> **Built, then replaced.** Marrow's own prompt is now the only one, and lines run in [Marrow's own shell](flesh-shell.md), not in fish. That shell is now what `flesh` means. The fish version described here was removed on 31 December 2026, and was last present in `4feffc0`. Starship is no longer used either: the prompt is always Marrow's `❯`, with the folder and git branch under it. This page is kept as a record. Its table of keys is still right.
 
 **Status:** proposed on 30 December 2026, and a first version built the same day. It is called **`flesh`**, it is off by default, and it runs lines in **fish**. Nobody has used it for real work yet. The rest of this page is the proposal, which covers zsh and bash too.
 

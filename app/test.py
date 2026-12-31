@@ -646,12 +646,8 @@ def flesh_completing(r):
     r.drive('idle\ntype cd my\nkey 9\nwait 500\nenter\nidle\n' + typed('pwd')[5:]); yield 'and folders', last(r), r.home + '/my dir\n'
 
 def flesh_drawing(r):
-    # Starship's prompt is drawn by an emulator, which must not cover what is typed.
-    os.mkdir(r.home + '/bin'); s = r.home + '/bin/starship'; open(s, 'w').write('#!/bin/sh\nprintf "\\nfolder\\n> "\n'); os.chmod(s, 0o755)
     def shot(text): p = r.d + '/p.png'; r.drive(f'idle\nwait 400\ntype {text}\nwait 60\nshot {p}\n'); return open(p, 'rb').read()
-    for what in ('its own prompt', 'Starship'):
-        yield f'what is typed can be seen after {what}', (shot('iiii') == shot('iiii'), shot('iiii') == shot('WWWW')), (True, False)
-        open(r.rc, 'a').write('set -gx PATH ~/bin $PATH\n')
+    yield 'what is typed can be seen', (shot('iiii') == shot('iiii'), shot('iiii') == shot('WWWW')), (True, False)
 
 def flesh_again(r):
     r.drive(typed('cd /usr; pwd', 'cd /tmp') + 'key 63232 OWN\nkey 63232 OWN\nkey 13 OWN\nwait 800\nkey 27\nidle\n' + typed('pwd')[5:])

@@ -55,7 +55,7 @@ Pointing at a command also shows its buttons: Copy, Re-run, three dots, and Expa
 
 Saving output, at the top of the window, stops and starts saving when you click it. A narrow window shows it only when saving is off.
 
-The prompt stays at the bottom of the window. Under it are its folder, the git branch, and how many commands are queued. A squiggly line in the list marks where this window's commands begin. Choose Clear on it, or press Cmd-L (Ctrl-Shift-L on Linux), to take everything above it out of this window. Nothing is deleted: Search still finds those commands, `out` still counts them, and a new window lists them again. One that you open from a search is listed until you let go of it. Clear leaves commands that you have run again in this window, or are watching.
+The prompt stays at the bottom of the window. Its `❯` is red if the last command failed. Under it are its folder, the git branch, and how many commands are queued. A squiggly line in the list marks where this window's commands begin. Choose Clear on it, or press Cmd-L (Ctrl-Shift-L on Linux), to take everything above it out of this window. Nothing is deleted: Search still finds those commands, `out` still counts them, and a new window lists them again. One that you open from a search is listed until you let go of it. Clear leaves commands that you have run again in this window, or are watching.
 
 **Running** and **Background**, at the top of the window, count the commands that are still going, wherever they are in the list. Click one to [search](#search) only those, with their latest output and buttons. Click a command, or press Return, to go to its place in the full list. A search, or an offer to undo a deletion, covers the counts for as long as it is there.
 

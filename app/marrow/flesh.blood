@@ -2,6 +2,8 @@
 /// engine then runs it: see engine/lines.blood. docs/flesh-shell.md explains the design.
 namespace marrow
 priv const MAX_CHOICES: u64 = 8
+/// The column where typing starts, after the `❯`.
+priv const FIRST: u64 = 2
 
 pub struct Choice { text: str, note: str }
 
@@ -21,23 +23,17 @@ pub struct Edit {
     /// Going through earlier lines: the one shown, and what had been typed before.
     back: Option<u64> = .None
     draft: str = ""
-    /// Starship's prompt, if it is installed, and the column where typing starts.
-    look: Vec<Pane> = []
-    looks: Option<engine.Helper> = .None
-    look_for: str = ""
-    col: u64 = 2
 }
 
 /// Deals with keys that arrived as bytes, and with helpers. Called each time round the loop, before the engine's turn.
 fn App.flesh_tend(mut app: App, now: u64) needs { engine.Native, std.sys.Fs, std.sys.Clock } {
     app.flesh_drain()
     app.flesh_helpers()
-    if std.mem.replace(mut app.eng.flesh.stale, false) { app.flesh_look() }
 }
 
 /// How soon the prompt needs the loop again, in milliseconds.
 fn App.flesh_wait(app: App) -> u64 {
-    if app.edit.asked is .Some(_) || app.edit.looks is .Some(_) || app.eng.flesh.stale { 4 } else { 60_000 }
+    if app.edit.asked is .Some(_) { 4 } else { 60_000 }
 }
 
 // Entering a line
@@ -327,14 +323,13 @@ fn App.flesh_point(mut app: App, x: f32, y: f32, extend: bool) -> bool {
     let top = app.layout.prompt_y + app.layout.notice_h + 6.0 + m.pad_y
     if !extend && (y < app.layout.prompt_y + app.layout.notice_h || y >= app.win_h - app.layout.hint_h - PROMPT_FOOT) { return false }
     let row = std.f32.max(0.0, (y - top) / m.cell_h).to_u64()
-    let above = app.flesh_above()
-    let rows = core.rows_of(app.edit.line.text, app.edit.col, app.eng.cols)
-    if !extend && row >= above + rows.len() && app.edit.choices.len() > 0 {
-        let n = app.flesh_top() + row - above - rows.len()
+    let rows = core.rows_of(app.edit.line.text, FIRST, app.eng.cols)
+    if !extend && row >= rows.len() && app.edit.choices.len() > 0 {
+        let n = app.flesh_top() + row - rows.len()
         if n < app.edit.choices.len() { app.flesh_choose(app.edit.choices[n].text.clone(), true) }
         return true
     }
-    let r = rows[std.num.min(rows.len() - 1, row.saturating_sub(above))]
+    let r = rows[std.num.min(rows.len() - 1, row)]
     app.edit.line.move_to(core.at_column(app.edit.line.text, r, (std.f32.max(0.0, x - m.pad_x) / m.cell_w + 0.5).to_u64()), extend)
     app.edit.ghost = app.flesh_ghost()
     app.eng.dirty = true
@@ -394,28 +389,8 @@ priv fn App.flesh_choose(mut app: App, text: str, whole: bool) {
     app.flesh_edited()
 }
 
-/// Asks Starship for its prompt, if it is installed and something it shows may have changed.
-fn App.flesh_look(mut app: App) needs { engine.Native, std.sys.Fs } {
-    if app.eng.flesh.starts is .Some(_) || app.edit.looks is .Some(_) { return }
-    let env = app.eng.flesh_vars()
-    let about = "${app.eng.here}|${app.eng.session.last}|${app.eng.session.count}|${app.eng.cols}"
-    if about == app.edit.look_for { return }
-    let .Some(p) = engine.find_program("starship", env) else { return }
-    if app.eng.flesh_help("look", [p, "prompt", "--status", "${app.eng.session.last}", "--terminal-width", "${app.eng.cols}", "--logical-path", app.eng.here.clone()], env) is .Some(h) {
-        app.edit.look_for = about.clone()
-        app.edit.looks = .Some(engine.Helper { about, ..h })
-    }
-}
-
 /// Picks up what helpers have said.
 priv fn App.flesh_helpers(mut app: App) needs { engine.Native, std.sys.Fs } {
-    if app.edit.looks is .Some(h) && engine.Native.ended(h.pid) >= 0 {
-        let said = std.sys.Fs.read_text(h.path) ?? ""
-        app.edit.looks = .None
-        while said.starts_with("\n") { said = said[1..said.len()].clone() }
-        if !said.is_empty() { app.flesh_show_look(said) }
-        app.flesh_look() // something may have changed since
-    }
     if app.edit.asked is .Some(h) && engine.Native.ended(h.pid) >= 0 {
         let said = std.sys.Fs.read_text(h.path) ?? ""
         let about = h.about.clone()
@@ -434,22 +409,7 @@ priv fn App.flesh_helpers(mut app: App) needs { engine.Native, std.sys.Fs } {
     }
 }
 
-priv fn App.flesh_show_look(mut app: App, said: str) {
-    let ignored: Vec<ui.terminal.PaneAction> = []
-    let p = app.eng.mold.blank(std.num.min(6, std.num.max(1, said.lines().len())), app.eng.cols)
-    p.ui.feed(std.bytes.of_str(said.replace("\n", "\r\n")), 0, mut ignored)
-    app.edit.col = p.ui.term.cursor().col
-    p.freeze()
-    p.ui.tick(1, mut ignored)
-    p.ui.flush_snapshot()
-    app.edit.look = [move p]
-    app.eng.dirty = true
-}
-
 // Drawing
-
-/// Rows of the prompt above the one that typing starts on.
-priv fn App.flesh_above(app: App) -> u64 { if app.edit.look.get_view(0) is .Some(p) { p.ui.term.rows() - 1 } else { 0 } }
 
 /// The first of the choices in view.
 priv fn App.flesh_top(app: App) -> u64 { if app.edit.pick is .Some(p) { p.saturating_sub(MAX_CHOICES - 1) } else { 0 } }
@@ -463,7 +423,7 @@ priv fn App.flesh_shown(app: App) -> (str, u64) {
 /// Rows the prompt needs.
 fn App.flesh_rows(app: App) -> u64 {
     let (text, _) = app.flesh_shown()
-    std.num.min(app.eng.rows, app.flesh_above() + core.rows_of(text, app.edit.col, app.eng.cols).len() + std.num.min(MAX_CHOICES, app.edit.choices.len()))
+    std.num.min(app.eng.rows, core.rows_of(text, FIRST, app.eng.cols).len() + std.num.min(MAX_CHOICES, app.edit.choices.len()))
 }
 
 /// Where a position on a row is drawn.
@@ -475,43 +435,38 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
     let f = app.edit
     let (typed, at) = app.flesh_shown()
     let text = typed.replace("\t", " ")
-    let rows = core.rows_of(text, f.col, app.eng.cols)
-    let above = app.flesh_above()
+    let rows = core.rows_of(text, FIRST, app.eng.cols)
     let y0 = m.pad_y
     v.stack("flesh", ui.Box { h: .Fill }) { mut v =>
-        if f.look.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
-        // In a layer of its own, or the panel above would cover it.
-        v.stack("typed", ui.Box { h: .Fill }) { mut v =>
-            if f.look.is_empty() { put(mut v, "❯", m.pad_x, y0, m.cell_w * 2.0, m.cell_h, if app.eng.session.last == 0 { k.blue } else { k.red }, FONT_PT, ui.FACE_MONO) }
-            for i in 0..rows.len() {
-                let r = rows[i]
-                let y = y0 + (above + i).to_f32() * m.cell_h
-                if f.composing.is_empty() && f.line.start() < f.line.end() {
-                    let from = std.num.max(r.from, f.line.start())
-                    let to = std.num.min(r.to, f.line.end())
-                    if from < to { fill(mut v, column_x(m, text, r, from), y, column_x(m, text, r, to) - column_x(m, text, r, from), m.cell_h, k.line, 2.0) }
-                }
-                if r.from < r.to { put(mut v, text[r.from..r.to].clone(), column_x(m, text, r, r.from), y, app.win_w, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO) }
+        put(mut v, "❯", m.pad_x, y0, m.cell_w * 2.0, m.cell_h, if app.eng.session.last == 0 { k.blue } else { k.red }, FONT_PT, ui.FACE_MONO)
+        for i in 0..rows.len() {
+            let r = rows[i]
+            let y = y0 + i.to_f32() * m.cell_h
+            if f.composing.is_empty() && f.line.start() < f.line.end() {
+                let from = std.num.max(r.from, f.line.start())
+                let to = std.num.min(r.to, f.line.end())
+                if from < to { fill(mut v, column_x(m, text, r, from), y, column_x(m, text, r, to) - column_x(m, text, r, from), m.cell_h, k.line, 2.0) }
             }
-            let row = core.row_at(rows, at)
-            let x = column_x(m, text, rows[row], at)
-            let y = y0 + (above + row).to_f32() * m.cell_h
-            if !f.composing.is_empty() { fill(mut v, column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), y + m.cell_h - 2.0, x - column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), 1.0, k.ink, 0.0) }
-            if !f.ghost.is_empty() && f.composing.is_empty() {
-                let room = app.eng.cols - std.num.min(app.eng.cols, rows[row].col + core.width(text[rows[row].from..at]))
-                if room > 1 { put(mut v, fit(f.ghost, room), x, y, app.win_w, m.cell_h, k.dim, FONT_PT, ui.FACE_MONO) }
-            }
-            if app.eng.cur == app.eng.session.home && !app.in_field() { fill(mut v, x - 0.5, y + 1.0, 2.0, m.cell_h - 2.0, k.ink, 0.0) }
-            let top = app.flesh_top()
-            for n in 0..std.num.min(MAX_CHOICES, f.choices.len()) {
-                let c = f.choices[top + n]
-                let y = y0 + (above + rows.len() + n).to_f32() * m.cell_h
-                if f.pick == .Some(top + n) { fill(mut v, m.pad_x - 4.0, y, app.win_w - m.pad_x * 2.0 + 8.0, m.cell_h, k.line, 3.0) }
-                let half = std.num.max(10, app.eng.cols / 2)
-                put(mut v, fit(c.text, half - 2), m.pad_x, y, app.win_w, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO)
-                let more = if n + 1 == MAX_CHOICES && top + n + 1 < f.choices.len() { "and ${f.choices.len() - top - n - 1} more" } else { c.note.clone() }
-                put(mut v, fit(more, app.eng.cols - half), m.pad_x + half.to_f32() * m.cell_w, y, app.win_w, m.cell_h, k.dim, FONT_PT, ui.FACE_MONO)
-            }
+            if r.from < r.to { put(mut v, text[r.from..r.to].clone(), column_x(m, text, r, r.from), y, app.win_w, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO) }
+        }
+        let row = core.row_at(rows, at)
+        let x = column_x(m, text, rows[row], at)
+        let y = y0 + row.to_f32() * m.cell_h
+        if !f.composing.is_empty() { fill(mut v, column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), y + m.cell_h - 2.0, x - column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), 1.0, k.ink, 0.0) }
+        if !f.ghost.is_empty() && f.composing.is_empty() {
+            let room = app.eng.cols - std.num.min(app.eng.cols, rows[row].col + core.width(text[rows[row].from..at]))
+            if room > 1 { put(mut v, fit(f.ghost, room), x, y, app.win_w, m.cell_h, k.dim, FONT_PT, ui.FACE_MONO) }
+        }
+        if app.eng.cur == app.eng.session.home && !app.in_field() { fill(mut v, x - 0.5, y + 1.0, 2.0, m.cell_h - 2.0, k.ink, 0.0) }
+        let top = app.flesh_top()
+        for n in 0..std.num.min(MAX_CHOICES, f.choices.len()) {
+            let c = f.choices[top + n]
+            let y = y0 + (rows.len() + n).to_f32() * m.cell_h
+            if f.pick == .Some(top + n) { fill(mut v, m.pad_x - 4.0, y, app.win_w - m.pad_x * 2.0 + 8.0, m.cell_h, k.line, 3.0) }
+            let half = std.num.max(10, app.eng.cols / 2)
+            put(mut v, fit(c.text, half - 2), m.pad_x, y, app.win_w, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO)
+            let more = if n + 1 == MAX_CHOICES && top + n + 1 < f.choices.len() { "and ${f.choices.len() - top - n - 1} more" } else { c.note.clone() }
+            put(mut v, fit(more, app.eng.cols - half), m.pad_x + half.to_f32() * m.cell_w, y, app.win_w, m.cell_h, k.dim, FONT_PT, ui.FACE_MONO)
         }
     }
 }

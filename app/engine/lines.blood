@@ -31,8 +31,6 @@ pub struct Flesh {
     held: Vec<Held> = []
     /// fish, which is asked for completions if it is installed. Empty if not.
     fish: str = ""
-    /// Something the prompt shows may have changed: the folder, the variables or how the last line ended.
-    stale: bool = false
     /// There is text at the prompt that hasn't been entered.
     draft: bool = false
     /// Keys that arrived as bytes, because they were pressed while a command had the keyboard.
@@ -97,7 +95,6 @@ priv fn Engine.flesh_begin<S: Screen + std.Storable, C: Card + std.Storable>(mut
     eng.flesh.mind = s
     let held = std.mem.replace(mut eng.flesh.held, [])
     for h in held { for i in 0..eng.terms.len() { if eng.terms[i].name == h.name && !eng.terms[i].ended { eng.hand(i, h.id, h.input, h.cwd) } } }
-    eng.flesh.stale = true
     eng.dirty = true
 }
 
@@ -250,7 +247,6 @@ fn Engine.ended<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engin
     let _ = Native.write(eng.terms[i].go, std.bytes.of_str("look\n"))
     eng.session.failures = 0
     eng.prepare()
-    eng.flesh.stale = true
 }
 
 /// Deals with the start of the session, and with slow runners. Called each time round the loop.
@@ -308,8 +304,7 @@ fn Engine.flesh_vars<S: Screen + std.Storable, C: Card + std.Storable>(eng: Engi
 /// Runs a program in the prompt's folder without waiting for it.
 fn Engine.flesh_help<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, file: str, args: [str], env: [(str, str)]) -> Option<Helper> needs { Native } {
     let vars: Vec<str> = []
-    // Starship would write for that shell's prompt, and not for a terminal.
-    for (k, v) in env { if k != "STARSHIP_SHELL" && k != "PWD" { vars.push("$k=$v") } }
+    for (k, v) in env { if k != "PWD" { vars.push("$k=$v") } }
     vars.push("PWD=${eng.here}")
     let a = cstrs(args)
     let e = cstrs(vars)
@@ -348,7 +343,7 @@ pub fn Engine.submit<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: 
     eng.hurry = false
 }
 
-fn find_program(name: str, env: [(str, str)]) -> Option<str> needs { std.sys.Fs } {
+priv fn find_program(name: str, env: [(str, str)]) -> Option<str> needs { std.sys.Fs } {
     for d in (core.value_of(env, "PATH") ?? "").split(":") {
         if d.starts_with("/") && (try { std.sys.Fs.exists("$d/$name")? } catch { std.sys.IoError { .. } => false }) { return .Some("$d/$name") }
     }

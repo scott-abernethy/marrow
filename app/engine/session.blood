@@ -78,7 +78,6 @@ fn Engine.gone<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine
         eng.terms[i].phase = .Left
         eng.back(status)
         eng.prepare()
-        eng.flesh.stale = true
     } else if eng.terms[i].pooled {
         // Trying again and again would do no good.
         eng.session.failures += 1
