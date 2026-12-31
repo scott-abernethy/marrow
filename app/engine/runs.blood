@@ -28,6 +28,8 @@ priv const SWAP_NS: u64 = 300_000_000
 priv const GRACE_NS: u64 = 80_000_000
 /// The same for the shell itself, as in `x=$(slow)`: what it does next matters to the next line.
 priv const SHELL_GRACE_NS: u64 = 1_000_000_000
+/// And for one that read single keys, which may be about to read more.
+priv const KEYS_GRACE_NS: u64 = 1_000_000_000
 /// Keys pressed this soon after a command takes the input area were meant for the prompt.
 priv const REACT_NS: u64 = 250_000_000
 /// A pause this long means that someone has seen that the command they were typing into has ended.
@@ -436,15 +438,27 @@ priv fn Engine.look<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: E
     let bits = Native.asks(eng.terms[i].fd, eng.terms[i].pid, mut group)
     let alt = eng.is_whole(i)
     let whole = alt || bits % 2 == 1
-    let line = (bits / 2) % 4 != 0 || ((!on_linux() || (bits / 16) % 2 == 1) && eng.seems_to_ask(i, now))
-    if whole { eng.terms[i].owner = group } else if eng.terms[i].owner != group { eng.terms[i].owner = 0 }
+    let has_keys = eng.terms[i].fd == eng.cur
+    // Someone part way through an answer isn't done, even if what they type is echoed as output.
+    let line = (has_keys && !eng.inline && eng.terms[i].typed) || (bits / 2) % 4 != 0 || ((!on_linux() || (bits / 16) % 2 == 1) && eng.seems_to_ask(i, now))
+    if eng.terms[i].owner != group {
+        eng.terms[i].owner = 0
+        eng.terms[i].keeps = false
+    }
+    if whole {
+        eng.terms[i].owner = group
+        // A program that comes back for more keys, such as Python's prompt, isn't asking just one thing.
+        if alt || eng.terms[i].eased { eng.terms[i].keeps = true }
+    } else if eng.terms[i].owner != 0 && !eng.terms[i].keeps && now > eng.terms[i].wanted_at + KEYS_GRACE_NS {
+        eng.terms[i].owner = 0
+        eng.terms[i].eased = true
+    }
     if (line && !whole) != eng.terms[i].stuck {
         eng.terms[i].stuck = !eng.terms[i].stuck
         eng.dirty = true
     }
     let wants = whole || line
     if wants { eng.terms[i].wanted_at = now }
-    let has_keys = eng.terms[i].fd == eng.cur
     if has_keys {
         if wants && eng.waiting is .Some(_) { eng.release() }
         if eng.inline { return }

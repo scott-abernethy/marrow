@@ -188,8 +188,12 @@ pub struct Term<S> {
     /// It is waiting for a line, whether or not it has the keyboard. This is only for its icon.
     stuck: bool = false
     wanted_at: u64 = 0
-    /// The program that took over the screen or keyboard. It keeps them until it ends.
+    /// The program that took over the screen or keyboard, and whether it keeps them until it ends. One that
+    /// has only read single keys once may just have asked something, so it gives them back.
     owner: i32 = 0
+    keeps: bool = false
+    /// It has given them back before.
+    eased: bool = false
     /// The user took the keys away, so it doesn't get them again unless they say so.
     left: bool = false
     /// Part of a line has been typed into it, and not sent.
