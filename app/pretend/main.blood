@@ -34,6 +34,9 @@ Behaves like other kinds of program. Steps happen in the order given.
   --brew             all that `brew upgrade` does: a list, one key, then progress
 "#
 
+priv const BREW_ASKS: str = "\u{1b}[34m==>\u{1b}[0m \u{1b}[1mDo you want to proceed with the upgrade? [y/n]\u{1b}[0m"
+priv const BREW_FETCHES: str = "\u{1b}[32m==>\u{1b}[0m \u{1b}[1mFetching downloads for: \u{1b}[32mlima\u{1b}[39m, \u{1b}[32mcoreutils\u{1b}[39m, \u{1b}[32mlibngtcp2\u{1b}[39m and \u{1b}[32mfzf\u{1b}[0m"
+
 @derive(Eq, Show)
 pub enum Step {
     Say(str)
@@ -90,7 +93,7 @@ fn read_steps(args: [str]) -> Steps {
                     "--keys" => out.push(.Keys)
                     "--full" => out.push(.Full)
                     "--brew" => {
-                        for s in [Step.Wait(600), .Lines(22), .Key("Do you want to proceed with the upgrade? [y/n]"), .Styles, .Progress(4), .Say("Done")] { out.push(s.clone()) }
+                        for s in [Step.Wait(600), .Lines(22), .Key(BREW_ASKS), .Say(BREW_FETCHES), .Progress(4), .Say("Done")] { out.push(s.clone()) }
                     }
                     _ => return .Wrong("there is no $name")
                 }

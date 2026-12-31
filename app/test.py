@@ -489,6 +489,8 @@ def pretends(r):
     yield 'pretend asks for a password', f(a), 'Password: \ngot 6 characters\n'
     yield 'and reads keys until q', f(b), 'Reading keys. q ends it.\ngot a\ngot b\n'
     yield 'and does its steps in order', (f(c), c['exit']), ('one\ntwo\nline 1\nline 2\n', 3)
+    r.drive('idle\n' + lines(pretend('--styles')) + 'idle\n' + lines(pretend('--brew')) + 'wait 1100\ntype y\nidle\n'); a, b = r.cmds()[-2:]
+    yield 'and nothing of one is in the next', ('bold italic' in f(a), 'bold italic' in f(b), f(b).count('\n') >= 29), (True, False, True)
     yield 'and says what it does not know', (lambda x: (x.returncode, '--dance' in x.stderr))(subprocess.run([HERE + '/build/pretend', '--dance'], capture_output=True, text=True)), (2, True)
 
 def asks_unseen(r):
