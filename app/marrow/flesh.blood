@@ -273,7 +273,7 @@ fn App.flesh_event(mut app: App, ev: ui.engine.HostEvent, text: str) needs { eng
 }
 
 /// The usual keys of a shell's prompt.
-priv fn App.flesh_ctrl(mut app: App, key: i32) needs { engine.Native, std.sys.Fs, std.sys.Clock } {
+priv fn App.flesh_ctrl(mut app: App, key: i32) needs { engine.Native } {
     if key == 97 || key == 101 { app.flesh_move(key == 101, .Row, false) } // A, E
     else if key == 98 || key == 102 { app.flesh_move(key == 102, .Char, false) } // B, F
     else if key == 112 || key == 110 { app.flesh_recall(key == 112) } // P, N
@@ -442,7 +442,7 @@ fn App.flesh_look(mut app: App) needs { engine.Native, std.sys.Fs } {
 }
 
 /// Picks up what helpers have said.
-priv fn App.flesh_helpers(mut app: App) needs { engine.Native, std.sys.Fs, std.sys.Clock } {
+priv fn App.flesh_helpers(mut app: App) needs { engine.Native, std.sys.Fs } {
     if app.edit.looks is .Some(h) && engine.Native.ended(h.pid) >= 0 {
         let said = std.sys.Fs.read_text(h.path) ?? ""
         app.edit.looks = .None

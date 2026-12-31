@@ -408,7 +408,7 @@ priv fn Engine.piece<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: 
     }
 }
 
-fn Engine.output<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, b: [u8], now: u64) needs { Native, std.sys.Clock } {
+fn Engine.output<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, b: [u8], now: u64) needs { Native } {
     let phase = eng.terms[i].phase
     // Until its line starts, what a runner prints is only its own editor.
     if phase == .Empty || (phase == .Running && !eng.terms[i].begun) {
@@ -441,7 +441,7 @@ fn Engine.keep<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine
 }
 
 /// Puts a new command in the list, with terminal `i` as the live one.
-fn Engine.start<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, id: str, private: bool, cwd: str, input: str) needs { Native, std.sys.Fs, std.sys.Clock } {
+fn Engine.start<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, id: str, private: bool, cwd: str, input: str) needs { Native, std.sys.Clock } {
     let quiet = private || !eng.saving
     let c: Cmd<S, C> = Cmd {
         card: Card.fresh<C>(),

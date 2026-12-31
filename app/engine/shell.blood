@@ -755,7 +755,7 @@ fn Shell.start_program(mut sh: Shell, args: [str], io: Io, group: i32, front: bo
 }
 
 /// Waits for a program. If Ctrl-Z pauses it, the whole line waits until Marrow says to go on.
-fn Shell.wait_for(mut sh: Shell, pid: i32, group: i32, text: str, io: Io) -> i64 needs { Native, std.sys.Fs } {
+fn Shell.wait_for(mut sh: Shell, pid: i32, group: i32, text: str, io: Io) -> i64 needs { Native } {
     while true {
         let how = Native.sh_wait(pid, 1)
         if how == 1024 {

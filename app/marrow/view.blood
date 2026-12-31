@@ -637,7 +637,6 @@ priv fn draw_leaving(app: App, mut v: ui.View<u8>) {
 }
 
 priv fn draw_list(app: App, mut v: ui.View<u8>) {
-    let k = app.colors()
     let l = app.layout
     if (app.welcome && app.eng.session.started == 0) && app.query is .None {
         draw_welcome(app, mut v)
@@ -1157,7 +1156,6 @@ priv fn App.target_text(app: App, i: u64, other: str) -> str { if app.heading_sh
 
 /// A command that has the input area: the end of its output, where its question is.
 priv fn draw_question(app: App, i: u64, mut v: ui.View<u8>) {
-    let m = app.look.metrics
     v.stack("asker", ui.Box { h: .Fixed { pt: ASK_HEAD } }) { mut v => draw_notice(app, i, mut v) }
     if app.eng.terms[i].pane.get_view(0) is .Some(p) { draw_run(app, p, app.layout.ask_rows, 0, mut v) }
 }

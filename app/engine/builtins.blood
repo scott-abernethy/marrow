@@ -280,7 +280,7 @@ priv fn Shell.drop_var(mut sh: Shell, name: str, scope: Scope) -> bool {
     sh.s.vars.remove(name) is .Some(_)
 }
 
-priv fn Shell.set(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+priv fn Shell.set(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
     let g = options(args, "l local;f function;g global;U universal;x export;u unexport;e erase;q query;a append;p prepend;n names;S show;L long; path; unpath")
     if !g.wrong.is_empty() { return sh.bad(io, "set: ${g.wrong}") }
     if g.has("U") { return sh.bad(io, "set: there are no universal variables. For every new window, put \"set -gx NAME VALUE\" in ~/.config/marrow/config.flesh") }

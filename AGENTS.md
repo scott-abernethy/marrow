@@ -8,6 +8,7 @@ We use [mise](https://mise.jdx.dev). `mise.toml` pins Blood and has every task, 
 
 - `mise run build` builds into `app/build`
 - `mise run test` runs every test, with no window. One end-to-end test: `cd app && python3 test.py saves`, after a build
+- `mise run lint` looks for likely mistakes and dead code. Run it before you finish a change: warnings fail it, advice doesn't
 - `mise run start` builds and opens the app
 - `mise run speed` opens real windows and types into them, so ask first. See [docs/speed.md](docs/speed.md)
 

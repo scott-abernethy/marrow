@@ -30,6 +30,11 @@ dir = "app"
 depends = ["build"]
 run = ["blood test core lang engine marrow", "python3 test.py"]
 
+[tasks.lint]
+description = "Check the code for likely mistakes and dead code"
+dir = "app"
+run = "blood lint --dead"
+
 [tasks.speed]
 description = "Time Marrow against Ghostty and bterm, in real windows. See docs/speed.md"
 depends = ["build"]
