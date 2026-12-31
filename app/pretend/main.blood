@@ -147,7 +147,7 @@ priv fn act(s: Step) needs { Tty, std.sys.Clock } {
         .Lines(n) => { for i in 0..n { say("line ${i + 1}\n") } }
         .Styles => {
             // Every bar is in the same column if all characters are as wide as they should be.
-            say("plain text here     |\n\u{1b}[1mbold text here      \u{1b}[0m|\n\u{1b}[1;32mbold\u{1b}[39m, \u{1b}[34mblue\u{1b}[39m, \u{1b}[31mred\u{1b}[0m     |\n\u{1b}[3mitalic\u{1b}[0m \u{1b}[4munderlined\u{1b}[0m   |\n✔ ⠓ → 日本 é        |\n")
+            say("plain text here     |\n\u{1b}[1mbold text here      \u{1b}[0m|\n\u{1b}[1;32mbold\u{1b}[39m, \u{1b}[34mblue\u{1b}[39m, \u{1b}[31mred\u{1b}[0m     |\n\u{1b}[3mitalic\u{1b}[0m \u{1b}[4munderlined\u{1b}[0m   |\n\u{1b}[1;3mbold italic\u{1b}[0m         |\n✔ ⠓ → 日本 é        |\n")
         }
         .Progress(n) => progress(n)
         .Wait(ms) => rest(ms)

@@ -541,6 +541,14 @@ def left_edge(path):
     return out
 def corner(path): return left_edge(path)[0]
 
+def styles(r):
+    # The same command and words each time, so only the style can differ. Linux may have no italic that fits.
+    def shot(style):
+        open(r.home + '/s', 'w').write(f'\033[{style}mstyled words\033[0m\n'); p = r.d + '/s.png'; shutil.rmtree(r.store, ignore_errors=True)
+        r.drive(typed('cat s') + f'wait 60\nshot {p}\n'); return open(p, 'rb').read()
+    plain, bold = shot('0'), shot('1'); yield 'bold text looks bold', (shot('0') == plain, shot('1') == bold, bold == plain), (True, True, False)
+    if sys.platform == 'darwin': yield 'and italic text slants, bold or not', (shot('3') == plain, shot('1;3') == bold), (False, False)
+
 def grows(r):
     # A tiling window manager gives Marrow a size it didn't ask for. All of it must be drawn.
     pic = r.d + '/a.png'; r.config('theme = "light"\n'); r.drive(f'size 800 963\nwait 200\nidle\nwait 60\nshot {pic}\n')
@@ -846,7 +854,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, early, paused]
+tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

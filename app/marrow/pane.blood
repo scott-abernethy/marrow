@@ -3,6 +3,10 @@ namespace marrow
 
 const FONT_PT: f32 = 13.0
 
+/// Fonts for styled text. Each is the ordinary one if there is none that fits.
+@derive(Copy)
+pub struct Faces { bold: u8 = ui.FACE_MONO, italic: u8 = ui.FACE_MONO, bold_italic: u8 = ui.FACE_MONO }
+
 pub struct Pane { ui: ui.terminal.PaneState, light: bool }
 
 /// What the window keeps beside each command.
@@ -34,14 +38,16 @@ impl engine.Card for Shown {
 }
 
 /// An empty one, which every other is made like.
-fn first_pane(look: Look) -> Pane { new_pane(1, 1, look.theme.light(), look.theme.terminal(), look.metrics, look.bold) }
+fn first_pane(look: Look) -> Pane { new_pane(1, 1, look.theme.light(), look.theme.terminal(), look.metrics, look.faces) }
 
-priv fn new_pane(rows: u64, cols: u64, light: bool, move theme: ui.terminal.Theme, m: ui.terminal.CellMetrics, bold: u8) -> Pane {
+priv fn new_pane(rows: u64, cols: u64, light: bool, move theme: ui.terminal.Theme, m: ui.terminal.CellMetrics, faces: Faces) -> Pane {
     let kind: ui.terminal.ThemeKind = if light { .Light } else { .Dark }
     let p = ui.terminal.PaneState.with_scrollback(rows, cols, kind, 10_000, ui.terminal.HostPlatform.current())
     p.set_custom_theme(move theme, kind)
     p.set_metrics(m, FONT_PT)
-    p.bold_face = bold
+    p.bold_face = faces.bold
+    p.italic_face = faces.italic
+    p.bold_italic_face = faces.bold_italic
     // A blinking cursor would keep an idle window drawing.
     p.cursor_blink_enabled = false
     p.bg_alpha = 0.0 // the card shows through
@@ -49,7 +55,10 @@ priv fn new_pane(rows: u64, cols: u64, light: bool, move theme: ui.terminal.Them
 }
 
 impl engine.Screen for Pane {
-    fn blank(like: Pane, rows: u64, cols: u64) -> Pane { new_pane(rows, cols, like.light, like.ui.theme.clone(), like.ui.metrics, like.ui.bold_face) }
+    fn blank(like: Pane, rows: u64, cols: u64) -> Pane {
+        let faces = Faces { bold: like.ui.bold_face, italic: like.ui.italic_face, bold_italic: like.ui.bold_italic_face }
+        new_pane(rows, cols, like.light, like.ui.theme.clone(), like.ui.metrics, faces)
+    }
     fn feed(mut s: Pane, b: [u8], now: u64, mut asks: Vec<engine.Ask>) {
         let actions: Vec<ui.terminal.PaneAction> = []
         s.ui.feed_deferred(b, now, mut actions)

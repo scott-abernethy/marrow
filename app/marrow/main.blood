@@ -53,13 +53,30 @@ priv fn measure(sh: ui.Window, scale: f32) -> ui.terminal.CellMetrics needs { ui
     m
 }
 
-/// A bold face for the terminal. Every character has to be as wide as an ordinary one, or bold text drifts
-/// off the grid. On macOS the first name is the system's own, which has no public one.
-priv fn bold_face(mut sh: ui.Window) -> u8 needs { ui.WindowHost } {
-    let names: [(str, u8); 3] = if engine.on_mac() { [(".AppleSystemUIFontMonospaced", 3), ("SF Mono", 2), ("Menlo", 3)] } else { [("SF Mono", 2), ("Menlo", 3), ("monospace", 3)] }
+/// The faces for bold and italic text. On macOS the first names are the system's own, which have no public
+/// ones. On Linux, only bold can be had for whatever font is the default, so italics need a known one.
+priv fn faces_for(mut sh: ui.Window) -> Faces needs { ui.WindowHost } {
+    if engine.on_mac() {
+        Faces {
+            bold: face_of(mut sh, ui.FACE_USER, [(".AppleSystemUIFontMonospaced", 3), ("SF Mono", 2), ("Menlo", 3)])
+            italic: face_of(mut sh, ui.FACE_USER + 1, [(".AppleSystemUIFontMonospaced-RegularItalic", 0), ("Menlo-Italic", 0)])
+            bold_italic: face_of(mut sh, ui.FACE_USER + 2, [(".AppleSystemUIFontMonospaced-BoldItalic", 0), ("Menlo-BoldItalic", 0)])
+        }
+    } else {
+        Faces {
+            bold: face_of(mut sh, ui.FACE_USER, [("SF Mono", 2), ("Menlo", 3), ("monospace", 3)])
+            italic: face_of(mut sh, ui.FACE_USER + 1, [("DejaVuSansMono-Oblique", 0)])
+            bold_italic: face_of(mut sh, ui.FACE_USER + 2, [("DejaVuSansMono-BoldOblique", 0)])
+        }
+    }
+}
+
+/// The first of some fonts that fits, or the ordinary face. Every character has to be as wide as an ordinary
+/// one, or the text drifts off the grid.
+priv fn face_of(mut sh: ui.Window, slot: u8, names: [(str, u8)]) -> u8 needs { ui.WindowHost } {
     let want = sh.measure_text("MMMMMMMMMM", FONT_PT, ui.FACE_MONO, "")
     for (name, weight) in names {
-        if sh.font(ui.FACE_USER, name, weight) && std.f32.abs(sh.measure_text("MMMMMMMMMM", FONT_PT, ui.FACE_USER, "") - want) < 0.1 { return ui.FACE_USER }
+        if sh.font(slot, name, weight) && std.f32.abs(sh.measure_text("MMMMMMMMMM", FONT_PT, slot, "") - want) < 0.1 { return slot }
     }
     ui.FACE_MONO
 }
@@ -90,8 +107,8 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, std.os.Libc, engin
     if !sh.is_open() { return 1 }
     defer sh.close()
     if !headless { Desktop.icon(engine.cstr("${engine.exe_path()}.icns")) }
-    let bold = bold_face(mut sh)
-    let look = Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, widths: label_widths(sh), theme: settings.theme, colors: settings.theme.colors() }
+    let faces = faces_for(mut sh)
+    let look = Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), faces, widths: label_widths(sh), theme: settings.theme, colors: settings.theme.colors() }
     let (rows, cols) = grid(look.metrics, w, h)
     if !headless { Desktop.wake(sh.host_handle()) }
     let eng = engine.open<Pane, Shown>(first_pane(look), settings.save_output, rows, cols)?

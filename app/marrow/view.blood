@@ -600,7 +600,7 @@ priv fn draw_nothing(app: App, mut v: ui.View<u8>) {
 priv fn draw_words(app: App, s: str, x: f32, y: f32, h: f32, mut v: ui.View<u8>) {
     let hay = std.text.lower(s)
     if hay.len() != s.len() { return }
-    let font = ui.Font.aligned(FONT_PT, app.look.bold, .Left)
+    let font = ui.Font.aligned(FONT_PT, app.look.faces.bold, .Left)
     for w in app.words {
         let from: u64 = 0
         while from + w.len() <= hay.len() {
@@ -876,13 +876,13 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
         let y = HEAD - 2.0
         for l in app.whole_input(ix) {
             if app.marking(ix) { draw_words(app, l, app.look.metrics.pad_x, y, app.look.metrics.cell_h, mut v) }
-            put(mut v, l, app.look.metrics.pad_x, y, app.win_w - app.look.metrics.pad_x * 2.0, app.look.metrics.cell_h, color, FONT_PT, app.look.bold)
+            put(mut v, l, app.look.metrics.pad_x, y, app.win_w - app.look.metrics.pad_x * 2.0, app.look.metrics.cell_h, color, FONT_PT, app.look.faces.bold)
             y += app.look.metrics.cell_h
         }
     } else {
         let said = fit(r.input, (room / cell).to_u64())
         if app.marking(ix) { draw_words(app, said, x, 6.0, HEAD - 11.0, mut v) }
-        put(mut v, said, x, 0.0, room, HEAD, color, FONT_PT, app.look.bold)
+        put(mut v, said, x, 0.0, room, HEAD, color, FONT_PT, app.look.faces.bold)
         let used = (core.length(said) + 2).to_f32() * cell
         x += used
         room -= used
@@ -1149,7 +1149,7 @@ priv fn draw_notice(app: App, i: u64, mut v: ui.View<u8>) {
     let room = right - key_w - x
     if !name.is_empty() {
         let said = fit(name, (std.f32.max(8.0 * m.cell_w, room - 170.0) / m.cell_w).to_u64())
-        put(mut v, said, x, 3.0, room, ASK_HEAD, k.ink, 12.0, app.look.bold)
+        put(mut v, said, x, 3.0, room, ASK_HEAD, k.ink, 12.0, app.look.faces.bold)
         x += (core.length(said) + 2).to_f32() * m.cell_w * 0.93
     }
     put(mut v, what, x, 3.0, std.f32.max(0.0, right - key_w - x), ASK_HEAD, color, 12.0, ui.FACE_MEDIUM)

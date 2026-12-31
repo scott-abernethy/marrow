@@ -4,7 +4,7 @@ namespace marrow
 
 pub struct Look {
     metrics: ui.terminal.CellMetrics
-    bold: u8 = ui.FACE_MONO
+    faces: Faces = Faces {}
     /// How wide each button label is.
     widths: Vec<(str, f32)> = []
     theme: Palette
