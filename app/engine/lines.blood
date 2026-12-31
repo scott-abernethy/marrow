@@ -65,7 +65,7 @@ fn Engine.flesh_start<S: Screen + std.Storable, C: Card + std.Storable>(mut eng:
     eng.session.env = flesh_env()
     eng.session.env.push("MARROW_DIR=${eng.dir}")
     eng.session.env.push("MARROW_BIN=$bin")
-    let here = std.sys.Env.var("PWD") ?? "/"
+    let here = folder_now()
     eng.here = if here == "/" { eng.home.clone() } else { here }
     eng.cur = PROMPT_FD
     eng.terms.push(Term { fd: PROMPT_FD, phase: .Prompt, marks: core.Splitter.new("") })
@@ -235,6 +235,8 @@ fn Engine.ended<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engin
         eng.flesh_absorb(i)
     }
     if eng.terms[i].free {
+        // What `stty` changed lasts, like the rest, unless a later line has started.
+        if eng.latest(i) { Native.remember(eng.terms[i].fd) }
         eng.settle(i, status)
     } else {
         eng.finish(i, status)

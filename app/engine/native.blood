@@ -49,6 +49,8 @@ pub extern service Native {
     fn sh_pid() -> i32 = "marrow_sh_pid"
     fn put(path: [u8], bytes: [u8]) -> i32 = "marrow_put"
     fn sh_leave(status: i32) = "marrow_sh_leave"
+    fn sh_behind(group: i32) = "marrow_sh_behind"
+    fn sh_here(path: [u8], mut into: [u8]) -> u64 = "marrow_sh_here"
     fn sh_relay(from: i32, errors: i32, to: i32, errors_to: i32, mark: [u8]) -> i32 = "marrow_sh_relay"
     fn sh_end(pid: i32, sig: i32) = "marrow_sh_end"
 }
@@ -59,10 +61,10 @@ fn cstr(s: str) -> Vec<u8> {
     v
 }
 
-/// Strings that each end in NUL.
+/// Strings that each end in NUL. One that has a NUL in it stops there, or the rest would look like another string.
 fn cstrs(all: [str]) -> Vec<u8> {
     let v = Vec.new<u8>()
-    for s in all { v.push_bytes(cstr(s)) }
+    for s in all { v.push_bytes(cstr(lang.to_nul(s))) }
     v
 }
 
@@ -70,6 +72,14 @@ fn exe_path() -> str needs { Native } {
     let b = Vec.filled<u8>(4096, 0)
     let _ = Native.exe(mut b)
     c_text(b)
+}
+
+/// The folder this program is in, by the name that `$PWD` gives it if that is right.
+fn folder_now() -> str needs { Native, std.sys.Env } {
+    let said = std.sys.Env.var("PWD") ?? ""
+    let b = Vec.filled<u8>(4096, 0)
+    if Native.sh_here(cstr(said), mut b) > 0 { return c_text(b) }
+    if said.is_empty() { "/" } else { said }
 }
 
 /// A secret too long to guess.

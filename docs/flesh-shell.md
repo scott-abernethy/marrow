@@ -91,7 +91,7 @@ If fish is installed, Tab asks it. Otherwise Marrow offers programs, builtins, f
 **Different on purpose:**
 
 - A block that pipes into a program stops when the program does. In fish 4.10, `while true; echo a; end | head -2` never ends.
-- `disown` isn't needed. A program started with `&` keeps going after its line, until the window closes.
+- `disown` isn't needed. A program started with `&` keeps going after its line, until the window closes or you stop its line by force. Start it with `nohup` to keep it after that.
 
 **Known weaknesses:**
 

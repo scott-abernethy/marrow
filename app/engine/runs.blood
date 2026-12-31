@@ -356,13 +356,15 @@ fn Engine.abandon<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Eng
 priv fn Engine.move_along<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, now: u64) needs { Native, std.sys.Fs, std.sys.Clock } {
     eng.flesh_tend(now)
     eng.answer_waits()
+    if eng.deleted is .Some(d) && now >= d.until { eng.forget_deleted() }
     let root = std.mem.replace(mut eng.wanted, "")
     if !root.is_empty() { eng.launch(root, false) }
-    for i in 0..eng.watches.len() {
-        if now >= eng.watches[i].next_at && eng.run_of(eng.watches[i].root) is .None {
-            eng.watches[i].next_at = std.u64.MAX // set again when it ends
-            eng.launch(eng.watches[i].root.clone(), true)
-        }
+    // Listed first, because a watch that can't start is dropped.
+    let due: Vec<str> = []
+    for w in eng.watches { if now >= w.next_at && eng.run_of(w.root) is .None { due.push(w.root.clone()) } }
+    for r in due {
+        if eng.watch_of(r) is .Some(w) { eng.watches[w].next_at = std.u64.MAX } // set again when it ends
+        eng.launch(r, true)
     }
     let i: u64 = 0
     while i < eng.terms.len() {
@@ -385,7 +387,13 @@ pub fn Engine.read<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: En
     // Cleared before reading: anything that arrives from here on posts another wake.
     Native.awake()
     eng.pump(now)
+    let was = eng.index_inode
     eng.sync()
+    // A list that was replaced is a new file, and the watch is on the old one.
+    if eng.index_inode != was {
+        Native.close(eng.index_watch)
+        eng.index_watch = -1
+    }
     if eng.index_watch < 0 { eng.index_watch = Native.watch_file(cstr(eng.store.index())) }
 }
 
@@ -588,10 +596,22 @@ fn Engine.redirect<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: En
 /// Lets a paused command go on, in the same card.
 fn Engine.resume<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>, i: u64, keys: bool) needs { Native, std.sys.Fs, std.sys.Clock } {
     let .Some(c) = eng.find(eng.terms[i].cmd) else { return }
-    let p = eng.mold.blank(eng.rows, eng.cols)
     let ignored: Vec<Ask> = []
-    if !eng.cmds[c].private { p.feed(eng.store.output(eng.cmds[c].rec.id), 0, mut ignored) }
-    eng.terms[i].pane = [move p]
+    if eng.cmds[c].private && eng.cmds[c].view.len() > 0 {
+        // Its output is nowhere else. The cursor was hidden when it paused.
+        let view = std.mem.replace(mut eng.cmds[c].view, [])
+        view[0].resize(eng.rows, eng.cols)
+        view[0].feed(std.bytes.of_str("\u{1b}[?25h"), 0, mut ignored)
+        eng.terms[i].pane = move view
+    } else {
+        let p = eng.mold.blank(eng.rows, eng.cols)
+        if !eng.cmds[c].private { p.feed(eng.store.output(eng.cmds[c].rec.id), 0, mut ignored) }
+        eng.terms[i].pane = [move p]
+    }
+    // The window may have changed size since.
+    Native.resize(eng.terms[i].fd, eng.rows.to_u32(), eng.cols.to_u32())
+    eng.cmds[c].rec.rows = eng.rows
+    eng.cmds[c].rec.cols = eng.cols
     eng.cmds[c].rec.state = .Running
     eng.cmds[c].view = []
     eng.terms[i].phase = .Running
@@ -602,7 +622,8 @@ fn Engine.resume<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engi
     eng.terms[i].aside = !keys
     eng.terms[i].wanted_at = std.sys.Clock.now()
     let _ = Native.write(eng.terms[i].go, std.bytes.of_str("on\n"))
-    if keys { eng.take(i) } else { eng.go_home() }
+    // Without them, whatever has the keys keeps them: that may be the line that asked for this.
+    if keys { eng.take(i) }
     eng.regroup()
     eng.dirty = true
 }

@@ -373,7 +373,11 @@ fn Engine.output<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engi
         if eng.find(eng.terms[i].cmd) is .Some(c) {
             eng.terms[i].printed = true
             eng.terms[i].output_at = now
-            if eng.terms[i].watch { eng.keep_watch(i, c, b) } else {
+            if eng.terms[i].watch {
+                let from = eng.terms[i].out.len()
+                eng.keep_watch(i, c, b)
+                if eng.terms[i].errors { add_span(mut eng.cmds[c].rec.errors, from, eng.terms[i].out.len()) }
+            } else {
                 let from = eng.cmds[c].rec.bytes
                 eng.keep(c, b)
                 if eng.terms[i].errors { add_span(mut eng.cmds[c].rec.errors, from, eng.cmds[c].rec.bytes) }
@@ -400,8 +404,10 @@ fn Engine.keep<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine
     let n = std.num.min(room, b.len())
     if n < b.len() { eng.cmds[c].rec.cut = true }
     if eng.cmds[c].file < 0 || n == 0 { return }
-    let _ = Native.write(eng.cmds[c].file, b[0..n])
-    eng.cmds[c].rec.bytes += n
+    // A full disk may take less.
+    let kept = std.num.max(0, Native.write(eng.cmds[c].file, b[0..n])).to_u64()
+    if kept < n { eng.cmds[c].rec.cut = true }
+    eng.cmds[c].rec.bytes += kept
 }
 
 /// Puts a new command in the list, with terminal `i` as the live one.
@@ -609,9 +615,12 @@ fn Engine.sync<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine
     eng.index_inode = st.inode
     eng.index_pos = st.len
     let again = false
+    // Looking through the list for each would take a while when a long one is read.
+    let places = Map.new<str, u64>()
+    for i in 0..eng.cmds.len() { places.insert(eng.cmds[i].rec.id.clone(), i) }
     for r in move rs {
         if !r.again.is_empty() { again = true }
-        if eng.find(r.id) is .Some(i) {
+        if places.lookup(r.id) is .Some(i) {
             if eng.cmds[i].rec.source == .Agent || eng.cmds[i].rec.state == .Lost {
                 if eng.cmds[i].rec != r {
                     eng.cmds[i].rec = r
@@ -620,6 +629,7 @@ fn Engine.sync<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine
                 }
             }
         } else {
+            places.insert(r.id.clone(), eng.cmds.len())
             eng.cmds.push(Cmd { rec: r, card: Card.fresh<C>(), face: eng.cmds.len(), other: true })
             eng.dirty = true
         }
@@ -650,6 +660,7 @@ fn Engine.delete<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engi
     // The whole card goes, with every run of it.
     let root = root_of(eng.cmds[c].rec)
     eng.abandon(root)
+    eng.forget_deleted()
     let kept: Deleted<S, C> = Deleted { input: eng.cmds[c].rec.input.clone(), until: std.sys.Clock.now() + UNDO_NS }
     let ids: Vec<str> = []
     for i in 0..eng.cmds.len() {
@@ -675,6 +686,13 @@ fn Engine.delete<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engi
     eng.dirty = true
 }
 
+/// The last card deleted can't come back now, so a paused command in it can't go on, and ends.
+fn Engine.forget_deleted<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) needs { Native } {
+    let .Some(d) = std.mem.replace(mut eng.deleted, .None) else { return }
+    for c in d.cmds { for t in eng.terms { if t.paused && t.phase == .Left && !t.ended && t.cmd == c.rec.id { Native.kill(t.fd, t.pid) } } }
+    eng.dirty = true
+}
+
 /// Brings back the card that was just deleted. True if there was one.
 fn Engine.undelete<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: Engine<S, C>) -> bool needs { std.sys.Fs, std.sys.Clock, Native } {
     let .Some(d) = std.mem.replace(mut eng.deleted, .None) else { return false }
@@ -691,6 +709,8 @@ fn Engine.undelete<S: Screen + std.Storable, C: Card + std.Storable>(mut eng: En
         at += 1
     }
     if back.len() > 0 { eng.store.put_back(back, outputs) }
+    // One that is paused, or left something running, may print more.
+    for r in back { if eng.terms.any({ t => !t.ended && t.cmd == r.id }) && eng.find(r.id) is .Some(c) { eng.cmds[c].file = Native.append(cstr(eng.store.out(r.id))) } }
     eng.regroup()
     eng.advance() // it may have been queued, and its turn may have come
     eng.dirty = true

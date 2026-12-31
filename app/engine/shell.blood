@@ -37,6 +37,8 @@ struct Shell {
     subbed: Option<i64> = .None
     /// Set by "string collect", so that a substitution stays in one piece.
     whole: bool = false
+    /// A program was ended by a signal, and may have left the terminal as nobody wants it.
+    crashed: bool = false
     /// True if the current builtin has a pipe or file of its own to read.
     fed: bool = false
     /// The folder for files that hold what a block wrote.
@@ -200,7 +202,9 @@ priv fn Shell.word(mut sh: Shell, w: lang.Word, io: Io) -> Option<Vec<str>> need
     let order: Vec<u64> = []
     let total: u64 = 1
     for r in 1..4 * n + 1 { for k in 0..n { if vals[k].rank == r { order.push(k) } } }
-    for v in vals { total *= v.all.len() }
+    // So many that they can't be counted are too many as well.
+    let none = vals.any({ v => v.all.is_empty() })
+    for v in vals { if total <= 1_000_000 { total *= if none { 0 } else { v.all.len() } } }
     if total > 1_000_000 {
         sh.status = 2
         let _ = sh.bad(io, "this word has too many combinations")
@@ -293,7 +297,15 @@ fn Shell.capture(mut sh: Shell, body: [lang.Job], io: Io) -> str needs { Native,
     Native.sh_rewind(fd)
     let b = sh.read_all(fd)
     Native.close(fd)
-    std.text.from_utf8_lossy(b)
+    without_nuls(std.text.from_utf8_lossy(b))
+}
+
+/// Each line up to its first NUL, as in fish. Nothing that is given to a program could hold the rest.
+fn without_nuls(text: str) -> str {
+    if !text.contains("\u{0}") { return text.clone() }
+    let out: Vec<str> = []
+    for l in text.split("\n") { out.push(lang.to_nul(l)) }
+    lang.joined(out, "\n")
 }
 
 fn Shell.read_all(sh: Shell, fd: i32) -> Vec<u8> needs { Native } {
@@ -399,6 +411,8 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
     for k in 0..n {
         let st = j.stages[k]
         let mine = Io { i: input, ..io }
+        // A program in a substitution joins the pipe's group, or it would take the keyboard from it for good.
+        if !j.background { sh.group = group }
         // A block or function writes to a file first. Which of the two it is can depend on the words.
         let args: Vec<str> = []
         let ok = true
@@ -496,6 +510,7 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
         Native.close(late_in)
     }
     sh.group = outer
+    sh.crashed = false
     if j.background {
         if kids.len() > 0 {
             let pids: Vec<i32> = []
@@ -506,13 +521,17 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
             sh.last_pid = pids[pids.len() - 1]
             for r in relays { pids.push(r) }
             sh.works.push(Work { id: sh.works.len() + 1, group, pids, text: j.text.clone() })
+            Native.sh_behind(group)
         }
         // Like fish, starting a job says nothing about how it went.
         if kids.is_empty() { sh.status = codes[n - 1] }
         return
     }
     for c in kids { codes[c.stage] = sh.wait_for(c.pid, group, j.text, io) }
-    if kids.len() > 0 && outer == 0 { Native.sh_front(0) }
+    if kids.len() > 0 && outer == 0 {
+        Native.sh_front(0)
+        Native.sh_modes(if sh.crashed { 3 } else { 2 })
+    }
     for r in relays {
         // Until everything it wrote has been passed on. Ctrl-C ends that too.
         while Native.sh_wait(r, 2) == -1 { if Native.sh_broke() != 0 { sh.stop(); Native.sh_end(r, 15) } }
@@ -656,7 +675,9 @@ fn Shell.is_inside(mut sh: Shell, name: str) -> bool needs { Native, std.sys.Fs,
         let set = sh.text_of("XDG_CONFIG_HOME")
         let path = "${if set.is_empty() { "${sh.text_of("HOME")}/.config" } else { set }}/fish/functions/$name.fish"
         if Native.sh_look(cstr(path)) > 0 {
+            let was = sh.status
             let _ = sh.source(path, [], Io { i: 0, o: 1, e: 2 })
+            sh.status = was
             if sh.s.funcs.contains(name) { return true }
         }
     }
@@ -790,7 +811,8 @@ fn Shell.run_text(mut sh: Shell, text: str, from: str, args: [str], io: Io, own:
     }
     let file = sh.file.clone()
     if !from.is_empty() { sh.file = from.clone() }
-    sh.status = 0
+    // It starts with the last status, and keeps it if it does nothing. "eval" doesn't.
+    if from.is_empty() && body.is_empty() { sh.status = 0 }
     sh.jobs(body, io)
     sh.file = file
     if own { sh.frames.truncate(sh.frames.len() - 1) }
@@ -834,6 +856,8 @@ fn Shell.start_program(mut sh: Shell, args: [str], io: Io, group: i32, front: bo
     // The group's first program may have gone already.
     if pid == -1 && group > 0 { pid = Native.sh_exec(mut a, mut e, io.i, io.o, io.e, 0, if front { 1 } else { 0 }) }
     if pid > 0 { return pid }
+    // It was there a moment ago, so this is about what its first line says.
+    if pid == -2 { return -(sh.bad(io, "can't run ${args[0]}: the program that its first line names isn't there", 127).to_i32()) }
     -(sh.bad(io, "can't run ${args[0]}: ${reason(-pid)}", 126).to_i32())
 }
 
@@ -853,11 +877,14 @@ fn Shell.wait_for(mut sh: Shell, pid: i32, group: i32, text: str, io: Io) -> i64
             Native.sh_modes(1)
             Native.sh_front(group)
             Native.sh_signal(group, SIGCONT())
+            // The window may have another size now, and only what has the keyboard was told.
+            Native.sh_signal(group, SIGWINCH)
             continue
         }
         if how == -2 { return 0 }
         if how < 256 { return how.to_i64() }
         let sig = how - 256
+        if sig != 13 { sh.crashed = true }
         if sig == 2 { sh.stop() }
         else if sig != 13 && sig != 15 && sig != 1 { sh.say(io.e, "flesh: \"$text\" was ended by signal $sig\n") }
         return 128 + sig.to_i64()
@@ -865,6 +892,7 @@ fn Shell.wait_for(mut sh: Shell, pid: i32, group: i32, text: str, io: Io) -> i64
     0
 }
 
+priv const SIGWINCH: i32 = 28
 fn SIGCONT() -> i32 { if on_mac() { 19 } else { 18 } }
 
 /// Collects background programs that have ended.
@@ -883,6 +911,13 @@ fn Shell.reap(mut sh: Shell) needs { Native } {
             left.push(move w)
         }
     }
+    sh.keep_works(move left)
+}
+
+/// Changes which background programs there are, and which would be told if the window closed.
+fn Shell.keep_works(mut sh: Shell, move left: Vec<Work>) needs { Native } {
+    Native.sh_behind(0)
+    for w in left { Native.sh_behind(w.group) }
     sh.works = left
 }
 
@@ -939,6 +974,7 @@ fn shell_run() -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     sh.key = sh.answer()
     sh.mark("ready;${core.FORMAT}")
     let status: i64 = std.num.parse_i64(sh.answer()) ?? 0
+    Native.sh_modes(2) // an earlier line may have changed them since this began
     sh.s.apply(std.sys.Fs.read("$dir/run.$n") ?? [])
     let line = std.sys.Fs.read_text("$dir/line.$n") ?? ""
     let io = Io { i: 0, o: 1, e: 2 }
@@ -988,7 +1024,7 @@ fn shell_script(args: [str]) -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.
     let sh = Shell.new()
     let _ = Native.sh_start(0)
     sh.tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
-    sh.s = first_session(std.sys.Env.var("PWD") ?? "/")
+    sh.s = first_session(folder_now())
     let io = Io { i: 0, o: 1, e: 2 }
     let command = args.len() > 1 && args[0] == "-c"
     let more = std.slice.to_vec(args[if command { 2 } else { std.num.min(1, args.len()) }..args.len()])

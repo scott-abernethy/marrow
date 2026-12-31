@@ -129,7 +129,7 @@ fn Shell.builtin(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.
         let n: Option<i64> = if rest.is_empty() { .Some(sh.status) } else { number(rest[0]) }
         let .Some(v) = n else { return sh.bad(io, "$name: \"${rest[0]}\" isn't a number") }
         sh.flow = if name == "exit" { .Exit } else { .Return }
-        return if v < 0 { 256 + v % 256 } else { v % 256 }
+        return if v < 0 { 256 + v % 256 } else { std.num.min(v, 255) }
     }
     if name == "break" || name == "continue" {
         if sh.loops == 0 { return sh.bad(io, "\"$name\" only works in a loop", 1) }
@@ -235,13 +235,56 @@ priv fn Shell.echo(sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
     }
     if i < args.len() && args[i] == "--" { i += 1 }
     let text = lang.joined(args[i..args.len()], gap)
+    let bytes = std.bytes.of_str(text)
     if codes {
-        // The language's own escapes, and "\c" to stop.
-        let cut = text.find("\\c") ?? text.len()
-        if cut < text.len() { line = false; text = text[0..cut].clone() }
-        text = text.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r").replace("\\e", "\u{1b}").replace("\\033", "\u{1b}").replace("\\x1b", "\u{1b}").replace("\\a", "\u{7}").replace("\\\\", "\\")
+        let (all, on) = with_codes(bytes)
+        bytes = all
+        if !on { line = false }
     }
-    if Native.sh_write(io.o, std.bytes.of_str("$text${if line { "\n" } else { "" }}")) == 0 { 0 } else { 1 }
+    if line { bytes.push(10) }
+    if Native.sh_write(io.o, bytes) == 0 { 0 } else { 1 }
+}
+
+/// What `echo -e` makes of its codes. False if "\c" said to stop there.
+priv fn with_codes(b: [u8]) -> (Vec<u8>, bool) {
+    let out = Vec.new<u8>()
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if c != 92 || i == b.len() { out.push(c); continue }
+        let k = b[i]
+        i += 1
+        if k == 99 { return (out, false) }
+        let plain: u8 = match k { 97 => 7, 98 => 8, 101 => 27, 102 => 12, 110 => 10, 114 => 13, 116 => 9, 118 => 11, 92 => 92, _ => 0 }
+        if plain != 0 { out.push(plain); continue }
+        // "\x41", "\101" and "\0101" are all A.
+        let base: u64 = if k == 120 { 16 } else { 8 }
+        let most: u64 = if k == 120 { 2 } else { 3 }
+        if k >= 49 && k <= 55 { i -= 1 } else if k != 48 && k != 120 { out.push(c); out.push(k); continue }
+        let v: u64 = 0
+        let n: u64 = 0
+        while n < most && i < b.len() && lang.hex(b[i]) is .Some(d) && d.to_u64() < base {
+            v = v * base + d.to_u64()
+            i += 1
+            n += 1
+        }
+        out.push((v % 256).to_u8())
+    }
+    (out, true)
+}
+
+/// How many whole characters there are. The bytes of one arrive one at a time.
+priv fn whole_letters(b: [u8]) -> i64 {
+    let n: i64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let len: u64 = if b[i] >= 240 { 4 } else if b[i] >= 224 { 3 } else if b[i] >= 192 { 2 } else { 1 }
+        if i + len > b.len() { break }
+        i += len
+        n += 1
+    }
+    n
 }
 
 // Variables
@@ -439,7 +482,7 @@ priv fn Shell.keys(mut sh: Shell, io: Io, mut line: Vec<u8>, hidden: bool, most:
     Native.sh_keys(io.i, 1)
     let b = Vec.filled<u8>(1, 0)
     let ended = false
-    while most <= 0 || letters(std.text.from_utf8_lossy(line)).len().to_i64() < most {
+    while most <= 0 || whole_letters(line) < most {
         if Native.sh_read(io.i, mut b) <= 0 { ended = true; break }
         let c = b[0]
         if c == 10 || c == 13 { break }
@@ -489,13 +532,13 @@ priv fn Shell.read(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
         if Native.sh_read(io.i, mut b) <= 0 { ended = true; break }
         if b[0] == 10 { break }
         line.push(b[0])
-        if most > 0 && line.len().to_i64() >= most { break }
+        if most > 0 && whole_letters(line) >= most { break }
     }
-    let text = std.text.from_utf8_lossy(line)
+    let text = lang.to_nul(std.text.from_utf8_lossy(line))
     let scope = if g.has("l") { Scope.Local } else if g.has("f") { Scope.Func } else if g.has("g") { Scope.Global } else { Scope.Usual }
     let out: Option<bool> = if g.has("x") { .Some(true) } else if g.has("u") { .Some(false) } else { .None }
     if g.rest.is_empty() {
-        if !ended || !text.is_empty() { sh.say(io.o, "$text\n") }
+        sh.say(io.o, text)
     } else {
         let list = g.has("a")
         let parts: Vec<str> = []
@@ -790,7 +833,7 @@ priv fn Shell.wait_mine(mut sh: Shell, args: [str], io: Io) -> i64 needs { Nativ
         w.pids.retain({ p => !all.any({ a => a == p }) })
         if w.pids.len() > 0 { left.push(move w) }
     }
-    sh.works = left
+    sh.keep_works(move left)
     // fish says 0 here however the commands went. A process that isn't ours is a mistake, though.
     if last == 127 { 127 } else { 0 }
 }
@@ -938,13 +981,13 @@ priv fn Shell.string(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native }
             a = if a < 0 { std.num.max(0, n + a) } else { std.num.min(a - 1, n) }
             let b = nums.lookup("e") ?? n
             if b < 0 { b = n + b }
-            if nums.lookup("l") is .Some(l) { if l < 0 { return sh.bad(io, "string sub: a length can't be negative") }; b = std.num.min(n, a + l) }
+            if nums.lookup("l") is .Some(l) { if l < 0 { return sh.bad(io, "string sub: a length can't be negative") }; b = a + std.num.min(l, n - a) }
             b = std.num.max(a, std.num.min(b, n))
             if b - a < n { hit = true }
             out.push(lang.joined(ls[a.to_u64()..b.to_u64()], ""))
         } else if what == "repeat" {
             let n = if own == 1 { number(g.rest[0]) ?? -1 } else { nums.lookup("n") ?? 0 }
-            if n < 0 || n * t.len().to_i64() > 100_000_000 { return sh.bad(io, "string repeat: that isn't a number of times") }
+            if n < 0 || n > 100_000_000 / std.num.max(1, t.len()).to_i64() { return sh.bad(io, "string repeat: that isn't a number of times") }
             let r = t.repeat(n.to_u64())
             if g.on.lookup("m") is .Some(_) {
                 let most = (nums.lookup("m") ?? 0).to_u64()
@@ -987,7 +1030,7 @@ priv fn split_text(t: str, sep: str, most: i64, right: bool) -> Vec<str> {
     let all: Vec<str> = if sep.is_empty() { letters(t) } else { [] }
     if !sep.is_empty() { for p in t.split(sep) { all.push(p.clone()) } }
     if t.is_empty() && all.is_empty() { all.push("") }
-    if most < 0 || all.len().to_i64() <= most + 1 { return all }
+    if most < 0 || all.len().to_i64() - 1 <= most { return all }
     let n = most.to_u64()
     if right {
         let cut = all.len() - n

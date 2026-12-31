@@ -37,7 +37,16 @@ fn Store.save(s: Store, r: core.Record) needs { Native } {
 fn Store.save_if(s: Store, r: core.Record, really: bool) needs { Native } { if really { s.save(r) } }
 
 fn Store.load(s: Store) -> Vec<core.Record> needs { std.sys.Fs } {
-    core.decode_all(read_text(s.index()))
+    s.all() ?? []
+}
+
+/// The same, or `None` if there is a list and it can't be read.
+priv fn Store.all(s: Store) -> Option<Vec<core.Record>> needs { std.sys.Fs } {
+    // Decoded line by line, so that damage costs one line and not the whole list.
+    let b: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(s.index())?) } catch { std.sys.IoError { .. } => .None }
+    if b is .Some(all) { return .Some(core.decode_all(std.text.from_utf8_lossy(all))) }
+    let there = try { std.sys.Fs.exists(s.index())? } catch { std.sys.IoError { .. } => true }
+    if there { .None } else { .Some([]) }
 }
 
 /// Reads the lines between two positions in the list.
@@ -47,7 +56,7 @@ fn Store.load_from(s: Store, from: u64, to: u64) -> Vec<core.Record> needs { std
         let b = std.bytes.Bytes.new()
         let n = std.sys.Fs.read_at(fd, from, to - from, mut b) ?? 0
         std.sys.Fs.close(move fd) ?? ()
-        if n == 0 { [] } else { core.decode_all(b.to_str() ?? "") }
+        if n == 0 { [] } else { core.decode_all(std.text.from_utf8_lossy(b.view_of())) }
     } catch { std.sys.IoError { .. } => [] }
 }
 
@@ -55,22 +64,15 @@ fn Store.output(s: Store, id: str) -> Vec<u8> needs { std.sys.Fs } {
     std.sys.Fs.read(s.out(id)) ?? []
 }
 
-priv fn read_text(path: str) -> str needs { std.sys.Fs } {
-    try { std.sys.Fs.read_text(path)? } catch {
-        std.sys.IoError { .. } => "",
-        std.Malformed { .. } => "",
-    }
-}
-
-/// Rewrites the list, keeping what `keep` accepts, and removes the output of everything else.
-priv fn Store.rewrite(s: Store, keep: |u64, core.Record| -> bool) needs { std.sys.Fs, Native } {
+/// Rewrites the list without some commands, and removes their output.
+fn Store.forget(s: Store, ids: [str]) needs { std.sys.Fs, Native } {
+    let drop = Set.new<str>()
+    for id in ids { drop.insert(id.clone()) }
     let lock = Native.lock(cstr("${s.dir}/lock"))
     let rs = s.load()
     let text = ""
     let gone: Vec<str> = []
-    for i in 0..rs.len() {
-        if keep(i, rs[i]) { text.push(core.encode(rs[i])) } else { gone.push(rs[i].id.clone()) }
-    }
+    for r in rs { if drop.contains(r.id) { gone.push(r.id.clone()) } else { text.push(core.encode(r)) } }
     if gone.len() > 0 && s.replace(text) { for id in gone { std.sys.Fs.remove(s.out(id)) ?? () } }
     Native.close(lock)
 }
@@ -82,8 +84,7 @@ priv fn Store.replace(s: Store, text: str) -> bool needs { std.sys.Fs, Native } 
     let fd = Native.append(cstr(tmp))
     let ok = fd >= 0 && Native.write(fd, std.bytes.of_str(text)) == text.len().to_i64()
     Native.close(fd)
-    if ok { std.sys.Fs.rename(tmp, s.index()) ?? () }
-    ok
+    ok && (try { std.sys.Fs.rename(tmp, s.index())?; true } catch { std.sys.IoError { .. } => false })
 }
 
 /// Saves deleted commands again, oldest first, each in its old place: `prune` relies on the order.
@@ -96,7 +97,9 @@ fn Store.put_back(s: Store, back: [core.Record], outputs: [Vec<u8>]) needs { std
     }
     let text = ""
     let at: u64 = 0
-    for r in s.load() {
+    // If the list can't be read it mustn't be replaced, so they go at its end.
+    let old = s.all()
+    for r in old ?? [] {
         while at < back.len() && back[at].started_ms < r.started_ms {
             text.push(core.encode(back[at]))
             at += 1
@@ -107,17 +110,21 @@ fn Store.put_back(s: Store, back: [core.Record], outputs: [Vec<u8>]) needs { std
         text.push(core.encode(back[at]))
         at += 1
     }
-    let _ = s.replace(text)
+    if old is .Some(_) { let _ = s.replace(text) } else {
+        let fd = Native.append(cstr(s.index()))
+        if fd >= 0 { let _ = Native.write(fd, std.bytes.of_str(text)) }
+        Native.close(fd)
+    }
     Native.close(lock)
 }
 
-fn Store.forget(s: Store, ids: [str]) needs { std.sys.Fs, Native } {
-    s.rewrite(|_i: u64, r: core.Record| -> bool { !ids.any({ d => d == r.id }) })
-}
-
 fn Store.prune(s: Store, now_ms: i64) needs { std.sys.Fs, Native } {
-    let drop = core.expired(s.load(), now_ms, core.Limits {})
-    if drop > 0 { s.rewrite(|i: u64, _r: core.Record| -> bool { i >= drop }) }
+    let rs = s.load()
+    let drop = core.expired(rs, now_ms, core.Limits {})
+    // By name, because another window may change the list before this has the lock.
+    let ids: Vec<str> = []
+    for r in rs[0..drop] { ids.push(r.id.clone()) }
+    if drop > 0 { s.forget(ids) }
 }
 
 fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }

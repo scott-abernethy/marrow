@@ -142,7 +142,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, std.os.Libc, engin
         app.flesh_tend(now)
         app.eng.tend(now)
         app.pick_up()
-        app.tidy_bar(now)
+        app.tidy_bar()
         app.seek()
         app.tick(now)
         if !headless && app.pulses() { app.still = Desktop.still() != 0 }

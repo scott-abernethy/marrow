@@ -198,14 +198,10 @@ fn App.leave_app(mut app: App) {
     app.eng.dirty = true
 }
 
-/// Takes back the question or the offer in the bar once it no longer applies.
-fn App.tidy_bar(mut app: App, now: u64) {
+/// Takes back the question in the bar once it no longer applies.
+fn App.tidy_bar(mut app: App) {
     if app.leaving && !app.eng.quit && app.eng.unfinished().len() == 0 {
         app.leaving = false
-        app.eng.dirty = true
-    }
-    if app.eng.deleted is .Some(d) && now >= d.until {
-        app.eng.deleted = .None
         app.eng.dirty = true
     }
 }

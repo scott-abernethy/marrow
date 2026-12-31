@@ -679,3 +679,29 @@ function f; echo a | cat; echo b | string upper | cat; end; f | sort -r | cat
 set x (for i in 1 2; echo $i; end | cat); count $x
 %%
 seq 3 | begin; read a; for i in 1 2; read b; echo $a$b; end; end | tr 1 9
+%%
+false; eval 'echo $status'; false; eval ''; echo $status
+%%
+echo 'echo b$status' > g; false; source g; touch e; false; source e; echo $status
+%%
+set x (printf 'a\0b\nc\0d\n'); count $x; echo $x; /usr/bin/printf '[%s]' $x
+%%
+set -x X (printf 'a\0Y=1'); /usr/bin/env | grep -c '^Y=1'
+%%
+printf 'a\0b\nc' | read x; string length -- $x
+%%
+echo -e 'a\\\\nb'; echo -e 'a\\\\tb\\tc'; echo -e 'one\\\\ctwo'; echo -e 'a\\qb'; echo -e 'one\\ctwo'
+%%
+echo -e 'a\\x41b\\0101c\\101'; echo -e 'x\\vy\\fz\\bq'; echo -e '\\x4'; echo -e '\\08'; echo -e 'a\\'; echo -e '\\x'
+%%
+printf 'é!' | read -n 1 x; echo $x; printf 'éa' | read -n 2 x; echo $x
+%%
+echo a | read; echo $status
+%%
+string sub -s 2 -l 9223372036854775807 hello; string split -m 9223372036854775807 , a,b
+%%
+printf '#!/nonexistent\n' > bad; chmod +x bad; ./bad; echo $status
+%%
+function f; return 300; end; f; echo $status; exit 300
+%%
+true | echo (/bin/echo x)

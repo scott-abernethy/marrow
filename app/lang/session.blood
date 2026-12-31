@@ -46,12 +46,19 @@ pub fn joined(all: [str], gap: str) -> str {
 /// How a variable looks to programs.
 pub fn Var.text(v: Var) -> str { joined(v.values, if v.path { ":" } else { " " }) }
 
+/// The text before the first NUL. No program can be given one, and it would end a field too early here.
+pub fn to_nul(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let n = std.bytes.find_byte(b, 0, b.len(), 0)
+    if n == b.len() { s.clone() } else { s[0..n].clone() }
+}
+
 /// Fields that each end in NUL: what kind, how many follow, and those.
 priv fn put(mut out: Vec<u8>, kind: str, all: [str]) {
     out.push_bytes(std.bytes.of_str("$kind${all.len()}"))
     out.push(0)
     for a in all {
-        out.push_bytes(std.bytes.of_str(a))
+        out.push_bytes(std.bytes.of_str(to_nul(a)))
         out.push(0)
     }
 }

@@ -18,7 +18,7 @@ class Run:
         return r.stdout
     def config(s, text):
         d = s.home + '/.config/marrow'; os.makedirs(d, exist_ok=True); open(d + '/config.toml', 'w').write(text)
-    def tool(s, *a, stdin=''): return subprocess.run([BIN, *a], env=s.env, input=stdin, capture_output=True, text=True, timeout=20)
+    def tool(s, *a, stdin=''): return subprocess.run([BIN, *a], env=s.env, cwd=s.home, input=stdin, capture_output=True, text=True, timeout=20)
     def cmds(s):
         out = {}
         if os.path.exists(s.store + '/commands.jsonl'):
@@ -857,6 +857,83 @@ def updated(r):
     yield 'waiting runners are still used', [r.out(x).strip() for x in c[1:3]], ['0', '1']
     yield 'and then lines are refused, not misread', (p.returncode, c[-1]['exit'], len(c)), (0, 127, 5)
 
+# What a review of the engine found, 31 December 2026
+def alive(what): return [l.split()[0] for l in subprocess.run(['ps', '-axo', 'pid=,args='], capture_output=True, text=True).stdout.splitlines() if l.split(None, 1)[1:] == [what]]
+def aside_drive(r, script, meanwhile):
+    """Drives the app, and does something else once it is under way."""
+    f = r.d + '/aside'; open(f, 'w').write(script.replace(' OWN\n', f' {OWN}\n').replace(' CTRL\n', f' {CTRL}\n'))
+    p = subprocess.Popen([BIN, 'drive', f], env=r.env, cwd=r.home, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try: meanwhile()
+    finally: out, err = p.communicate(timeout=40)
+    return p.returncode, out, err[-300:]
+def until(f, most=10):
+    end = time.time() + most
+    while not f() and time.time() < end: time.sleep(.05)
+
+def damaged(r):
+    r.drive(typed('echo one', 'echo two')); f = r.store + '/commands.jsonl'
+    def damage(): open(f, 'ab').write(b'{"id":"x\xff\n')
+    damage(); s = r.drive('idle\nwait 50\nbadges\n'); yield 'bytes that are not text hide no other command', s.strip(), 'badges: Worked Worked'
+    os.remove(f); r.drive(typed('echo one', 'echo two')); n = lambda: open(f, 'rb').read().count(b'\n')
+    def later(): until(lambda: len(r.cmds()) == 1); damage()
+    aside_drive(r, 'idle\nkey 63232 OWN\nkey 127 OWN\nwait 1200\nkey 122 OWN\nwait 100\n', later)
+    text = open(f, 'rb').read().decode('utf-8', 'replace'); yield 'and undoing a delete loses nothing', ('echo one' in text, 'echo two' in text), (True, True)
+
+def watched_folders(r):
+    os.mkdir(r.home + '/a'); os.mkdir(r.home + '/b')
+    def move():
+        until(lambda: len({x['cwd'] for x in r.cmds() if x['again']}) == 2)
+        for n in 'ab': os.rename(f'{r.home}/{n}', f'{r.home}/{n}2')
+    code, _, err = aside_drive(r, typed('cd a', 'random', 'cd ../b', 'random', 'cd ..') + ('key 63232 OWN\n' * 2 + 'key 101 OWN\nwait 200\n') * 2 + 'wait 6000\n', move)
+    yield 'two watched folders can go at once', (len({x['cwd'] for x in r.cmds() if x['again']}), code, err), (2, 0, '')
+
+def watched_errors(r):
+    r.drive(typed("piped sh -c 'echo $$; echo bad >&2'") + 'key 63232 OWN\nkey 101 OWN\nwait 2600\nkey 101 OWN\nwait 300\n')
+    c = r.cmds(); yield 'a watch keeps errors apart too', (len(c) > 1, {r.out(x).encode()[x['errors'][0]:].decode().strip() if x['errors'] else '' for x in c}), (True, {'bad'})
+
+def resumes_well(r):
+    open(r.home + '/w', 'w').write('sleep 1\nstty size\n')
+    r.drive('size 700 400\nidle\ntype sh w\nenter\nwait 500\nkey 122 CTRL\nidle\nsize 1000 700\nwait 200\n' + typed('stty size')[5:] + 'type fg\nenter\nwait 1300\nidle\n')
+    a, b = outs(r); yield 'a paused program hears about a new size', a.replace('^Z', ''), b
+    s = r.drive('idle\ntype  sh -c "echo early; sleep 1; echo late"\nenter\nwait 500\nkey 122 CTRL\nidle\ntype fg\nenter\nwait 1300\nidle\nkey 63232 OWN\nkey 99 OWN\ncopied\n')
+    yield 'and one that is not saved keeps what it printed', ('early' in s, 'late' in s), (True, True)
+    r.drive('idle\ntype sh -c "echo a; sleep 1; echo zz"\nenter\nwait 500\nkey 122 CTRL\nidle\nkey 63232 OWN\nkey 127 OWN\nwait 100\nkey 122 OWN\nwait 100\ntype fg\nenter\nwait 1300\nidle\n')
+    yield 'one that was deleted and brought back still saves', 'zz' in last(r), True
+
+def background_first(r):
+    s = r.drive('idle\ntype sleep 9.25\nenter\nwait 300\nkey 122 CTRL\nidle\ntype bg %1; sleep 8\nenter\nwait 300\nprompt\nkey 99 CTRL\nwait 300\n')
+    c = r.cmds(); yield 'bg in a longer line gives the prompt back, and Ctrl-C still works', ('stuck' in s, c[1]['exit']), (False, 130)
+
+def keeps_keys(r):
+    open(r.home + '/bad', 'w').write('#!/nonexistent\n'); os.chmod(r.home + '/bad', 0o755)
+    r.drive('idle\ntype ./bad; read x; echo "got $x"\nenter\nwait 700\ntype hey\nenter\nidle\n'); yield 'a program that cannot start does not take the keyboard with it', 'got hey' in last(r), True
+    t = time.time(); r.drive('idle\ntype sleep 9 | string upper (/bin/echo x)\nenter\nwait 500\nkey 99 CTRL\nidle\n'); yield 'nor does one in a substitution', (time.time() - t < 6, r.cmds()[-1]['exit']), (True, 130)
+    r.drive('idle\ntype cat | string replace a (/bin/echo b)\nenter\nwait 500\nkey 63232 OWN\ntype banana\nenter\nwait 200\nkey 100 CTRL\nidle\n'); yield 'so the pipe can still read it', 'bbnana' in last(r), True
+
+def own_settings(r):
+    r.drive(typed("sh -c 'stty raw -echo; kill -9 $$'", 'stty -a')); o = last(r); yield 'a crash does not leave the keyboard raw', ('-icanon' in o, '-echo ' in o), (False, False)
+    r.drive(typed('sleep 0.5; stty -ixon', 'stty -a')); yield 'stty lasts from a slow line too', '-ixon' in last(r), True
+    r.drive(typed('stty -ixon') + 'type sh -c "stty -icanon; sleep 5"\nenter\nwait 300\nkey 122 CTRL\nwait 200\nidle\n' + typed('stty -a')[5:]); yield 'and past a pause', '-ixon' in last(r), True
+
+def left_behind(r):
+    r.drive(typed('sleep 4321.5 &')); until(lambda: not alive('sleep 4321.5'), 2); yield 'programs left with & end with the window', alive('sleep 4321.5'), []
+    r.drive(typed('/usr/bin/nohup sleep 4.75 > /dev/null 2>&1 &')); yield 'unless they were started with nohup', len(alive('sleep 4.75')), 1
+    seen = []
+    def look():
+        until(lambda: alive('sleep 4322.5')); until(lambda: not alive('sleep 4323.5') and not alive('sleep 4322.5'), 4); seen.extend(alive('sleep 4322.5') + alive('sleep 4323.5'))
+    aside_drive(r, 'idle\ntype sleep 4322.5 & sh -c "trap : INT; while true; do sleep 4323.5; done"\nenter\nwait 600\n' + 'key 63232 OWN\n' + 'key 107 OWN\ntype stop it\nenter\nwait 300\n' * 2 + 'wait 5000\n', look); yield 'and with their line when it is stopped by force', seen, []
+
+def paused_deleted(r):
+    seen = []
+    def look(): until(lambda: alive('sleep 4324.5')); seen.append(len(alive('sleep 4324.5'))); until(lambda: not alive('sleep 4324.5'), 13); seen.append(len(alive('sleep 4324.5'))); seen.append(time.time())
+    aside_drive(r, 'idle\ntype sleep 4324.5\nenter\nwait 300\nkey 122 CTRL\nidle\nkey 63232 OWN\nkey 127 OWN\nwait 13000\n', look)
+    yield 'a paused command that was deleted ends, before the window does', (seen[:2], time.time() - seen[2] > 1), ([1, 0], True)
+
+def odd_values(r):
+    r.drive(typed('set -g keep yes', r"set -g x (printf 'a\0x1\0keep\0')", 'echo "[$keep][$x]"')); yield 'a NUL in a value changes nothing else', last(r), '[yes][a]\n'
+    os.makedirs(r.home + '/real/sub'); p = subprocess.run([BIN, 'flesh', '-c', 'cd sub; pwd'], cwd=r.home + '/real', env=r.env | {'PWD': '/usr'}, capture_output=True, text=True)
+    yield 'a script starts where it is, whatever $PWD says', p.stdout, r.home + '/real/sub\n'
+
 def go(t):
     r = Run(); at = time.time()
     try: return t.__name__, list(t(r)), time.time() - at
@@ -865,7 +942,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused]
+tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

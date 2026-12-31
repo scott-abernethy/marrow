@@ -177,11 +177,12 @@ int32_t marrow_clear_key(int32_t fd) {
     if (tcgetattr(fd, &t) != 0 || !(t.c_lflag & ICANON)) return 0;
     return t.c_cc[VKILL] == _POSIX_VDISABLE ? 21 : t.c_cc[VKILL];
 }
-/* Ends everything in a terminal at once. */
+/* Ends everything in a terminal at once. Its runner is told and not killed, because only that knows what the line left
+   running with "&": see on_hup in shell.c. A helper has no terminal. */
 void marrow_kill(int32_t fd, int32_t pid) {
     pid_t g = tcgetpgrp(fd);
     if (g > 1 && g != pid) kill(-g, SIGKILL);
-    if (pid > 1) kill(-pid, SIGKILL);
+    if (pid > 1) kill(-pid, fd < 0 ? SIGKILL : SIGHUP);
 }
 /* Takes back keys that were sent to a terminal and not read by anything there. */
 uint64_t marrow_take(int32_t m, uint8_t *b, size_t n) {

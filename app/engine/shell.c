@@ -19,6 +19,19 @@ static volatile sig_atomic_t broke;
 static int tty = -1, me, controls;
 static struct termios usual, theirs;
 static void on_int(int s) { broke = 1; }
+/* The groups that this line left running with "&". They have no terminal to lose, so nothing else would tell them
+   that the window has closed or that the line was stopped. One started with `nohup` goes on, as it should. */
+enum { MOST_BEHIND = 256 };
+static pid_t behind[MOST_BEHIND];
+static volatile sig_atomic_t behinds;
+static void hang_up(void) { for (int i = 0; i < behinds; i++) { kill(-behind[i], SIGHUP); kill(-behind[i], SIGCONT); } }
+static void on_hup(int s) { hang_up(); kill(getpid(), SIGKILL); }
+/* Adds a group to those, or forgets them all if it is 0. */
+void marrow_sh_behind(int32_t group) {
+    if (!controls) return;
+    if (!group) behinds = 0;
+    else if (group > 1 && behinds < MOST_BEHIND) { behind[behinds] = group; behinds++; }
+}
 
 static int keep(int fd) { /* out of the way of 0, 1 and 2, and closed in programs */
     if (fd < 0) return -errno;
@@ -36,6 +49,7 @@ int32_t marrow_sh_start(int32_t jobs) {
     controls = jobs;
     me = getpid();
     if (jobs) {
+        signal(SIGHUP, on_hup);
         signal(SIGTTOU, SIG_IGN);
         signal(SIGTTIN, SIG_IGN);
         signal(SIGTSTP, SIG_IGN);
@@ -104,6 +118,8 @@ int32_t marrow_sh_exec(uint8_t *args, size_t an, uint8_t *env, size_t en, int32_
     close(r);
     free(argv);
     free(envp);
+    /* It was given the keyboard, and isn't there to have it. */
+    if (err && front && controls && !group) tcsetpgrp(tty, getpgrp());
     if (err && p > 0) while (waitpid(p, NULL, 0) < 0 && errno == EINTR) {}
     return err ? -err : p;
 }
@@ -120,11 +136,14 @@ int32_t marrow_sh_wait(int32_t pid, int32_t hang) {
 /* Gives a group the keyboard. 0 means this shell. */
 void marrow_sh_front(int32_t group) { if (controls) tcsetpgrp(tty, group ? group : getpgrp()); }
 void marrow_sh_signal(int32_t group, int32_t sig) { if (group > 1) kill(-group, sig); }
-/* The terminal's settings: 0 keeps a paused program's and puts back the usual ones, 1 gives it its own again. */
+/* The terminal's settings: 0 keeps a paused program's and puts back the usual ones, 1 gives it its own again.
+   2 takes what there is now as the usual ones, and 3 puts those back after a crash. */
 void marrow_sh_modes(int32_t what) {
     if (tty < 0) return;
     if (what == 0) { tcgetattr(tty, &theirs); tcsetattr(tty, TCSADRAIN, &usual); }
-    else tcsetattr(tty, TCSADRAIN, &theirs);
+    else if (what == 1) tcsetattr(tty, TCSADRAIN, &theirs);
+    else if (what == 2) tcgetattr(tty, &usual);
+    else tcsetattr(tty, TCSADRAIN, &usual);
 }
 
 /* 0 reads, 1 replaces, 2 adds to the end, 3 makes a new file. Returns a descriptor, or minus the reason. */
@@ -196,7 +215,14 @@ int32_t marrow_sh_mask(int32_t mask) {
     return was;
 }
 int32_t marrow_sh_pid(void) { return getpid(); }
-void marrow_sh_leave(int32_t status) { _exit(status); }
+void marrow_sh_leave(int32_t status) { hang_up(); _exit(status); }
+/* Where this program is, if `path` is somewhere else: whoever started it may have moved without saying so in $PWD.
+   Returns its length, or 0 if `path` is right. */
+uint64_t marrow_sh_here(const uint8_t *path, size_t pn, uint8_t *b, size_t n) {
+    struct stat a, z;
+    if (path[0] == '/' && !stat((const char *)path, &a) && !stat(".", &z) && a.st_dev == z.st_dev && a.st_ino == z.st_ino) return 0;
+    return getcwd((char *)b, n) ? strlen((char *)b) : 0;
+}
 /* Passes on what is written to two pipes, in a process of its own, until nothing holds their other ends. -1
    is a pipe that isn't there. With a `mark`, errors are marked, so that Marrow can tell them from output. */
 static void pass_on(const char *s, size_t n, int to) { while (n > 0) { ssize_t w = write(to, s, n); if (w < 0) { if (errno == EINTR) continue; _exit(1); } s += w; n -= (size_t)w; } }
@@ -205,7 +231,7 @@ int32_t marrow_sh_relay(int32_t out, int32_t err, int32_t to_out, int32_t to_err
     if (p) return p < 0 ? -errno : p;
     /* Keys that stop the program must not lose what it said last. */
     signal(SIGINT, SIG_IGN); signal(SIGQUIT, SIG_IGN); signal(SIGTSTP, SIG_IGN); signal(SIGTTOU, SIG_IGN);
-    signal(SIGTERM, SIG_DFL);
+    signal(SIGTERM, SIG_DFL); signal(SIGHUP, SIG_DFL);
     /* This process has a copy of every pipe, and would keep them open for good. */
     long top = sysconf(_SC_OPEN_MAX);
     for (int fd = 3; fd < (top > 0 && top < 4096 ? top : 4096); fd++) if (fd != out && fd != err && fd != to_out && fd != to_err) close(fd);
