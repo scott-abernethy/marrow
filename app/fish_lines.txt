@@ -705,3 +705,83 @@ printf '#!/nonexistent\n' > bad; chmod +x bad; ./bad; echo $status
 function f; return 300; end; f; echo $status; exit 300
 %%
 true | echo (/bin/echo x)
+%%
+string collect a; echo x; string collect -N a\n; echo z; string collect; echo $status
+%%
+set x (cat (echo a.txt | string collect)); count $x; count (string collect a | cat a.txt)
+%%
+count (string collect a\nb; string collect c\nd); count (printf 'x\ny'; string collect c\nd; echo z); echo "$(string collect a\nb\n)"
+%%
+function f; string collect a\nb; end; count (f); count (f | cat); count (echo a; echo b | string collect)
+%%
+echo (exit 3); echo no
+%%
+set x (exit 3); echo no
+%%
+echo x > out (exit 3); echo no
+%%
+X=(exit 3) true; echo no
+%%
+begin; echo (exit 4) | cat; echo mid; end; echo no
+%%
+function f; echo (return 2); echo here; end; f; echo $status
+%%
+function f; touch (begin; return 4; end)made; echo here; end; f; echo $status; echo ma*; echo $status
+%%
+begin; set x (set -l q 1; echo $q); echo "$x[$q]"; end
+%%
+echo (set -g zz 4; set -l a 1; begin; set a 2; end; echo $a) $zz
+%%
+touch f1 f10 f2 F3 x09y2 x9y1 x009 x09a x9 x9b; for f in *; echo $f; end
+%%
+touch _a Z z0 '[q' a-b a01 a1 a001 a2 A3 ab 'a b' a.b '~t' é; for f in *; echo $f; end
+%%
+echo *.{txt,nope}; echo {*.nope,x}; echo *.nope*.txt x; echo $status
+%%
+set --path foo a:b; echo "$foo"; count $foo; set foo c:d; count $foo; set -a foo e:f; echo "$foo"; set -x foo $foo; sh -c 'echo $foo'
+%%
+set MYPATH a:b; set --unpath MYPATH $MYPATH; echo "$MYPATH"; set --unpath MYPATH c:d; count $MYPATH; set MYPATH e:f; count $MYPATH
+%%
+set -gx A 1; begin; set -l A 2; sh -c 'echo "[$A]"'; end; function f; set -l A 3; sh -c 'echo "[$A]"'; end; f; function g; sh -c 'echo "[$A]"'; end; g
+%%
+echo \101 \x41 \07 \1a \18 | cat -v; echo \177 \cA\cz\c_ | cat -v; echo \8; echo "\101" '\cA'
+%%
+echo \777
+%%
+echo \c1
+%%
+echo \c
+%%
+echo a[b; echo ok
+%%
+echo a[b c
+%%
+echo a[b"c d"]; echo a["b c"]e; echo a]
+%%
+echo a:b: | read -d : -a x; count $x; echo : | read -d : -a x; count $x; echo | read -d : -a x; count $x; echo abc | read -d '' -a x; count $x; echo a: | read -d : x y; echo "[$x][$y]"
+%%
+set x a b; set a 1 2 3; set b 4 5; echo $$x[2]; echo $$x[1..2][1]; echo $$x[2][1..2]; echo "$$x[1][2]"; set c x; echo $$$c[1][1][2]; echo $x[1][2]
+%%
+false | true; echo a; echo $pipestatus; false; echo $pipestatus; not false; echo $pipestatus; false | true; set x 1; echo $pipestatus; set -q nope; echo $pipestatus
+%%
+function f; false | true; echo x; end; f; echo $pipestatus; false | true; echo (false | false); echo $pipestatus
+%%
+begin; for i in 1 2; end; echo $i; end; echo "[$i]"; for i in 1; for j in 2; end; echo $j; end; echo "[$i][$j]"
+%%
+set -g i 9; begin; for i in 1; end; echo $i; end; echo $i; function f; set -l i 9; if true; for i in 1; end; echo $i; end; echo $i; end; f
+%%
+echo 'set s 1; exit 3; echo no' > s; source s; echo $status $s; function f; source s; echo in $status; end; f; echo 'exit 5' | source; echo $status
+%%
+echo 'echo (count $argv)' > s; source s a b; function f; source s; end; f 1 2 3; set argv 1 2; source s; echo $argv
+%%
+function f; return -256; end; f; echo $status; function g; return -257; end; g; echo $status
+%%
+command -v ls nope; echo $status; command -v nope; echo $status; type -q ls nope; echo $status; type -q nope nope2; echo $status
+%%
+command -- echo a; cd -- sub; pwd; cd --; pwd
+%%
+math 'sin 0 * 3 + 1'; math 'abs -3 * 2'; math 'max 3, 2 + 5'; math '2 * sqrt 4 + 5'; math '(sqrt 4) + 5'; math 'pow 2, 3 + 1'
+%%
+string repeat -m -1 ab; echo $status; string pad -w -5 ab; echo $status; random 5 5
+%%
+set x 1 2 3; echo $x[$x]; echo $x[$x[2]]; echo $x[1..$x[2]]; echo $x[(echo 1\n2)]; echo "$x[$nope]"; echo $x[-1 9 1]; set y 2 0; echo $x[$y]; echo $status

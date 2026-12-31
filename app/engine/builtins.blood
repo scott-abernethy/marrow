@@ -94,7 +94,7 @@ priv fn options(args: [str], spec: str, mixed: bool = false) -> Given {
     g
 }
 
-priv fn number(s: str) -> Option<i64> { try { .Some(std.num.parse_i64(s)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None } }
+fn number(s: str) -> Option<i64> { try { .Some(std.num.parse_i64(s)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None } }
 
 fn Shell.builtin(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
     let name = args[0].clone()
@@ -129,7 +129,7 @@ fn Shell.builtin(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.
         let n: Option<i64> = if rest.is_empty() { .Some(sh.status) } else { number(rest[0]) }
         let .Some(v) = n else { return sh.bad(io, "$name: \"${rest[0]}\" isn't a number") }
         sh.flow = if name == "exit" { .Exit } else { .Return }
-        return if v < 0 { 256 + v % 256 } else { std.num.min(v, 255) }
+        return if v < 0 { std.num.min(255, 256 + v % 256) } else { std.num.min(v, 255) }
     }
     if name == "break" || name == "continue" {
         if sh.loops == 0 { return sh.bad(io, "\"$name\" only works in a loop", 1) }
@@ -141,7 +141,12 @@ fn Shell.builtin(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.
         if rest.is_empty() { return sh.source("-", [], io) }
         return sh.source(rest[0], rest[1..rest.len()], io)
     }
-    if name == "eval" { return sh.run_text(lang.joined(rest, " "), "", [], io, false) }
+    if name == "eval" {
+        let built = std.mem.replace(mut sh.built, true)
+        let status = sh.run_text(lang.joined(rest, " "), "", [], io, false)
+        sh.built = built
+        return status
+    }
     if name == "exec" {
         if rest.is_empty() { return sh.bad(io, "exec: a command is missing") }
         let pid = sh.start_program(rest, io, sh.group, true)
@@ -291,7 +296,7 @@ priv fn whole_letters(b: [u8]) -> i64 {
 
 /// Sets a variable where it belongs. Without a scope that is where it already is, or else the function's
 /// own, or else everywhere.
-fn Shell.put_var(mut sh: Shell, name: str, values: Vec<str>, scope: Scope, exported: Option<bool>) {
+fn Shell.put_var(mut sh: Shell, name: str, values: Vec<str>, scope: Scope, exported: Option<bool>, path: Option<bool> = .None) {
     let own: u64 = 0
     let inside = false
     for i in 0..sh.frames.len() { if sh.frames[i].function { own = i; inside = true } }
@@ -309,7 +314,7 @@ fn Shell.put_var(mut sh: Shell, name: str, values: Vec<str>, scope: Scope, expor
     let v = lang.Var {
         values: values.clone(),
         exported: exported ?? (if was is .Some(w) { w.exported } else { false }),
-        path: if was is .Some(w) { w.path } else { lang.is_path(name) },
+        path: path ?? (if was is .Some(w) { w.path } else { lang.is_path(name) }),
     }
     if at is .Some(i) { sh.frames[i].vars.insert(name.clone(), v) } else { sh.s.vars.insert(name.clone(), v) }
 }
@@ -383,6 +388,7 @@ priv fn Shell.set(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
             let (k, i) = cut_name(a)
             if SPECIAL.any({ x => x == k }) { return sh.bad(io, "set: $$$k can't be changed", 1) }
             if i.is_empty() { if !sh.drop_var(k, scope) { missed = 4 }; continue }
+            if sh.get(k) is .None { missed = 1; continue }
             let old = sh.values(k)
             let .Some(ps) = places_in(i, old.len()) else { return sh.bad(io, "set: \"$a\" isn't a position in a list") }
             let left: Vec<str> = []
@@ -398,6 +404,7 @@ priv fn Shell.set(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
     if SPECIAL.any({ x => x == name }) { return sh.bad(io, "set: $$$name can't be changed", 1) }
     let values = std.slice.to_vec(g.rest[1..g.rest.len()])
     let old = sh.values(name)
+    let path = if g.has("path") { true } else if g.has("unpath") { false } else if sh.get(name) is .Some(v) { v.path } else { lang.is_path(name) }
     if !at.is_empty() {
         let .Some(ps) = places_in(at, old.len()) else { return sh.bad(io, "set: \"${g.rest[0]}\" isn't a position in a list") }
         if ps.len() != values.len() { return sh.bad(io, "set: ${ps.len()} positions were given, and ${values.len()} values") }
@@ -406,9 +413,8 @@ priv fn Shell.set(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
             while old.len() <= ps[k] { old.push("") }
             old[ps[k]] = values[k].clone()
         }
-        values = old
+        values = if path { split_all(old) } else { old }
     } else {
-        let path = g.has("path") || lang.is_path(name)
         if path { values = split_all(values) }
         if g.has("a") || g.has("p") {
             let all: Vec<str> = []
@@ -418,7 +424,8 @@ priv fn Shell.set(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
             values = all
         }
     }
-    sh.put_var(name, values, scope, if g.has("x") { .Some(true) } else if g.has("u") { .Some(false) } else { .None })
+    sh.put_var(name, values, scope, if g.has("x") { .Some(true) } else if g.has("u") { .Some(false) } else { .None }, .Some(path))
+    sh.kept = true
     // So the status of a substitution can still be seen after "set x (command)".
     sh.status
 }
@@ -545,13 +552,13 @@ priv fn Shell.read(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
         let sep = g.on.lookup("d")
         if sep is .Some(d) {
             let left = text.clone()
-            while !left.is_empty() || parts.is_empty() {
+            while true {
                 let cut = if d.is_empty() { std.num.min(left.len(), std.text.next_grapheme(left, 0)) } else { left.find(d) ?? left.len() }
-                if (!list && parts.len() + 1 == g.rest.len()) || cut >= left.len() { parts.push(left); break }
+                if (!list && parts.len() + 1 == g.rest.len()) || cut + d.len() > left.len() || (d.is_empty() && cut == left.len()) { parts.push(left); break }
                 parts.push(left[0..cut].clone())
                 left = left[cut + d.len()..left.len()].clone()
             }
-            if text.is_empty() { parts = [] }
+            if ended && line.is_empty() { parts = [] }
         } else {
             let at: u64 = 0
             // One name takes the line as it is, and the last of several takes all that is left.
@@ -576,6 +583,12 @@ priv fn Shell.read(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
 
 // Functions
 
+/// These have to mean what they say, or little would work, and it would be hard to put right.
+priv const RESERVED: [str; 16] = [
+    "set", "read", "return", "exit", "break", "continue", "eval", "exec", "command", "builtin", "source", "status", "string", "test", "[", "function",
+]
+priv fn reserved(name: str) -> bool { RESERVED.any({ r => r == name }) }
+
 /// `function NAME -a X Y -d TEXT`
 fn Shell.define(mut sh: Shell, words: [str], body: str, io: Io) -> i64 needs { Native } {
     let g = options(words, "a= argument-names=;d= description=;w= wraps=;S no-scope-shadowing;V= inherit-variable=;e= on-event=;v= on-variable=;p= on-process-exit=;j= on-job-exit=;s= on-signal=", true)
@@ -585,9 +598,7 @@ fn Shell.define(mut sh: Shell, words: [str], body: str, io: Io) -> i64 needs { N
     if g.rest.is_empty() { return sh.bad(io, "function: a name is missing") }
     let name = g.rest[0].clone()
     if name.contains("/") || name.starts_with("-") || name.contains(" ") { return sh.bad(io, "function: \"$name\" can't be a name") }
-    for k in ["set", "read", "return", "exit", "break", "continue", "eval", "exec", "command", "builtin", "source", "status", "string", "test", "[", "function"] {
-        if name == k { return sh.bad(io, "function: \"$name\" is part of the language and can't be replaced") }
-    }
+    if reserved(name) { return sh.bad(io, "function: \"$name\" is part of the language and can't be replaced") }
     let names: Vec<str> = []
     if g.on.lookup("a") is .Some(a) { for x in a.split(" ") { names.push(x.clone()) } }
     for x in g.rest[1..g.rest.len()] { names.push(x.clone()) }
@@ -612,6 +623,7 @@ priv fn Shell.alias(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } 
     let name = if g.rest.len() == 1 { g.rest[0][0..cut].clone() } else { g.rest[0].clone() }
     let body = if g.rest.len() == 1 { g.rest[0][cut + 1..g.rest[0].len()].clone() } else { lang.joined(g.rest[1..g.rest.len()], " ") }
     if name.is_empty() || body.trim().is_empty() || name.contains(" ") || name.contains("/") { return sh.bad(io, "alias: write alias NAME 'COMMAND'") }
+    if reserved(name) { return sh.bad(io, "alias: \"$name\" is part of the language and can't be replaced") }
     if try { let _ = lang.parse(body)?; false } catch { lang.Wrong { .. } => true } { return sh.bad(io, "alias: $name can't be read as a command") }
     let own = body == name || body.starts_with("$name ")
     let text = "${if own { if is_builtin(name) { "builtin " } else { "command " } } else { "" }}$body $$argv"
@@ -682,7 +694,7 @@ priv fn Shell.kind(mut sh: Shell, tool: str, args: [str], io: Io) -> i64 needs {
     let g = options(args, "t type;q query quiet;p path;P force-path;a all;f no-functions;v s search")
     if !g.wrong.is_empty() || g.rest.is_empty() { return sh.bad(io, "$tool: ${if g.wrong.is_empty() { "a name is missing" } else { g.wrong }}") }
     let only = tool == "command" || g.has("P")
-    let missed = false
+    let missed: u64 = 0
     for n in g.rest {
         if !only && !is_builtin(n) && !g.has("f") { let _ = sh.is_inside(n) }
         if !only && !g.has("f") && sh.s.funcs.lookup(n) is .Some(f) {
@@ -692,11 +704,12 @@ priv fn Shell.kind(mut sh: Shell, tool: str, args: [str], io: Io) -> i64 needs {
         } else if sh.find(n) is .Some(p) {
             if !g.has("q") { sh.say(io.o, if g.has("t") { "file\n" } else if only || g.has("p") { "$p\n" } else { "$n is $p\n" }) }
         } else {
-            missed = true
+            missed += 1
             if !only && !g.has("q") { let _ = sh.bad(io, "type: there is no command called \"$n\"") }
         }
     }
-    if missed { if only { 127 } else { 1 } } else { 0 }
+    // As in fish, one that is there is enough.
+    if missed < g.rest.len() { 0 } else if only { 127 } else { 1 }
 }
 
 // Folders
@@ -722,6 +735,7 @@ priv fn Shell.move_to(mut sh: Shell, to: str, io: Io) -> bool needs { Native, st
 }
 
 priv fn Shell.cd(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
+    if args.len() > 0 && args[0] == "--" { return sh.cd(args[1..args.len()], io) }
     if args.len() > 1 { return sh.bad(io, "cd: this takes one folder, and ${args.len()} were given") }
     if args.len() == 1 && args[0] == "-" { return sh.places(if sh.s.after.len() > 0 { "nextd" } else { "prevd" }, [], io) }
     let to = if args.is_empty() { sh.text_of("HOME") } else { args[0].clone() }
@@ -862,7 +876,7 @@ priv fn Shell.random(sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
     let b: Option<i64> = if args.is_empty() { .Some(32767) } else { number(args[1]) }
     let .Some(lo) = a else { return sh.bad(io, "random: this takes whole numbers") }
     let .Some(hi) = b else { return sh.bad(io, "random: this takes whole numbers") }
-    if hi <= lo || lo < -1_000_000_000_000 || hi > 1_000_000_000_000 { return sh.bad(io, "random: the first number has to be lower than the second") }
+    if hi < lo || lo < -1_000_000_000_000 || hi > 1_000_000_000_000 { return sh.bad(io, "random: the first number can't be higher than the second") }
     sh.say(io.o, "${lo + (v % (hi - lo + 1).to_u64()).to_i64()}\n")
     0
 }
@@ -900,6 +914,7 @@ priv fn Shell.string(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native }
             nums.insert(k.clone(), n)
         }
     }
+    for k in ["m", "w"] { if nums.lookup(k) is .Some(n) && n < 0 && what != "split" { return sh.bad(io, "string $what: a length can't be negative") } }
     // The words that belong to the command itself come first.
     let own: u64 = match what { "split" => 1, "join" => 1, "match" => 1, "replace" => 2, _ => 0 }
     if what == "repeat" && !g.has("n") && !g.has("m") { own = 1 }
@@ -919,10 +934,15 @@ priv fn Shell.string(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native }
         return if some.len() > 1 { 0 } else { 1 }
     }
     if what == "collect" {
+        if texts.is_empty() && !g.has("a") { return 1 }
         let t = lang.joined(texts, "\n")
-        if !g.has("N") { while t.ends_with("\n") { t = t[0..t.len() - 1].clone() } }
-        sh.say(io.o, t)
-        sh.whole = true
+        if !g.has("N") { t = unlined(t) }
+        // Straight into a substitution, it is one value. Anywhere else, words that it was given make a line.
+        if io.o != sh.catching { sh.say(io.o, if g.rest.is_empty() { t } else { "$t\n" }) } else {
+            let at = std.num.max(0, Native.sh_at(io.o)).to_u64()
+            sh.say(io.o, t)
+            sh.wholes.push((at, at + t.len()))
+        }
         return if t.is_empty() { 1 } else { 0 }
     }
     for t in texts {
@@ -1198,8 +1218,9 @@ priv fn Sum.one(mut m: Sum) -> f64 {
             if m.why.is_empty() { m.why = "a \")\" is missing" }
         }
     } else {
-        args.push(m.power())
-        while m.why.is_empty() && m.next() == 44 { m.at += 1; args.push(m.power()) }
+        // Without brackets it takes all that follows: "sin 0 + 1" is sin(1).
+        args.push(m.adds())
+        while m.why.is_empty() && m.next() == 44 { m.at += 1; args.push(m.adds()) }
     }
     if !m.why.is_empty() { return 0.0 }
     let x = args[0]

@@ -610,6 +610,10 @@ def flesh_unfinished(r):
     r.drive(typed('set -gx K 1; cd /tmp; exit 4', 'echo "[$K] $PWD"', 'set -gx K 2; kill -9 $fish_pid', 'echo "[$K]"'))
     o = outs(r); yield 'a line that does not finish changes nothing', (o[1], o[3]), (f'[] {r.home}\n', '[]\n')
 
+def flesh_deep(r):
+    s = r.drive('idle\n' + ''.join(f'type {x * 20000}\nenter\nwait 100\nkey 99 CTRL\n' for x in ('{', 'if ', '$x[')) + typed('for i in 1 2; end', 'echo "[$i]"')[5:] + 'frames\n')
+    yield 'no line is too deep for the window', ('frames' in s, last(r)), (True, '[2]\n')
+
 def flesh_slow(r):
     rc(r, 'sleep 0.5; export SLOW=yes'); r.drive('idle\ntype echo early $SLOW\nenter\ntype echo next\nenter\nwait 2500\n')
     yield 'lines entered while the session is still starting wait for it', outs(r), ['early yes\n', 'next\n']
@@ -759,9 +763,11 @@ def knows(r):
     yield 'and what an alias ran', rans(c[2]), [(['git', 'status'], 128)]
     yield 'a value that was not typed is not saved', (rans(c[3]), 'hunter2' in open(r.store + '/commands.jsonl').read()), ([(['echo', '…'], 0), (['cat'], 0), (['/bin/echo', '…'], 0)], False)
     yield 'what went is known too', c[4]['effects'], [{'what': 'unset', 'name': 'FOO'}, {'what': 'defined', 'name': 'f'}]
+    r.drive(typed('eval "/bin/echo -p$TOKEN"; eval /bin/echo typed', 'echo "/bin/echo -p$TOKEN" | source')); c = r.cmds()
+    yield 'nor by way of eval or source', (rans(c[5]), 'hunter2' in open(r.store + '/commands.jsonl').read()), ([(['/bin/echo', '…'], 0), (['/bin/echo', 'typed'], 0)], False)
     r.drive(typed('for i in (seq 60); true; /usr/bin/true; end', 'sleep 0 &')); c = r.cmds()
-    yield 'only so many are kept', (len(c[5]['ran']), c[5]['more']), (50, True)
-    yield 'one left running says so', c[6]['ran'][0]['behind'], True
+    yield 'only so many are kept', (len(c[7]['ran']), c[7]['more']), (50, True)
+    yield 'one left running says so', c[8]['ran'][0]['behind'], True
 
 def talks(r):
     r.drive('idle\n' + lines("sh -c 'sleep 1.2; exit 4'", wait='wait 200\n') + 'key 98 OWN\nwait 50\n' + lines('jobs', wait='wait 300\n') + lines('wait %1; echo ended $status') + 'idle\n' + typed('jobs; echo none $status')[5:])
@@ -942,7 +948,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values]
+tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

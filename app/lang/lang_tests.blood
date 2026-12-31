@@ -14,10 +14,15 @@ test "lines that aren't finished" {
 }
 
 test "what other shells use is refused with a reason" {
-    for s in ["echo $${x}", "echo $$((1+2))", "echo `date`", "X=1", "if true; then echo; fi", "[[ -f x ]]", "cat << EOF", "diff <(a) b", "echo $$?", "f() { echo; }", "echo a; end", "echo )"] {
+    for s in ["echo $${x}", "echo $$((1+2))", "echo `date`", "X=1", "if true; then echo; fi", "[[ -f x ]]", "cat << EOF", "diff <(a) b", "echo $$?", "f() { echo; }", "echo a; end", "echo )", "echo a[b", "echo \\c1", "echo \\0", "echo a \u{0} b"] {
         let w = wrong(s)
         assert w != "fine" && w != "more"
     }
+}
+
+test "nothing is nested so deeply that it runs out of stack" {
+    for s in ["{", "{a,", "if ", "while ", "begin;", "("] { assert wrong("echo;${s.repeat(20000)}") == "this is nested too deeply" }
+    assert wrong("echo ${"$$$$x[".repeat(20000)}") == "this is nested too deeply"
 }
 
 test "a session goes there and back" {

@@ -35,8 +35,13 @@ struct Shell {
     last_pid: i32 = 0
     /// How the last command substitution in the current command ended.
     subbed: Option<i64> = .None
-    /// Set by "string collect", so that a substitution stays in one piece.
-    whole: bool = false
+    /// The file that the current substitution fills, and the parts of it from "string collect", which stay in one piece.
+    catching: i32 = -1
+    wholes: Vec<(u64, u64)> = []
+    /// The last command was a "set", which says nothing about how the one before it went.
+    kept: bool = false
+    /// The text being run was put together by the line, so nothing in it was typed as it stands.
+    built: bool = false
     /// A program was ended by a signal, and may have left the terminal as nobody wants it.
     crashed: bool = false
     /// True if the current builtin has a pipe or file of its own to read.
@@ -106,8 +111,13 @@ const SPECIAL: [str; 5] = ["status", "pipestatus", "PWD", "fish_pid", "last_pid"
 fn Shell.env(sh: Shell) -> Vec<str> {
     let all = Map.new<str, str>()
     for (k, v) in sh.s.vars.entries() { if v.exported { all.insert(k.clone(), v.text()) } }
-    for f in sh.frames {
-        for (k, v) in f.vars.entries() { if v.exported { all.insert(k.clone(), v.text()) } }
+    let own: u64 = 0
+    for i in 0..sh.frames.len() { if sh.frames[i].function { own = i } }
+    for i in 0..sh.frames.len() {
+        for (k, v) in sh.frames[i].vars.entries() {
+            // One that isn't exported hides one that is, wherever it can be seen itself.
+            if v.exported { all.insert(k.clone(), v.text()) } else if i >= own { let _ = all.remove(k) }
+        }
     }
     all.insert("PWD", sh.s.cwd.clone())
     let out: Vec<str> = []
@@ -124,15 +134,19 @@ fn Shell.words(mut sh: Shell, ws: [lang.Word], io: Io, lenient: bool = false) ->
     let out: Vec<str> = []
     for w in ws {
         let .Some(all) = sh.word(w, io) else { return .None }
+        let had = out.len()
+        let missed: Option<str> = .None
         for s in all {
             if !wild(s) { out.push(s.clone()); continue }
             let found = sh.glob(s)
-            if found.is_empty() && !lenient {
-                sh.status = 124
-                let _ = sh.bad(io, "nothing matches \"${shown(s)}\". Quote it if you mean the characters")
-                return .None
-            }
+            if found.is_empty() && missed is .None { missed = .Some(s.clone()) }
             for f in found { out.push(f.clone()) }
+        }
+        // "*.{txt,md}" is fine if there are only some of them.
+        if missed is .Some(s) && out.len() == had && !lenient {
+            sh.status = 124
+            let _ = sh.bad(io, "nothing matches \"${shown(s)}\". Quote it if you mean the characters")
+            return .None
         }
     }
     .Some(out)
@@ -158,30 +172,26 @@ priv fn Shell.word(mut sh: Shell, w: lang.Word, io: Io) -> Option<Vec<str>> need
             .Home => vals.push(Value { all: [sh.text_of("HOME")], rank: 0 })
             .Star => vals.push(Value { all: [STAR.clone()], rank: 0 })
             .StarStar => vals.push(Value { all: [DEEP_STAR.clone()], rank: 0 })
-            .Var { name, depth, slice, quoted } => {
+            .Var { name, depth, slices, quoted } => {
                 if name == "history" {
                     sh.status = 2
                     let _ = sh.bad(io, "there is no $$history here. Ctrl-R searches what you have run")
                     return .None
                 }
-                let all = sh.values(name)
-                let v = sh.get(name)
-                for d in 1..depth {
-                    let next: Vec<str> = []
-                    for a in all { for b in sh.values(a) { next.push(b.clone()) } }
-                    all = next
-                }
-                if slice is .Some(r) {
-                    let .Some(cut) = sh.slice(all, r, io) else { return .None }
-                    all = cut
-                }
-                let colon = if v is .Some(x) { x.path } else { false }
+                let .Some(all) = sh.named(name, depth, slices, 0, io) else { return .None }
+                let colon = if depth == 1 && sh.get(name) is .Some(x) { x.path } else { false }
                 vals.push(Value { all: if quoted { [lang.joined(all, if colon { ":" } else { " " })] } else { all }, rank: 2 * n - k })
             }
             .Sub { body, slice, quoted } => {
-                let text = sh.capture(body, io)
-                if sh.flow == .Stop { return .None }
-                let all: Vec<str> = if sh.whole { [text] } else if quoted && slice is .None { [unlined(text)] } else { lines_of(text) }
+                let said = sh.capture(body, io)
+                // After Ctrl-C, "exit" or "return" in there, the command that wanted this must not run without it.
+                if sh.flow != .Go { return .None }
+                let all: Vec<str> = []
+                if quoted && slice is .None && !(said.len() == 1 && said[0].1) {
+                    let text = ""
+                    for s in said { text.push(s.0) }
+                    all.push(unlined(text))
+                } else { for s in said { if s.1 { all.push(s.0.clone()) } else { for l in lines_of(s.0) { all.push(l.clone()) } } } }
                 if slice is .Some(r) {
                     let .Some(cut) = sh.slice(all, r, io) else { return .None }
                     all = if quoted { [lang.joined(cut, " ")] } else { cut }
@@ -228,6 +238,22 @@ priv fn Shell.word(mut sh: Shell, w: lang.Word, io: Io) -> Option<Vec<str>> need
     .Some(out)
 }
 
+/// The values of a variable, or with more than one dollar sign those of the variables that it names.
+priv fn Shell.named(mut sh: Shell, name: str, depth: u64, slices: [Vec<lang.Range>], k: u64, io: Io) -> Option<Vec<str>> needs { Native, std.sys.Fs, std.sys.Clock } {
+    let all = sh.values(name)
+    if k < slices.len() {
+        let .Some(cut) = sh.slice(all, slices[k], io) else { return .None }
+        all = cut
+    }
+    if k + 1 >= depth { return .Some(all) }
+    let out: Vec<str> = []
+    for a in all {
+        let .Some(some) = sh.named(a, depth, slices, k + 1, io) else { return .None }
+        for s in some { out.push(s.clone()) }
+    }
+    .Some(out)
+}
+
 /// Without the line ends at its end.
 fn unlined(text: str) -> str {
     let n = text.len()
@@ -248,15 +274,20 @@ priv fn Shell.slice(mut sh: Shell, all: [str], rs: [lang.Range], io: Io) -> Opti
     let out: Vec<str> = []
     let n = all.len().to_i64()
     for r in rs {
+        if r.single && r.from is .Some(w) {
+            // "$x[$some]" picks as many as $some has.
+            let .Some(ps) = sh.positions(w, io) else { return .None }
+            for p in ps {
+                let i = if p < 0 { p + n + 1 } else { p }
+                if i >= 1 && i <= n { out.push(all[(i - 1).to_u64()].clone()) }
+            }
+            continue
+        }
         let a: i64 = 1
         let b: i64 = -1
         if r.from is .Some(w) { let .Some(v) = sh.position(w, io) else { return .None }; a = v }
         if r.to is .Some(w) { let .Some(v) = sh.position(w, io) else { return .None }; b = v }
         if a < 0 { a += n + 1 }
-        if r.single {
-            if a >= 1 && a <= n { out.push(all[(a - 1).to_u64()].clone()) }
-            continue
-        }
         if b < 0 { b += n + 1 }
         if n == 0 || (a > n && b > n) || (a < 1 && b < 1) { continue }
         // Only a range written with both ends can go backwards.
@@ -274,30 +305,60 @@ priv fn Shell.slice(mut sh: Shell, all: [str], rs: [lang.Range], io: Io) -> Opti
 }
 
 priv fn Shell.position(mut sh: Shell, w: lang.Word, io: Io) -> Option<i64> needs { Native, std.sys.Fs, std.sys.Clock } {
-    let .Some(all) = sh.word(w, io) else { return .None }
-    let v: Option<i64> = if all.len() == 1 { try { .Some(std.num.parse_i64(all[0])?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None } } else { .None }
-    if v is .None || v == .Some(0) {
+    let .Some(all) = sh.positions(w, io) else { return .None }
+    if all.len() != 1 {
         sh.status = 121
-        let _ = sh.bad(io, "\"${lang.joined(all, " ")}\" isn't a position in a list. The first is 1")
+        let _ = sh.bad(io, "a range in a list needs one number at each end, and this gives ${all.len()}")
         return .None
     }
-    v
+    .Some(all[0])
 }
 
-/// Runs commands and returns what they print.
-fn Shell.capture(mut sh: Shell, body: [lang.Job], io: Io) -> str needs { Native, std.sys.Fs, std.sys.Clock } {
+priv fn Shell.positions(mut sh: Shell, w: lang.Word, io: Io) -> Option<Vec<i64>> needs { Native, std.sys.Fs, std.sys.Clock } {
+    let .Some(all) = sh.word(w, io) else { return .None }
+    let out: Vec<i64> = []
+    for a in all {
+        let v = number(a) ?? 0
+        if v == 0 {
+            sh.status = 121
+            let _ = sh.bad(io, "\"$a\" isn't a position in a list. The first is 1")
+            return .None
+        }
+        out.push(v)
+    }
+    .Some(out)
+}
+
+/// Runs commands and returns what they print, in parts. True marks one that has to stay in one piece.
+fn Shell.capture(mut sh: Shell, body: [lang.Job], io: Io) -> Vec<(str, bool)> needs { Native, std.sys.Fs, std.sys.Clock } {
     let fd = Native.sh_temp(cstr(sh.tmp))
     if fd < 0 {
         let _ = sh.bad(io, "couldn't make a file in ${sh.tmp}")
-        return ""
+        return []
     }
-    sh.whole = false
-    sh.jobs(body, Io { o: fd, ..io })
+    let was = std.mem.replace(mut sh.catching, fd)
+    let outer = std.mem.replace(mut sh.wholes, [])
+    // A loop outside can't be left from in here.
+    let loops = std.mem.replace(mut sh.loops, 0)
+    sh.block(body, Io { o: fd, ..io })
+    sh.loops = loops
+    let wholes = std.mem.replace(mut sh.wholes, outer)
+    sh.catching = was
     sh.subbed = .Some(sh.status)
     Native.sh_rewind(fd)
     let b = sh.read_all(fd)
     Native.close(fd)
-    without_nuls(std.text.from_utf8_lossy(b))
+    let out: Vec<(str, bool)> = []
+    let at: u64 = 0
+    for w in wholes {
+        let from = std.num.min(b.len(), w.0)
+        let to = std.num.min(b.len(), w.1)
+        if from > at { out.push((without_nuls(std.text.from_utf8_lossy(b[at..from])), false)) }
+        out.push((without_nuls(std.text.from_utf8_lossy(b[from..to])), true))
+        at = std.num.max(at, to)
+    }
+    if at < b.len() { out.push((without_nuls(std.text.from_utf8_lossy(b[at..b.len()])), false)) }
+    out
 }
 
 /// Each line up to its first NUL, as in fish. Nothing that is given to a program could hold the rest.
@@ -326,9 +387,39 @@ fn Shell.glob(sh: Shell, pat: str) -> Vec<str> needs { std.sys.Fs, Native } {
     let out: Vec<str> = []
     let from = if pat.starts_with("/") { "/" } else { "" }
     sh.glob_in(from, parts, if from.is_empty() { 0 } else { 1 }, mut out)
-    out.sort()
+    out.sort_by({ a, b => in_order(a, b) })
     out
 }
+
+/// The order that people expect: "f2" before "f10", and "b" before "C". It decides what `cat part*` puts together.
+fn in_order(a: str, b: str) -> std.Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        if digit(a.byte(i)) && digit(b.byte(j)) {
+            while i < a.len() && a.byte(i) == 48 { i += 1 }
+            while j < b.len() && b.byte(j) == 48 { j += 1 }
+            let x = i
+            let y = j
+            while x < a.len() && digit(a.byte(x)) { x += 1 }
+            while y < b.len() && digit(b.byte(y)) { y += 1 }
+            if x - i != y - j { return (x - i).cmp(y - j) }
+            if a[i..x] != b[j..y] { return a[i..x].cmp(b[j..y]) }
+            i = x
+            j = y
+            continue
+        }
+        let c = small(a.byte(i))
+        let d = small(b.byte(j))
+        if c != d { return c.cmp(d) }
+        i += 1
+        j += 1
+    }
+    if a.len() - i != b.len() - j { return (a.len() - i).cmp(b.len() - j) }
+    a.cmp(b)
+}
+priv fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn small(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
 
 priv fn Shell.glob_in(sh: Shell, base: str, parts: [str], k: u64, mut out: Vec<str>) needs { std.sys.Fs, Native } {
     if k == parts.len() { out.push(base.clone()); return }
@@ -408,6 +499,8 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
     let late_in: i32 = -1
     let names: Vec<Vec<str>> = []
     let relays: Vec<i32> = []
+    // How the line or function ended, if that happened in a substitution.
+    let quit: Option<i64> = .None
     for k in 0..n {
         let st = j.stages[k]
         let mine = Io { i: input, ..io }
@@ -426,6 +519,7 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
                 ok = false
             }
         }
+        sh.kept = false
         // "piped NAME" gives it pipes instead of the terminal.
         let apart = ok && args.len() > 0 && args[0] == "piped"
         if apart {
@@ -442,6 +536,7 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
             args = all
         }
         // "command NAME" passes over functions and builtins.
+        if ok && args.len() > 2 && args[0] == "command" && args[1] == "--" { let _ = args.remove(1) ?? "" }
         let program = ok && args.len() > 1 && args[0] == "command" && !args[1].starts_with("-")
         if program { args = std.slice.to_vec(args[1..args.len()]) }
         names.push(if st.body is .Simple(ws) { sh.safe_args(ws, args) } else { ["begin"] })
@@ -468,7 +563,8 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
             opened = []
             to = -1
         } else if !ok {
-            codes[k] = if sh.flow == .Stop { 130 } else { std.num.max(1, sh.status) }
+            if sh.flow != .Go { quit = .Some(sh.status) }
+            codes[k] = if sh.flow == .Stop { 130 } else if sh.flow != .Go { sh.status } else { std.num.max(1, sh.status) }
         } else if inside {
             if j.background {
                 codes[k] = sh.bad(io, "only programs can run in the background with \"&\", not blocks, functions or builtins")
@@ -476,7 +572,6 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
                 sh.group = group
                 if k > 0 && sh.subbed is .None { sh.status = codes[k - 1] }
                 sh.fed = mine.i != io.i
-                sh.whole = false
                 sh.inside(st.body, args, mine)
                 codes[k] = sh.status
             }
@@ -492,7 +587,7 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
         if input != io.i && !(late == .Some(k)) { Native.close(input) }
         if hold >= 0 { Native.sh_rewind(hold); input = hold } else { Native.close(to); input = from }
         if input < 0 { input = io.i }
-        if sh.flow == .Stop || sh.flow == .Exit { break }
+        if sh.flow == .Stop || sh.flow == .Exit || quit is .Some(_) { break }
     }
     if input != io.i { Native.close(input) }
     if late is .Some(k) {
@@ -500,7 +595,6 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
         sh.group = group
         sh.piping = late_to
         sh.fed = late_io.i != io.i
-        sh.whole = false
         sh.inside(j.stages[k].body, late_args, late_io)
         codes[k] = sh.status
         if sh.flow == .Unread { sh.flow = .Go; codes[k] = 141 }
@@ -520,7 +614,9 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
             }
             sh.last_pid = pids[pids.len() - 1]
             for r in relays { pids.push(r) }
-            sh.works.push(Work { id: sh.works.len() + 1, group, pids, text: j.text.clone() })
+            let id: u64 = 1
+            for w in sh.works { id = std.num.max(id, w.id + 1) }
+            sh.works.push(Work { id, group, pids, text: j.text.clone() })
             Native.sh_behind(group)
         }
         // Like fish, starting a job says nothing about how it went.
@@ -539,8 +635,8 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
     if n > 1 || kids.len() > 0 { for k in 0..names.len() { sh.note(core.Ran { args: names[k].clone(), exit: codes[k], pipe: k + 1 < n }) } }
     let shown: Vec<str> = []
     for c in codes { shown.push("$c") }
-    if n > 1 || kids.len() > 0 || !(j.stages[0].body is .Simple(_)) { sh.s.pipestatus = shown }
-    if sh.flow != .Return { sh.status = codes[n - 1] }
+    if n > 1 || !sh.kept { sh.s.pipestatus = shown }
+    if quit is .Some(q) { sh.status = q } else if sh.flow != .Return { sh.status = codes[n - 1] }
     if sh.flow == .Stop { sh.status = 130; return }
     if j.not && sh.flow == .Go { sh.status = if sh.status == 0 { 1 } else { 0 } }
     if j.time { sh.say(io.e, "\nTook ${took((std.sys.Clock.now() - began) / 1_000_000)}\n") }
@@ -574,11 +670,12 @@ priv fn Shell.keep_apart(mut sh: Shell, mut io: Io, mut opened: Vec<i32>, mut re
 fn Shell.note(mut sh: Shell, move r: core.Ran) { if sh.ran.len() < 50 { sh.ran.push(move r) } else { sh.more = true } }
 
 /// Arguments as they can be saved. One that came from a variable or another command may be a password that isn't
-/// in the line, so it is left out unless the line or the alias says it too.
+/// in the line, so it is left out unless the line or the alias says it too. "eval" is given words that already
+/// have their values, so only the line itself counts there.
 priv fn Shell.safe_args(sh: Shell, ws: [lang.Word], args: [str]) -> Vec<str> {
-    let given = ws.any({ w => from_elsewhere(w.parts) })
+    let given = sh.built || ws.any({ w => from_elsewhere(w.parts) })
     let plain = Set.new<str>()
-    for w in ws { if !from_elsewhere(w.parts) { plain.insert(written_word(w.parts)) } }
+    if !sh.built { for w in ws { if !from_elsewhere(w.parts) { plain.insert(written_word(w.parts)) } } }
     let out: Vec<str> = []
     for i in 0..std.num.min(args.len(), 40) {
         let a = args[i]
@@ -720,8 +817,10 @@ fn Shell.inside(mut sh: Shell, body: lang.Body, args: [str], io: Io) needs { Nat
                 return
             }
             sh.loops += 1
+            // Inside a block the variable is the block's. Otherwise it lasts, as at fish's prompt.
+            let scope = if sh.frames.len() > 1 { Scope.Local } else { Scope.Usual }
             for a in all {
-                sh.put_var(name, [a.clone()], .Usual, .None)
+                sh.put_var(name, [a.clone()], scope, .None)
                 sh.block(body, io)
                 if sh.looped() { break }
             }
@@ -781,9 +880,11 @@ priv fn Shell.call(mut sh: Shell, args: [str], io: Io) needs { Native, std.sys.F
         vars.insert("argv", lang.Var { values: given })
         sh.frames.push(Frame { vars, function: true })
         let loops = std.mem.replace(mut sh.loops, 0)
+        let built = std.mem.replace(mut sh.built, false)
         sh.calls += 1
         sh.jobs(body, io)
         sh.calls -= 1
+        sh.built = built
         sh.loops = loops
         sh.frames.truncate(sh.frames.len() - 1)
         if sh.flow == .Return { sh.flow = .Go }
@@ -792,13 +893,17 @@ priv fn Shell.call(mut sh: Shell, args: [str], io: Io) needs { Native, std.sys.F
     sh.status = sh.builtin(args, io)
 }
 
-/// Runs a file's lines here. The status is that of the last.
+/// Runs a file's lines here. The status is that of the last. "exit" ends only the file.
 fn Shell.source(mut sh: Shell, path: str, args: [str], io: Io) -> i64 needs { Native, std.sys.Fs, std.sys.Clock } {
     let fd = if path == "-" { io.i } else { Native.sh_open(cstr(path), 0) }
     if fd < 0 { return sh.bad(io, "can't read $path: ${reason(-fd)}", 1) }
     let text = std.text.from_utf8_lossy(sh.read_all(fd))
     if path != "-" { Native.close(fd) }
-    sh.run_text(text, if path == "-" { "what was piped in" } else { path }, args, io)
+    let built = std.mem.replace(mut sh.built, path == "-")
+    let status = sh.run_text(text, if path == "-" { "what was piped in" } else { path }, args, io)
+    sh.built = built
+    if sh.flow == .Exit { sh.flow = .Go }
+    status
 }
 
 /// `own` gives it a scope of its own, for "set -l" and its arguments.
@@ -806,7 +911,8 @@ fn Shell.run_text(mut sh: Shell, text: str, from: str, args: [str], io: Io, own:
     let body = try { lang.parse(text)? } catch { lang.Wrong { at, why, .. } => { return sh.bad(io, wrong_text(text, from, at, why), 127) } }
     if own {
         let vars = Map.new<str, lang.Var>()
-        if args.len() > 0 { vars.insert("argv", lang.Var { values: std.slice.to_vec(args) }) }
+        // A function's own arguments aren't the file's.
+        if args.len() > 0 || sh.get("argv") is .Some(_) { vars.insert("argv", lang.Var { values: std.slice.to_vec(args) }) }
         sh.frames.push(Frame { vars })
     }
     let file = sh.file.clone()

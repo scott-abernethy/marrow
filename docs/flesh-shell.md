@@ -96,6 +96,9 @@ If fish is installed, Tab asks it. Otherwise Marrow offers programs, builtins, f
 **Known weaknesses:**
 
 - A block that pipes into another block runs to its end before the second one starts, and Ctrl-Z can't pause a block that is only running builtins.
+- `string` reads all of its input before it prints anything, so `tail -f log | string match '*error*'` shows nothing, and `yes | string match -q y` never ends.
+- `test`, `[` and `printf` are the system's own programs. Each use costs about 2 ms, and on macOS `printf` doesn't know `\e` or `\x41`, so write `\033`.
+- `**` doesn't look inside linked folders, and `s**t` matches only within one name.
 - `mise activate` and `direnv hook` don't work in `config.flesh`, because they need events. Marrow does that part itself.
 - Completion without fish doesn't know a program's options until you have used them.
 

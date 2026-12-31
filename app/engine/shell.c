@@ -163,6 +163,8 @@ int32_t marrow_sh_temp(const uint8_t *dir, size_t n) {
     if (fd >= 0) unlink(path);
     return keep(fd);
 }
+/* How much has been written to a file so far, by this and by the programs that have it too. */
+int64_t marrow_sh_at(int32_t fd) { return lseek(fd, 0, SEEK_CUR); }
 void marrow_sh_rewind(int32_t fd) { lseek(fd, 0, SEEK_SET); }
 int32_t marrow_sh_pipe(int32_t *from, int32_t *to) {
     int p[2];

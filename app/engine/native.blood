@@ -36,6 +36,7 @@ pub extern service Native {
     fn sh_modes(what: i32) = "marrow_sh_modes"
     fn sh_open(path: [u8], how: i32) -> i32 = "marrow_sh_open"
     fn sh_temp(dir: [u8]) -> i32 = "marrow_sh_temp"
+    fn sh_at(fd: i32) -> i64 = "marrow_sh_at"
     fn sh_rewind(fd: i32) = "marrow_sh_rewind"
     fn sh_pipe(mut from: i32, mut to: i32) -> i32 = "marrow_sh_pipe"
     fn sh_read(fd: i32, mut into: [u8]) -> i64 = "marrow_sh_read"

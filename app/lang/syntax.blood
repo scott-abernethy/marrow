@@ -6,8 +6,9 @@ pub struct Wrong { at: u64, why: str, more: bool = false }
 
 pub enum Part {
     Text { s: str, quoted: bool }
-    /// `depth` counts the dollar signs: `$$x` is the value of the variable that x names.
-    Var { name: str, depth: u64, slice: Option<Vec<Range>>, quoted: bool }
+    /// `depth` counts the dollar signs: `$$x` is the value of the variable that x names. Each of them can have a
+    /// slice of its own, and the first is for x itself.
+    Var { name: str, depth: u64, slices: Vec<Vec<Range>>, quoted: bool }
     Sub { body: Vec<Job>, slice: Option<Vec<Range>>, quoted: bool }
     Brace(Vec<Word>)
     Star
@@ -51,6 +52,9 @@ pub struct Job { stages: Vec<Stage>, when: When, not: bool, background: bool, ti
 priv struct Reader { s: str, at: u64 = 0, deep: u64 = 0, curly: u64 = 0 }
 
 pub fn parse(s: str) -> Vec<Job> fails { Wrong } {
+    // Nothing that is given to a program could hold one, and the reader takes it for the end.
+    let at = to_nul(s).len()
+    if at < s.len() { fail Wrong { at, why: "there is a NUL here, so this isn't text" } }
     let r = Reader { s: s.clone() }
     let out = jobs(mut r)?
     if r.at < s.len() {
@@ -61,6 +65,13 @@ pub fn parse(s: str) -> Vec<Job> fails { Wrong } {
 }
 
 priv fn Reader.peek(r: Reader, n: u64 = 0) -> u8 { if r.at + n < r.s.len() { r.s.byte(r.at + n) } else { 0 } }
+
+/// One more thing inside another. There is a limit, because the window reads lines too, and running out of
+/// stack would bring it down.
+priv fn Reader.deeper(mut r: Reader) fails { Wrong } {
+    r.deep += 1
+    if r.deep > 200 { fail Wrong { at: r.at, why: "this is nested too deeply" } }
+}
 
 priv fn blank(c: u8) -> bool { c == 32 || c == 9 || c == 13 }
 priv fn ends_word(c: u8) -> bool { c == 0 || blank(c) || c == 10 || c == 59 || c == 124 || c == 60 || c == 62 || c == 41 }
@@ -102,8 +113,7 @@ priv fn bare(r: Reader) -> str {
 
 priv fn jobs(mut r: Reader) -> Vec<Job> fails { Wrong } {
     let out: Vec<Job> = []
-    r.deep += 1
-    if r.deep > 200 { fail Wrong { at: r.at, why: "this is nested too deeply" } }
+    r.deeper()?
     while true {
         r.space_and_lines()
         if r.at >= r.s.len() || r.peek() == 41 { break }
@@ -309,6 +319,7 @@ priv fn stage(mut r: Reader) -> Stage fails { Wrong } {
 /// The first statement after `if` or `while`, and any that start with `and` or `or`.
 priv fn condition(mut r: Reader) -> Vec<Job> fails { Wrong } {
     let out: Vec<Job> = []
+    r.deeper()?
     r.space()
     if r.at >= r.s.len() || r.peek() == 10 || r.peek() == 59 { fail Wrong { at: r.at, why: "a condition is missing here", more: r.at >= r.s.len() } }
     chain(mut r, mut out)?
@@ -318,6 +329,7 @@ priv fn condition(mut r: Reader) -> Vec<Job> fails { Wrong } {
         let w = bare(r)
         if w != "and" && w != "or" {
             r.at = was
+            r.deep -= 1
             return out
         }
         chain(mut r, mut out)?
@@ -395,11 +407,12 @@ priv fn piece(mut r: Reader, braced: bool) -> Word fails { Wrong } {
     let parts: Vec<Part> = []
     let text = Vec.new<u8>()
     let start = r.at
-    let list = false
+    let list: Option<u64> = .None
+    r.deeper()?
     while r.at < r.s.len() {
         let c = r.peek()
         if braced && (c == 44 || c == 125) { break }
-        if (list || braced) && blank(c) && r.at + 1 < r.s.len() {
+        if (list is .Some(_) || braced) && blank(c) && r.at + 1 < r.s.len() {
             text.push(c)
             r.at += 1
             continue
@@ -465,12 +478,14 @@ priv fn piece(mut r: Reader, braced: bool) -> Word fails { Wrong } {
             braces(mut r, mut parts)?
         } else {
             // "x[1 2]" is one word, spaces and all.
-            if c == 91 && r.at > start && !braced { list = true } else if c == 93 { list = false }
+            if c == 91 && r.at > start && !braced { list = .Some(r.at) } else if c == 93 { list = .None }
             text.push(c)
             r.at += 1
         }
     }
     flush(mut parts, mut text, false)
+    if list is .Some(at) { fail Wrong { at, why: "a \"[\" is never closed. Quote it if you mean the character" } }
+    r.deep -= 1
     Word { parts }
 }
 
@@ -522,8 +537,12 @@ priv fn dollar(mut r: Reader, quoted: bool) -> Part fails { Wrong } {
     while name_byte(r.peek()) { r.at += 1 }
     if r.at == from { fail Wrong { at, why: "a \"$$\" needs a variable name after it. Write \\$$ if you mean the character" } }
     let name = r.s[from..r.at].clone()
-    let slice = ranges(mut r)?
-    .Var { name, depth, slice, quoted }
+    let slices: Vec<Vec<Range>> = []
+    while slices.len() < depth {
+        let .Some(s) = ranges(mut r)? else { break }
+        slices.push(move s)
+    }
+    .Var { name, depth, slices, quoted }
 }
 
 priv fn substitution(mut r: Reader, quoted: bool) -> Part fails { Wrong } {
@@ -543,6 +562,7 @@ priv fn substitution(mut r: Reader, quoted: bool) -> Part fails { Wrong } {
 priv fn ranges(mut r: Reader) -> Option<Vec<Range>> fails { Wrong } {
     if r.peek() != 91 { return .None }
     let start = r.at
+    r.deeper()?
     r.at += 1
     let out: Vec<Range> = []
     while true {
@@ -560,6 +580,7 @@ priv fn ranges(mut r: Reader) -> Option<Vec<Range>> fails { Wrong } {
             out.push(Range { from, to: .None, single: true })
         }
     }
+    r.deep -= 1
     .Some(out)
 }
 
@@ -588,6 +609,22 @@ priv fn escape(mut r: Reader, mut text: Vec<u8>) fails { Wrong } {
     let plain: u8 = match c { 110 => 10, 116 => 9, 97 => 7, 98 => 8, 101 => 27, 102 => 12, 114 => 13, 118 => 11, _ => 0 }
     if plain != 0 { text.push(plain); return }
     if c == 10 { return }
+    // "\cA" is what Ctrl-A types.
+    if c == 99 {
+        let k = r.peek()
+        if !((k > 64 && k < 96) || (k > 96 && k < 123)) { fail Wrong { at, why: "this needs a letter, such as \\cA for Ctrl-A" } }
+        r.at += 1
+        text.push(k % 32)
+        return
+    }
+    // "\101" is A.
+    if c >= 48 && c < 56 {
+        let v = (c - 48).to_u32()
+        for _ in 0..2 { if r.peek() >= 48 && r.peek() < 56 { v = v * 8 + (r.peek() - 48).to_u32(); r.at += 1 } }
+        if v == 0 || v > 127 { fail Wrong { at, why: "this isn't a character" } }
+        text.push(v.to_u8())
+        return
+    }
     let most: u64 = match c { 120 => 2, 88 => 2, 117 => 4, 85 => 8, _ => 0 }
     if most == 0 { text.push(c); return }
     let v: u32 = 0
