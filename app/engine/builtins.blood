@@ -4,10 +4,10 @@ namespace engine
 @derive(Copy, Eq, Show)
 enum Scope { Usual, Local, Func, Global }
 
-priv const NAMES: [str; 46] = [
+priv const NAMES: [str; 49] = [
     "abbr", "alias", "break", "builtin", "cd", "command", "contains", "continue", "count", "dirh", "dirs", "echo", "eval", "exec", "exit", "export",
     "false", "fish_add_path", "functions", "jobs", "math", "nextd", "popd", "prevd", "pushd", "pwd", "random", "read", "return", "set", "source",
-    "status", "string", "true", "type", "umask", "wait", ":", ".", "bg", "fg", "disown", "history", "ulimit", "out", "piped",
+    "status", "string", "true", "type", "umask", "wait", ":", ".", "bg", "fg", "disown", "history", "ulimit", "out", "piped", "test", "[", "printf",
 ]
 
 /// Parts of fish that need a shell that stays, or that this one leaves out.
@@ -23,13 +23,13 @@ fn is_builtin(name: str) -> bool { NAMES.any({ n => n == name }) }
 fn unsupported(name: str) -> bool { MISSING.any({ m => m.0 == name }) }
 
 /// Options that were given, by their first name, and what follows them.
-priv struct Given { on: Map<str, str>, rest: Vec<str>, wrong: str = "" }
+struct Given { on: Map<str, str>, rest: Vec<str>, wrong: str = "" }
 
-priv fn Given.has(g: Given, k: str) -> bool { g.on.contains(k) }
+fn Given.has(g: Given, k: str) -> bool { g.on.contains(k) }
 
 /// Reads options. `spec` lists them as "a all;m= max=", where "=" means that a value follows. With `mixed`,
 /// options may also come after other words.
-priv fn options(args: [str], spec: str, mixed: bool = false) -> Given {
+fn options(args: [str], spec: str, mixed: bool = false) -> Given {
     let known: Vec<(str, str, bool)> = []
     for one in spec.split(";") {
         let first = ""
@@ -106,6 +106,8 @@ fn Shell.builtin(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native, std.
     if name == "cd" { return sh.cd(rest, io) }
     if name == "pwd" { sh.say(io.o, "${sh.s.cwd}\n"); return 0 }
     if name == "string" { return sh.string(rest, io) }
+    if name == "test" || name == "[" { return sh.test(name, rest, io) }
+    if name == "printf" { return sh.printf(rest, io) }
     if name == "read" { return sh.read(rest, io) }
     if name == "count" {
         let n = rest.len()
@@ -882,208 +884,6 @@ priv fn Shell.random(sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
 }
 
 // string
-
-priv fn Shell.string(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
-    if args.is_empty() { return sh.bad(io, "string: say what to do, such as: string upper TEXT") }
-    let what = args[0].clone()
-    let spec = match what {
-        "length" => "q quiet"
-        "upper" => "q quiet"
-        "lower" => "q quiet"
-        "trim" => "q quiet;l left;r right;c= chars="
-        "split" => "q quiet;m= max=;r right;n no-empty;f= fields=;a allow-empty"
-        "join" => "q quiet;n no-empty"
-        "replace" => "q quiet;a all;f filter;i ignore-case;r regex"
-        "match" => "q quiet;a all;e entire;i ignore-case;v invert;n index;r regex;g groups-only"
-        "sub" => "q quiet;s= start=;l= length=;e= end="
-        "repeat" => "q quiet;n= count=;m= max=;N no-newline"
-        "pad" => "r right;c= char=;w= width=;C center"
-        "escape" => "n no-quoted; style="
-        "collect" => "a allow-empty;N no-trim-newlines"
-        _ => ""
-    }
-    if spec.is_empty() { return sh.bad(io, "string: \"$what\" isn't here") }
-    let g = options(args[1..args.len()], spec, true)
-    if !g.wrong.is_empty() { return sh.bad(io, "string $what: ${g.wrong}") }
-    if (what == "match" || what == "replace") && g.has("r") { return sh.bad(io, "string $what: there are no regular expressions here yet. Use grep or sed, or a pattern with *") }
-    if g.has("style") { return sh.bad(io, "string escape: only the usual style is here") }
-    let nums = Map.new<str, i64>()
-    for k in ["m", "s", "l", "e", "n", "w"] {
-        if g.on.lookup(k) is .Some(v) && !v.is_empty() {
-            let .Some(n) = number(v) else { return sh.bad(io, "string $what: \"$v\" isn't a number") }
-            nums.insert(k.clone(), n)
-        }
-    }
-    for k in ["m", "w"] { if nums.lookup(k) is .Some(n) && n < 0 && what != "split" { return sh.bad(io, "string $what: a length can't be negative") } }
-    // The words that belong to the command itself come first.
-    let own: u64 = match what { "split" => 1, "join" => 1, "match" => 1, "replace" => 2, _ => 0 }
-    if what == "repeat" && !g.has("n") && !g.has("m") { own = 1 }
-    if g.rest.len() < own { return sh.bad(io, "string $what: something is missing") }
-    let texts = std.slice.to_vec(g.rest[own..g.rest.len()])
-    if texts.is_empty() && Native.sh_tty(io.i) == 0 && io.i >= 0 {
-        let all = std.text.from_utf8_lossy(sh.read_all(io.i))
-        texts = if what == "collect" { if all.is_empty() { [] } else { [all] } } else { lines_of(all) }
-    } else if texts.is_empty() && Native.sh_tty(io.i) != 0 { return sh.bad(io, "string $what: the text is missing") }
-    let out: Vec<str> = []
-    let hit = false
-    let quiet = g.has("q")
-    if what == "join" {
-        let some: Vec<str> = []
-        for t in texts { if !g.has("n") || !t.is_empty() { some.push(t.clone()) } }
-        if some.len() > 0 && !quiet { sh.say(io.o, "${lang.joined(some, g.rest[0])}\n") }
-        return if some.len() > 1 { 0 } else { 1 }
-    }
-    if what == "collect" {
-        if texts.is_empty() && !g.has("a") { return 1 }
-        let t = lang.joined(texts, "\n")
-        if !g.has("N") { t = unlined(t) }
-        // Straight into a substitution, it is one value. Anywhere else, words that it was given make a line.
-        if io.o != sh.catching { sh.say(io.o, if g.rest.is_empty() { t } else { "$t\n" }) } else {
-            let at = std.num.max(0, Native.sh_at(io.o)).to_u64()
-            sh.say(io.o, t)
-            sh.wholes.push((at, at + t.len()))
-        }
-        return if t.is_empty() { 1 } else { 0 }
-    }
-    for t in texts {
-        if what == "length" {
-            let n = letters(t).len()
-            if n > 0 { hit = true }
-            out.push("$n")
-        } else if what == "upper" || what == "lower" {
-            let u = if what == "upper" { std.text.upper(t) } else { std.text.lower(t) }
-            if u != t { hit = true }
-            out.push(u)
-        } else if what == "trim" {
-            let chars = letters(g.on.lookup("c") ?? " \t\n\r\u{b}\u{c}")
-            let ls = letters(t)
-            let a: u64 = 0
-            let b = ls.len()
-            if !g.has("r") || g.has("l") { while a < b && chars.any({ c => c == ls[a] }) { a += 1 } }
-            if !g.has("l") || g.has("r") { while b > a && chars.any({ c => c == ls[b - 1] }) { b -= 1 } }
-            if b - a < ls.len() { hit = true }
-            out.push(lang.joined(ls[a..b], ""))
-        } else if what == "split" {
-            let parts = split_text(t, g.rest[0], nums.lookup("m") ?? -1, g.has("r"))
-            if parts.len() > 1 { hit = true }
-            if g.has("n") { parts.retain({ p => !p.is_empty() }) }
-            if g.on.lookup("f") is .Some(f) {
-                let pick: Vec<str> = []
-                for one in f.split(",") {
-                    let cut = one.find("-") ?? one.len()
-                    let .Some(a) = number(one[0..cut]) else { return sh.bad(io, "string split: \"$f\" isn't a list of fields") }
-                    let end: Option<i64> = if cut < one.len() { number(one[cut + 1..one.len()]) } else { .Some(a) }
-                    let .Some(b) = end else { return sh.bad(io, "string split: \"$f\" isn't a list of fields") }
-                    if a < 1 || b < a || b > 100_000 { return sh.bad(io, "string split: \"$f\" isn't a list of fields") }
-                    for k in a..b + 1 {
-                        if k.to_u64() <= parts.len() { pick.push(parts[k.to_u64() - 1].clone()) } else if !g.has("a") { return 1 }
-                    }
-                }
-                parts = pick
-            }
-            for p in parts { out.push(p.clone()) }
-        } else if what == "replace" {
-            let (r, n) = replaced(t, g.rest[0], g.rest[1], g.has("a"), g.has("i"))
-            if n { hit = true }
-            if n || !g.has("f") { out.push(r) }
-        } else if what == "match" {
-            let pat = g.rest[0].clone()
-            if g.has("i") { pat = std.text.lower(pat) }
-            if g.has("e") { pat = "*$pat*" }
-            let of = if g.has("i") { std.text.lower(t) } else { t.clone() }
-            let yes = lang.matches(std.bytes.of_str(pat.replace("*", "\u{2}")), std.bytes.of_str(of), true) != g.has("v")
-            if yes { hit = true; out.push(if g.has("n") { "1 ${letters(t).len()}" } else { t.clone() }) }
-        } else if what == "sub" {
-            let ls = letters(t)
-            let n = ls.len().to_i64()
-            let a = nums.lookup("s") ?? 1
-            if a == 0 { return sh.bad(io, "string sub: the first character is 1", 2) }
-            a = if a < 0 { std.num.max(0, n + a) } else { std.num.min(a - 1, n) }
-            let b = nums.lookup("e") ?? n
-            if b < 0 { b = n + b }
-            if nums.lookup("l") is .Some(l) { if l < 0 { return sh.bad(io, "string sub: a length can't be negative") }; b = a + std.num.min(l, n - a) }
-            b = std.num.max(a, std.num.min(b, n))
-            if b - a < n { hit = true }
-            out.push(lang.joined(ls[a.to_u64()..b.to_u64()], ""))
-        } else if what == "repeat" {
-            let n = if own == 1 { number(g.rest[0]) ?? -1 } else { nums.lookup("n") ?? 0 }
-            if n < 0 || n > 100_000_000 / std.num.max(1, t.len()).to_i64() { return sh.bad(io, "string repeat: that isn't a number of times") }
-            let r = t.repeat(n.to_u64())
-            if g.on.lookup("m") is .Some(_) {
-                let most = (nums.lookup("m") ?? 0).to_u64()
-                let ls = letters(if g.has("n") { r } else { t.repeat(if t.is_empty() { 0 } else { most / letters(t).len() + 1 }) })
-                r = lang.joined(ls[0..std.num.min(most, ls.len())], "")
-            }
-            if !r.is_empty() { hit = true }
-            if g.has("N") { if !quiet { sh.say(io.o, r) } } else if !r.is_empty() { out.push(r) }
-        } else if what == "pad" {
-            hit = true
-            let c = g.on.lookup("c") ?? " "
-            let want = std.num.min((nums.lookup("w") ?? 0), 100_000).to_u64()
-            for o in texts { want = std.num.max(want, core.width(o)) }
-            let gap = want - core.width(t)
-            out.push(if g.has("C") { "${c.repeat(gap - gap / 2)}$t${c.repeat(gap / 2)}" } else if g.has("r") { "$t${c.repeat(gap)}" } else { "${c.repeat(gap)}$t" })
-        } else {
-            hit = true
-            out.push(lang.quoted(t))
-        }
-        if quiet && hit { return 0 }
-    }
-    if !quiet && out.len() > 0 { sh.say(io.o, "${lang.joined(out, "\n")}\n") }
-    if hit { 0 } else { 1 }
-}
-
-/// The characters of some text, one by one.
-priv fn letters(s: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let i: u64 = 0
-    while i < s.len() {
-        let to = i + 1
-        while to < s.len() && s.byte(to) >= 128 && s.byte(to) < 192 { to += 1 }
-        out.push(s[i..to].clone())
-        i = to
-    }
-    out
-}
-
-priv fn split_text(t: str, sep: str, most: i64, right: bool) -> Vec<str> {
-    let all: Vec<str> = if sep.is_empty() { letters(t) } else { [] }
-    if !sep.is_empty() { for p in t.split(sep) { all.push(p.clone()) } }
-    if t.is_empty() && all.is_empty() { all.push("") }
-    if most < 0 || all.len().to_i64() - 1 <= most { return all }
-    let n = most.to_u64()
-    if right {
-        let cut = all.len() - n
-        let out: Vec<str> = [lang.joined(all[0..cut], sep)]
-        for p in all[cut..all.len()] { out.push(p.clone()) }
-        return out
-    }
-    let out = std.slice.to_vec(all[0..n])
-    out.push(lang.joined(all[n..all.len()], sep))
-    out
-}
-
-priv fn replaced(t: str, from: str, to: str, all: bool, fold: bool) -> (str, bool) {
-    if from.is_empty() { return (t.clone(), false) }
-    let low = if fold { std.text.lower(t) } else { t.clone() }
-    // Changing case can change lengths, and then positions wouldn't agree.
-    if low.len() != t.len() { low = t.clone() }
-    let look = if fold { std.text.lower(from) } else { from.clone() }
-    let out = ""
-    let at: u64 = 0
-    let hit = false
-    while at <= t.len() {
-        let i = low[at..low.len()].find(look) ?? t.len()
-        if at + i > t.len() || i == t.len() { break }
-        out.push(t[at..at + i])
-        out.push(to)
-        at += i + look.len()
-        hit = true
-        if !all { break }
-    }
-    out.push(t[at..t.len()])
-    (out, hit)
-}
 
 // math
 

@@ -76,13 +76,14 @@ If fish is installed, Tab asks it. Otherwise Marrow offers programs, builtins, f
 
 ## How close is it to fish?
 
-[`fish_lines.txt`](../app/fish_lines.txt) has over 300 lines that must print the same and end with the same status as in fish 4. They cover expansion, lists, pipes, redirects, blocks, scopes, functions and the usual builtins. The tests run both and compare. Error messages are our own.
+[`fish_lines.txt`](../app/fish_lines.txt) has over 400 lines that must print the same and end with the same status as in fish 4. They cover expansion, lists, pipes, redirects, blocks, scopes, functions and the usual builtins. The tests run both and compare. Error messages are our own.
 
 **Not here yet:**
 
 | Missing | Instead |
 |---|---|
-| Regular expressions in `string match -r` and `string replace -r` | `grep`, `sed`, or a pattern with `*` |
+| In a regular expression: looking ahead or behind, `\1`, `\K`, and groups such as `(?>a)`. In a replacement: `${1:-x}` | Match more and put what you want in a group, or use `perl` |
+| `printf "%'d"` | |
 | Universal variables (`set -U`) | `set -gx` in `config.flesh` |
 | `argparse`, `set_color`, events, `bind`, `complete`, `ulimit` | |
 | `&` after a block, function or builtin. An alias counts as a function | Works after a program |
@@ -91,13 +92,13 @@ If fish is installed, Tab asks it. Otherwise Marrow offers programs, builtins, f
 **Different on purpose:**
 
 - A block that pipes into a program stops when the program does. In fish 4.10, `while true; echo a; end | head -2` never ends.
+- `string match -ri É é` matches, and `string replace -r é '\U$0'` gives É. fish leaves the case of accented letters alone there.
 - `disown` isn't needed. A program started with `&` keeps going after its line, until the window closes or you stop its line by force. Start it with `nohup` to keep it after that.
 
 **Known weaknesses:**
 
 - A block that pipes into another block runs to its end before the second one starts, and Ctrl-Z can't pause a block that is only running builtins.
-- `string` reads all of its input before it prints anything, so `tail -f log | string match '*error*'` shows nothing, and `yes | string match -q y` never ends.
-- `test`, `[` and `printf` are the system's own programs. Each use costs about 2 ms, and on macOS `printf` doesn't know `\e` or `\x41`, so write `\033`.
+- So `tail -f log | string match '*error*'` shows each line as it comes, but nothing if another builtin follows it, as in `… | string upper`.
 - `**` doesn't look inside linked folders, and `s**t` matches only within one name.
 - `mise activate` and `direnv hook` don't work in `config.flesh`, because they need events. Marrow does that part itself.
 - Completion without fish doesn't know a program's options until you have used them.
@@ -105,6 +106,8 @@ If fish is installed, Tab asks it. Otherwise Marrow offers programs, builtins, f
 ## Speed
 
 `/usr/bin/true` takes about 10 ms from Return to its recorded end, on one Mac with almost empty startup files and no real window. It was 39 ms until 31 December 2026. Most of that was the disk: each line wrote several small files, and waited for every one to be stored safely, although none of them needed it. These are 50 runs each.
+
+`test` and `printf` run inside flesh, so 300 of them in a loop take under 10 ms. When they were programs it was 640 ms. What a substitution prints goes to a file with no name, which is used again. It isn't a pipe, because a builtin that fills one would wait for ever, and a program left running with `&` would hold it open. 20,000 of `(math …)` take 0.17 s, and 0.38 s in fish 4.10.
 
 Checking a folder for `mise` and `direnv` files takes about 0.2 ms.
 
@@ -114,13 +117,15 @@ Checking a folder for `mise` and `direnv` files takes about 0.2 ms.
 |---|---|
 | [`syntax.blood`](../app/lang/syntax.blood) | Reads a line into statements, or says what is wrong |
 | [`session.blood`](../app/lang/session.blood) | The shell state, and working out what changed |
+| [`regular.blood`](../app/lang/regular.blood) | Regular expressions: rewrites them for Blood's `regex`, or says what isn't here |
 | [`shell.blood`](../app/engine/shell.blood) | Expands words, and runs pipes, blocks and functions |
-| [`builtins.blood`](../app/engine/builtins.blood) | `set`, `string`, `math`, `read`, `cd` and the rest |
+| [`builtins.blood`](../app/engine/builtins.blood) | `set`, `math`, `read`, `cd` and the rest |
+| [`strings.blood`](../app/engine/strings.blood), [`printf.blood`](../app/engine/printf.blood), [`checks.blood`](../app/engine/checks.blood) | `string`, `printf`, and `test` with `[` |
 | [`folder.blood`](../app/engine/folder.blood) | `mise` and `direnv` |
 | [`actions.blood`](../app/engine/actions.blood) | Marrow's side: `jobs`, `wait`, `fg` and `out` |
 | [`shell.c`](../app/engine/shell.c) | Starting programs, and job control |
 
-The first two are in a package that can't touch files or start programs.
+The first three are in a package that can't touch files or start programs.
 
 A window keeps running after you update Marrow, but the processes it starts are then the new version's. Each says which version of the exchange it uses before it is given anything. If that differs, nothing runs, and the window says to open a new one. Raise `FORMAT` in [`marks.blood`](../app/core/marks.blood) whenever the exchange changes.
 

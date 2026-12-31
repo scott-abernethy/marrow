@@ -48,6 +48,10 @@ struct Shell {
     fed: bool = false
     /// The folder for files that hold what a block wrote.
     tmp: str = "/tmp"
+    /// Those files, when nothing needs them. Making one takes longer than most of what is written to it.
+    spare: Vec<i32> = []
+    /// How many programs have been started. One of them may still have a file that it was given.
+    started: u64 = 0
     /// Marrow's side: the terminal, the key for marks, and the pipe that it answers through. -1 outside Marrow.
     tty: i32 = -1
     key: str = ""
@@ -329,9 +333,25 @@ priv fn Shell.positions(mut sh: Shell, w: lang.Word, io: Io) -> Option<Vec<i64>>
     .Some(out)
 }
 
+/// A file with no name, and where to start writing in it. It isn't a pipe, because one that is full would stop a
+/// builtin for good, and a program left running with "&" would keep a pipe open.
+priv fn Shell.hold(mut sh: Shell) -> (i32, i64) needs { Native } {
+    if sh.spare.is_empty() { return (Native.sh_temp(cstr(sh.tmp)), 0) }
+    let fd = sh.spare[sh.spare.len() - 1]
+    sh.spare.truncate(sh.spare.len() - 1)
+    (fd, Native.sh_at(fd))
+}
+
+/// Keeps a file for later, unless a program may have it too. `since` is how many had been started before it was used.
+priv fn Shell.unhold(mut sh: Shell, fd: i32, since: u64) needs { Native } {
+    if fd < 0 { return }
+    if sh.started == since && sh.spare.len() < 8 { Native.sh_rest(fd); sh.spare.push(fd) } else { Native.close(fd) }
+}
+
 /// Runs commands and returns what they print, in parts. True marks one that has to stay in one piece.
 fn Shell.capture(mut sh: Shell, body: [lang.Job], io: Io) -> Vec<(str, bool)> needs { Native, std.sys.Fs, std.sys.Clock } {
-    let fd = Native.sh_temp(cstr(sh.tmp))
+    let since = sh.started
+    let (fd, start) = sh.hold()
     if fd < 0 {
         let _ = sh.bad(io, "couldn't make a file in ${sh.tmp}")
         return []
@@ -345,14 +365,15 @@ fn Shell.capture(mut sh: Shell, body: [lang.Job], io: Io) -> Vec<(str, bool)> ne
     let wholes = std.mem.replace(mut sh.wholes, outer)
     sh.catching = was
     sh.subbed = .Some(sh.status)
-    Native.sh_rewind(fd)
+    Native.sh_seek(fd, start)
     let b = sh.read_all(fd)
-    Native.close(fd)
+    sh.unhold(fd, since)
     let out: Vec<(str, bool)> = []
     let at: u64 = 0
+    let before = std.num.max(0, start).to_u64()
     for w in wholes {
-        let from = std.num.min(b.len(), w.0)
-        let to = std.num.min(b.len(), w.1)
+        let from = std.num.min(b.len(), w.0 - before)
+        let to = std.num.min(b.len(), w.1 - before)
         if from > at { out.push((without_nuls(std.text.from_utf8_lossy(b[at..from])), false)) }
         out.push((without_nuls(std.text.from_utf8_lossy(b[from..to])), true))
         at = std.num.max(at, to)
@@ -371,11 +392,13 @@ fn without_nuls(text: str) -> str {
 
 fn Shell.read_all(sh: Shell, fd: i32) -> Vec<u8> needs { Native } {
     let out = Vec.new<u8>()
-    let buf = Vec.filled<u8>(65536, 0)
+    // Most of what is read is short.
+    let buf = Vec.filled<u8>(1024, 0)
     while true {
         let n = Native.sh_read(fd, mut buf)
         if n <= 0 { return out }
         out.push_bytes(buf[0..n.to_u64()])
+        if n == 1024 { buf = Vec.filled<u8>(65536, 0) }
     }
     out
 }
@@ -490,6 +513,8 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
     let outer = sh.group
     let group: i32 = if j.background { 0 } else { outer }
     let input = io.i
+    // If the input is a file that a block wrote: how many programs had been started before that.
+    let held: Option<u64> = .None
     // A block that waits until the programs it writes to have started.
     let late: Option<u64> = .None
     let late_args: Vec<str> = []
@@ -544,9 +569,11 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
         let from: i32 = -1
         let to: i32 = -1
         let hold: i32 = -1
+        let start: i64 = 0
+        let since = sh.started
         let waits = inside && ok && !over.0 && st.pipe != .None && !j.background && sh.programs_from(j, k + 1)
         if st.pipe != .None {
-            if (inside && !waits) || !ok { hold = Native.sh_temp(cstr(sh.tmp)); to = hold } else { let _ = Native.sh_pipe(mut from, mut to) }
+            if (inside && !waits) || !ok { let h = sh.hold(); hold = h.0; start = h.1; to = hold } else { let _ = Native.sh_pipe(mut from, mut to) }
             if st.pipe != .Err { mine.o = to }
             if st.pipe != .Out { mine.e = to }
         }
@@ -584,8 +611,9 @@ priv fn Shell.job(mut sh: Shell, j: lang.Job, io: Io) needs { Native, std.sys.Fs
         }
         if over.0 { sh.frames.truncate(sh.frames.len() - 1) }
         for fd in opened { Native.close(fd) }
-        if input != io.i && !(late == .Some(k)) { Native.close(input) }
-        if hold >= 0 { Native.sh_rewind(hold); input = hold } else { Native.close(to); input = from }
+        if input != io.i && !(late == .Some(k)) { if held is .Some(h) { sh.unhold(input, h) } else { Native.close(input) } }
+        held = if hold >= 0 { .Some(since) } else { .None }
+        if hold >= 0 { Native.sh_seek(hold, start); input = hold } else { Native.close(to); input = from }
         if input < 0 { input = io.i }
         if sh.flow == .Stop || sh.flow == .Exit || quit is .Some(_) { break }
     }
@@ -958,6 +986,7 @@ fn Shell.start_program(mut sh: Shell, args: [str], io: Io, group: i32, front: bo
     for a in args { all.push(a.clone()) }
     let a = cstrs(all)
     let e = cstrs(sh.env())
+    sh.started += 1
     let pid = Native.sh_exec(mut a, mut e, io.i, io.o, io.e, group, if front { 1 } else { 0 })
     // The group's first program may have gone already.
     if pid == -1 && group > 0 { pid = Native.sh_exec(mut a, mut e, io.i, io.o, io.e, 0, if front { 1 } else { 0 }) }
@@ -1183,7 +1212,7 @@ fn shell_start(out: str, config: str) -> u8 needs { Native, std.sys.Env, std.sys
             }
             std.sys.Clock.sleep(std.time.millis(2))
         }
-        Native.sh_rewind(fd)
+        Native.sh_seek(fd, 0)
         let b = sh.read_all(fd)
         let f = std.bytes.of_str("$fence\n")
         let a = std.bytes.find(b, 0, b.len(), f) + f.len()
@@ -1201,7 +1230,7 @@ fn shell_start(out: str, config: str) -> u8 needs { Native, std.sys.Env, std.sys
     Native.close(fd)
     if !trouble.is_empty() {
         sh.say(1, "Your shell, $user, $trouble. Its variables and aliases are missing here.\n")
-        Native.sh_rewind(grumbles)
+        Native.sh_seek(grumbles, 0)
         let said = std.text.from_utf8_lossy(sh.read_all(grumbles)).trim().clone()
         if !said.is_empty() { sh.say(1, "It said:\n$said\n") }
     }

@@ -709,6 +709,18 @@ def own_typing(r):
     o = outs(r)[-3:]; s = [int(x.split()[0]) for x in o[2].splitlines()]
     yield 'a block writes to a program as it goes, and stops with it', (o[:2], s[1] > s[0], time.time() - t < 15), (['a\na\n', 'b\n'], True, True)
 
+def own_streams(r):
+    t = time.time()
+    o = subprocess.run([BIN, 'flesh', '-c', 'yes | string match -q y; echo $pipestatus; yes | string upper | head -2; yes ab | string replace -r "(a)" "<\\$1>" | head -1; yes | string match -m2 y'], capture_output=True, text=True, timeout=20).stdout
+    yield 'string stops when it knows, or when nobody reads it', (o, time.time() - t < 10), ('141 0\nY\nY\n<a>b\ny\ny\n', True)
+    r.drive("idle\ntype sh -c 'echo an error; echo fine; sleep 30' | string match '*error*'\nenter\nwait 900\nkey 99 CTRL\nidle\n")
+    yield 'and shows a line when it comes', (last(r).startswith('an error\n'), r.cmds()[-1]['exit']), (True, 130)
+    # More than a pipe holds, from something that runs in the shell itself.
+    o = subprocess.run([BIN, 'flesh', '-c', "set a (seq 60000 | string upper); set b (printf '%s\\n' $a); count $a; count $b; set c (sh -c '(sleep 1; echo late) & echo now'); set d (echo clean); sleep 1.3; echo $c $d (echo again)"], capture_output=True, text=True, timeout=20).stdout
+    huge = [subprocess.run([BIN, 'flesh', '-c', l + '; echo $status'], capture_output=True, text=True, timeout=20).stdout for l in ("printf '%*d' -9223372036854775808 1", 'string repeat -m 99999999999 a', 'string match -r "((a{1000}){1000}){1000}" a', 'test (string repeat -n 3000 "( " | string split " ") a')]
+    yield 'absurd sizes are refused', huge, ['1\n', '2\n', '2\n', '1\n']
+    yield 'a substitution holds any amount, and a program left behind spoils no other', o, '60000\n60000\nnow clean again\n'
+
 def own_like_fish(r):
     """Runs each of fish_lines.txt in real fish and in ours. Messages are our own, so only whether there was one is compared."""
     def one(line, cmd):
@@ -722,7 +734,7 @@ def own_like_fish(r):
     with ThreadPoolExecutor(4) as ex:
         for l, ours, theirs in ex.map(lambda l: (l, one(l, [BIN, 'flesh', '-c']), one(l, [FISH, '--no-config', '-c'])), lines):
             if ours != theirs: yield 'the same as fish: ' + l, ours, theirs
-    yield 'the lines were compared with fish', len(lines) > 300, True
+    yield 'the lines were compared with fish', len(lines) > 400, True
 
 def rc(r, text): open(r.home + '/.zshrc', 'a').write(text + '\n')
 def last(r): return r.out(r.cmds()[-1]).replace('\r', '')
@@ -948,7 +960,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values]
+tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

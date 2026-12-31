@@ -1,0 +1,468 @@
+/// Regular expressions, as `string match -r` and `string replace -r` take them.
+///
+/// fish reads them as PCRE2 does, and Blood's `regex` differs in small ways: "\w" there has every letter, and
+/// "\h" and "{,2}" aren't in it. So a pattern is written again in words that both agree on. What `regex` can't do,
+/// such as looking ahead, is refused. In return no pattern can take for ever.
+namespace lang
+
+/// Why a pattern or a replacement can't be used.
+pub struct Unfit { pub why: str }
+
+pub struct Regular {
+    m: regex.Matcher
+    /// "$$" also means just before a newline that ends the text.
+    ends: bool
+}
+
+/// Where a pattern was found. The first part is all of it, and the rest are its groups.
+pub struct Found { pub parts: Vec<Option<(u64, u64)>> }
+
+pub fn Found.at(f: Found) -> u64 { if f.parts[0] is .Some(p) { p.0 } else { 0 } }
+pub fn Found.to(f: Found) -> u64 { if f.parts[0] is .Some(p) { p.1 } else { 0 } }
+
+pub fn regular(text: str, fold: bool) -> Regular fails { Unfit } {
+    let r = Rewrite { s: text.clone() }
+    r.all()?
+    let whole = if fold { "(?i)${r.out}" } else { r.out.clone() }
+    let m = try { regex.Matcher.compile(whole, regex.CompileOptions {})? } catch { regex.Refused { why, .. } => fail Unfit { why: why.clone() } }
+    Regular { m, ends: r.ends }
+}
+
+/// The names of its groups, by number. One without a name is empty.
+pub fn Regular.names(r: Regular) -> Vec<str> { std.slice.to_vec(r.m.capture_names()) }
+
+pub fn Regular.find(r: Regular, text: str, from: u64) -> Option<Found> {
+    let a = r.once(text, from)
+    if !r.ends || !text.ends_with("\n") || from >= text.len() { return a }
+    let b = r.once(text[0..text.len() - 1], from)
+    if a is .Some(x) && b is .Some(y) && x.at() <= y.at() { return a }
+    if b is .None { a } else { b }
+}
+
+priv fn Regular.once(r: Regular, text: str, from: u64) -> Option<Found> {
+    let .Some(c) = r.m.captures_at(text, from) else { return .None }
+    let parts: Vec<Option<(u64, u64)>> = []
+    for i in 0..c.len() { parts.push(c.group(i)) }
+    .Some(Found { parts })
+}
+
+priv struct Rewrite {
+    s: str
+    at: u64 = 0
+    out: str = ""
+    ends: bool = false
+    /// Whether spaces and comments are left out, in this group and in those around it.
+    loose: Vec<bool> = [false]
+}
+
+priv const WORD: str = "0-9A-Z_a-z"
+priv const NOT_WORD: str = "\\x{0}-\\x{2f}\\x{3a}-\\x{40}\\x{5b}-\\x{5e}\\x{60}\\x{7b}-\\x{10ffff}"
+priv const NOT_DIGIT: str = "\\x{0}-\\x{2f}\\x{3a}-\\x{10ffff}"
+priv const SPACE: str = "\\x{9}-\\x{d}\\x{20}"
+priv const NOT_SPACE: str = "\\x{0}-\\x{8}\\x{e}-\\x{1f}\\x{21}-\\x{10ffff}"
+priv const ACROSS: str = "\\x{9}\\x{20}\\x{a0}\\x{1680}\\x{180e}\\x{2000}-\\x{200a}\\x{202f}\\x{205f}\\x{3000}"
+priv const DOWN: str = "\\x{a}-\\x{d}\\x{85}\\x{2028}\\x{2029}"
+
+priv fn Rewrite.peek(r: Rewrite, k: u64 = 0) -> u8 { if r.at + k < r.s.len() { r.s.byte(r.at + k) } else { 0 } }
+priv fn Rewrite.has(r: Rewrite, t: str) -> bool { r.s[r.at..r.s.len()].starts_with(t) }
+
+/// The next character, as a number.
+priv fn Rewrite.letter(mut r: Rewrite) -> u32 {
+    let (c, to) = letter_at(r.s, r.at)
+    r.at = to
+    c
+}
+
+priv fn letter_at(s: str, at: u64) -> (u32, u64) {
+    let b = s.byte(at).to_u32()
+    if b < 128 { return (b, at + 1) }
+    let c = if b >= 240 { b & 7 } else if b >= 224 { b & 15 } else { b & 31 }
+    let to = at + 1
+    while to < s.len() && s.byte(to) >= 128 && s.byte(to) < 192 { c = c * 64 + (s.byte(to) & 63).to_u32(); to += 1 }
+    (c, to)
+}
+
+priv fn hexed(c: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let v = c.to_u64()
+    while true {
+        out = "${digits[v % 16..v % 16 + 1]}$out"
+        v = v / 16
+        if v == 0 { break }
+    }
+    out
+}
+
+/// A character that stands for itself, wherever it is.
+priv fn itself(c: u32) -> str { "\\x{${hexed(c)}}" }
+
+priv fn is_letter(c: u8) -> bool { c >= 65 && c <= 90 || c >= 97 && c <= 122 }
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+priv fn Rewrite.all(mut r: Rewrite) fails { Unfit } {
+    while r.at < r.s.len() {
+        let c = r.peek()
+        let loose = r.loose[r.loose.len() - 1]
+        if loose && (c == 32 || c >= 9 && c <= 13) { r.at += 1; continue }
+        if loose && c == 35 {
+            while r.at < r.s.len() && r.peek() != 10 { r.at += 1 }
+            continue
+        }
+        if c == 92 { r.slash()?; continue }
+        if c == 91 { r.set()?; continue }
+        if c == 40 { r.open()?; continue }
+        if c == 41 {
+            if r.loose.len() < 2 { fail Unfit { why: "a \")\" has no \"(\" before it" } }
+            r.loose.truncate(r.loose.len() - 1)
+            r.out.push(")")
+            r.at += 1
+            continue
+        }
+        if c == 123 {
+            if r.times() is .Some(t) { r.out.push(t); continue }
+        }
+        if c == 36 { r.ends = true }
+        // . * + ? | ^ $
+        if c == 46 || c == 42 || c == 43 || c == 63 || c == 124 || c == 94 || c == 36 { r.out.push(r.s[r.at..r.at + 1]); r.at += 1; continue }
+        r.out.push(itself(r.letter()))
+    }
+    if r.loose.len() > 1 { fail Unfit { why: "a \"(\" is never closed" } }
+}
+
+/// "{2}", "{2,}", "{,2}" or "{2,3}". Anything else after a "{" makes it a plain character.
+priv fn Rewrite.times(mut r: Rewrite) -> Option<str> {
+    let end = r.s[r.at..r.s.len()].find("}") ?? 0
+    if end == 0 { return .None }
+    let in_it = r.s[r.at + 1..r.at + end].clone().replace(" ", "")
+    let ns: Vec<str> = []
+    for n in in_it.split(",") {
+        for i in 0..n.len() { if !is_digit(n.byte(i)) { return .None } }
+        ns.push(n.clone())
+    }
+    if in_it.is_empty() || in_it == "," || ns.len() > 2 { return .None }
+    r.at += end + 1
+    .Some(if ns.len() == 1 { "{${ns[0]}}" } else { "{${if ns[0].is_empty() { "0" } else { ns[0] }},${ns[1]}}" })
+}
+
+priv fn Rewrite.open(mut r: Rewrite) fails { Unfit } {
+    if r.loose.len() > 200 { fail Unfit { why: "its groups are too deep" } }
+    let loose = r.loose[r.loose.len() - 1]
+    if r.has("(*") { fail Unfit { why: "\"(*\" isn't here" } }
+    if !r.has("(?") { r.out.push("("); r.at += 1; r.loose.push(loose); return }
+    if r.has("(?#") {
+        let end = r.s[r.at..r.s.len()].find(")") ?? 0
+        if end == 0 { fail Unfit { why: "a comment is never closed" } }
+        r.at += end + 1
+        return
+    }
+    if r.has("(?=") || r.has("(?<=") || r.has("(?<!") { fail Unfit { why: "looking ahead or behind isn't here. Match more, and put what you want in a group" } }
+    if r.has("(?!") { r.out.push("(?!"); r.at += 3; r.loose.push(loose); return }
+    let quote = r.has("(?'")
+    if quote || r.has("(?<") || r.has("(?P<") {
+        r.at += if r.has("(?P") { 4 } else { 3 }
+        let end = r.s[r.at..r.s.len()].find(if quote { "'" } else { ">" }) ?? 0
+        let name = r.s[r.at..r.at + end]
+        let good = end > 0 && !is_digit(name.byte(0))
+        for i in 0..name.len() { let c = name.byte(i); if !is_letter(c) && !is_digit(c) && c != 95 { good = false } }
+        if !good { fail Unfit { why: "a group's name needs letters, digits and \"_\"" } }
+        r.out.push("(?P<$name>")
+        r.at += end + 1
+        r.loose.push(loose)
+        return
+    }
+    // Options, such as "(?i)" and "(?s-m:".
+    r.at += 2
+    let on = ""
+    let off = ""
+    let minus = false
+    while r.at < r.s.len() && r.peek() != 58 && r.peek() != 41 {
+        let c = r.peek()
+        if c == 45 && !minus { minus = true }
+        else if c == 120 { loose = !minus }
+        else if c == 105 || c == 109 || c == 115 || c == 85 { if minus { off.push(r.s[r.at..r.at + 1]) } else { on.push(r.s[r.at..r.at + 1]) } }
+        else { fail Unfit { why: "a group that starts with \"(?${r.s[r.at..letter_at(r.s, r.at).1]}\" isn't here" } }
+        r.at += 1
+    }
+    if r.at == r.s.len() { fail Unfit { why: "a \"(\" is never closed" } }
+    let all = if off.is_empty() { on } else { "$on-$off" }
+    if r.peek() == 58 { r.loose.push(loose); r.out.push("(?$all:") }
+    else {
+        let last = r.loose.len() - 1
+        r.loose[last] = loose
+        if !all.is_empty() { r.out.push("(?$all)") }
+    }
+    r.at += 1
+}
+
+/// What comes after a "\", outside "[ ]".
+priv fn Rewrite.slash(mut r: Rewrite) fails { Unfit } {
+    if r.has("\\Q") || r.has("\\E") {
+        for c in r.quoted_here() { r.out.push(itself(c)) }
+        return
+    }
+    let k = r.peek(1)
+    let plain = match k {
+        98 => "(?-u:\\b)", 66 => "(?-u:\\B)", 65 => "\\A", 122 => "\\z", 90 => "(?-m:$$)"
+        78 => "[^\\n]", 82 => "(?:\\r\\n|[$DOWN])", 72 => "[^$ACROSS]", 86 => "[^$DOWN]", _ => ""
+    }
+    if !plain.is_empty() {
+        if k == 90 { r.ends = true }
+        r.out.push(plain)
+        r.at += 2
+        return
+    }
+    if r.kind() is .Some(set) { r.out.push(if set.starts_with("\\p") || set.starts_with("\\P") { set } else { "[$set]" }); return }
+    r.out.push(itself(r.one()?))
+}
+
+/// The characters in "\Q...\E", which all stand for themselves.
+priv fn Rewrite.quoted_here(mut r: Rewrite) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let q = r.has("\\Q")
+    r.at += 2
+    while q && r.at < r.s.len() {
+        if r.has("\\E") { r.at += 2; break }
+        out.push(r.letter())
+    }
+    out
+}
+
+/// A code for many characters, as it is written inside "[ ]".
+priv fn Rewrite.kind(mut r: Rewrite) -> Option<str> {
+    let k = r.peek(1)
+    if k == 112 || k == 80 {
+        let not = k == 80
+        let name = ""
+        if r.peek(2) == 123 {
+            let end = r.s[r.at..r.s.len()].find("}") ?? 0
+            if end == 0 { return .None }
+            name = r.s[r.at + 3..r.at + end].clone()
+            r.at += end + 1
+            if name.starts_with("^") { not = !not; name = name[1..name.len()].clone() }
+        } else if is_letter(r.peek(2)) {
+            name = r.s[r.at + 2..r.at + 3].clone()
+            r.at += 3
+        } else { return .None }
+        return .Some("\\${if not { "P" } else { "p" }}{$name}")
+    }
+    let set = match k { 119 => WORD, 87 => NOT_WORD, 100 => "0-9", 68 => NOT_DIGIT, 115 => SPACE, 83 => NOT_SPACE, 104 => ACROSS, 118 => DOWN, _ => "" }
+    if set.is_empty() { return .None }
+    r.at += 2
+    .Some(set.clone())
+}
+
+/// A code for one character.
+priv fn Rewrite.one(mut r: Rewrite) -> u32 fails { Unfit } {
+    r.at += 1
+    if r.at == r.s.len() { fail Unfit { why: "it ends with a \"\\\"" } }
+    let k = r.peek()
+    let from = r.at
+    let c = r.letter()
+    if !is_letter(k) && !is_digit(k) { return c }
+    let known: u32 = match k { 97 => 7, 101 => 27, 102 => 12, 110 => 10, 114 => 13, 116 => 9, _ => 0 }
+    if known != 0 { return known }
+    if k == 99 && r.at < r.s.len() {
+        let d = r.letter()
+        return (if d >= 97 && d <= 122 { d - 32 } else { d }) ^ 64
+    }
+    if k == 120 || k == 111 {
+        let (v, to) = coded(r.s, r.at, k == 120)
+        if to == r.at { fail Unfit { why: "\"\\${r.s[from..r.at]}\" needs digits after it" } }
+        r.at = to
+        return v
+    }
+    // "\101" is A, and "\1" would be what the first group has.
+    if k == 48 || k <= 55 && is_digit(k) && is_digit(r.peek()) {
+        let v = (k - 48).to_u32()
+        let n: u64 = 1
+        while n < 3 && r.peek() >= 48 && r.peek() <= 55 { v = v * 8 + (r.peek() - 48).to_u32(); r.at += 1; n += 1 }
+        return v
+    }
+    if is_digit(k) || k == 103 || k == 107 { fail Unfit { why: "a group can't be matched again with \"\\${r.s[from..r.at]}\" here" } }
+    fail Unfit { why: "\"\\${r.s[from..r.at]}\" isn't here" }
+}
+
+/// Reads "41" or "{41}" at a place. Returns where it was if there is nothing.
+priv fn coded(s: str, at: u64, hexa: bool) -> (u32, u64) {
+    let braces = at < s.len() && s.byte(at) == 123
+    if !hexa && !braces { return (0, at) }
+    let i = if braces { at + 1 } else { at }
+    let from = i
+    let v: u32 = 0
+    while i < s.len() && (braces || i < from + 2) && hex(s.byte(i)) is .Some(d) && (hexa || d < 8) && v < 0x110000 {
+        v = v * (if hexa { 16 } else { 8 }) + d
+        i += 1
+    }
+    if i == from || v > 0x10ffff { return (0, at) }
+    if !braces { return (v, i) }
+    if i < s.len() && s.byte(i) == 125 { (v, i + 1) } else { (0, at) }
+}
+
+/// "[...]"
+priv fn Rewrite.set(mut r: Rewrite) fails { Unfit } {
+    r.at += 1
+    r.out.push("[")
+    if r.peek() == 94 { r.out.push("^"); r.at += 1 }
+    let first = true
+    // The last single character, which a "-" could make the start of a range.
+    let from: Option<u32> = .None
+    let ranged = false
+    while true {
+        if r.at >= r.s.len() { fail Unfit { why: "a \"[\" is never closed" } }
+        let c = r.peek()
+        if c == 93 && !first { break }
+        first = false
+        let got: Vec<u32> = []
+        if c == 91 && r.peek(1) == 58 && r.class_here() is .Some(end) {
+            if ranged { fail Unfit { why: "a range in \"[ ]\" needs one character at each end" } }
+            r.out.push(r.s[r.at..r.at + end + 2])
+            r.at += end + 2
+            from = .None
+            continue
+        } else if c == 92 {
+            if r.has("\\Q") || r.has("\\E") { got = r.quoted_here() }
+            else if r.peek(1) == 98 { got.push(8); r.at += 2 }
+            else if r.kind() is .Some(set) {
+                if ranged { fail Unfit { why: "a range in \"[ ]\" needs one character at each end" } }
+                r.out.push(set)
+                from = .None
+                continue
+            } else { got.push(r.one()?) }
+        } else if c == 45 && from is .Some(_) && !ranged && r.peek(1) != 93 {
+            ranged = true
+            r.at += 1
+            continue
+        } else { got.push(r.letter()) }
+        for g in got {
+            if ranged && from is .Some(a) {
+                if g < a { fail Unfit { why: "a range in \"[ ]\" is the wrong way round" } }
+                r.out.push("-${itself(g)}")
+                from = .None
+                ranged = false
+            } else {
+                r.out.push(itself(g))
+                from = .Some(g)
+            }
+        }
+    }
+    r.at += 1
+    r.out.push("]")
+}
+
+/// How long the name in "[:alpha:]" goes on for, up to its ":]".
+priv fn Rewrite.class_here(r: Rewrite) -> Option<u64> {
+    let end = r.s[r.at..r.s.len()].find(":]") ?? 0
+    if end > 2 && plain_name(r.s[r.at + 2..r.at + end]) { .Some(end) } else { .None }
+}
+
+priv fn plain_name(s: str) -> bool {
+    let i: u64 = if s.starts_with("^") { 1 } else { 0 }
+    if i == s.len() { return false }
+    for k in i..s.len() { if !is_letter(s.byte(k)) { return false } }
+    true
+}
+
+// Replacements
+
+@derive(Copy, Eq, Show)
+priv enum Turned { Same, Upper, Lower }
+
+priv enum Bit {
+    Text { s: str }
+    Group { n: u64 }
+    /// "\U", "\L" and "\E" last, and "\u" and "\l" are for one character.
+    Turn { to: Turned, once: bool }
+}
+
+pub struct Replacement { bits: Vec<Bit> }
+
+/// Reads what goes in place of a match: "$$1", "$${name}", "\n" and "\U".
+pub fn replacement(text: str, r: Regular) -> Replacement fails { Unfit } {
+    let names = r.names()
+    let bits: Vec<Bit> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 36 {
+            if i + 1 < text.len() && text.byte(i + 1) == 36 { bits.push(Bit.Text { s: "$$" }); i += 2; continue }
+            let braces = i + 1 < text.len() && text.byte(i + 1) == 123
+            let from = if braces { i + 2 } else { i + 1 }
+            let to = from
+            while to < text.len() && (is_letter(text.byte(to)) || is_digit(text.byte(to)) || text.byte(to) == 95) {
+                // A number ends where its digits do.
+                if is_digit(text.byte(from)) && !is_digit(text.byte(to)) { break }
+                to += 1
+            }
+            if to == from || braces && (to == text.len() || text.byte(to) != 125) { fail Unfit { why: "a \"$$\" in the replacement needs a group's number or name. Write \"$$$$\" for a dollar" } }
+            bits.push(Bit.Group { n: group_called(text[from..to], names)? })
+            i = if braces { to + 1 } else { to }
+            continue
+        }
+        if c != 92 {
+            let to = i
+            while to < text.len() && text.byte(to) != 36 && text.byte(to) != 92 { to += 1 }
+            bits.push(Bit.Text { s: text[i..to].clone() })
+            i = to
+            continue
+        }
+        let k = if i + 1 < text.len() { text.byte(i + 1) } else { 0 }
+        if k == 81 {
+            let end = text[i..text.len()].find("\\E") ?? text.len() - i
+            bits.push(Bit.Text { s: text[i + 2..i + end].clone() })
+            i = std.num.min(text.len(), i + end + 2)
+            continue
+        }
+        let turn: Option<Bit> = match k {
+            85 => .Some(Bit.Turn { to: .Upper, once: false }), 76 => .Some(Bit.Turn { to: .Lower, once: false }), 69 => .Some(Bit.Turn { to: .Same, once: false })
+            117 => .Some(Bit.Turn { to: .Upper, once: true }), 108 => .Some(Bit.Turn { to: .Lower, once: true }), _ => .None
+        }
+        if turn is .Some(t) { bits.push(t); i += 2; continue }
+        if is_digit(k) && k != 48 && !(i + 2 < text.len() && is_digit(text.byte(i + 2)) && k <= 55) {
+            bits.push(Bit.Group { n: group_called(text[i + 1..i + 2], names)? })
+            i += 2
+            continue
+        }
+        let one = Rewrite { s: text.clone(), at: i }
+        let v = try { one.one()? } catch { Unfit { why } => fail Unfit { why: "in the replacement, $why" } }
+        let .Some(ch) = std.text.Char.check(v) else { fail Unfit { why: "in the replacement, \"\\${text[i + 1..one.at]}\" isn't a character" } }
+        let s = ""
+        std.text.push_char(mut s, ch)
+        bits.push(Bit.Text { s })
+        i = one.at
+    }
+    Replacement { bits }
+}
+
+priv fn group_called(name: str, names: [str]) -> u64 fails { Unfit } {
+    if is_digit(name.byte(0)) {
+        let n: u64 = 0
+        for i in 0..name.len() { if n < 1_000_000 { n = n * 10 + (name.byte(i) - 48).to_u64() } }
+        if n <= names.len() { return n }
+    }
+    for i in 0..names.len() { if names[i] == name { return i + 1 } }
+    fail Unfit { why: "there is no group called \"$name\"" }
+}
+
+/// What a match becomes.
+pub fn Replacement.fill(p: Replacement, text: str, f: Found) -> str {
+    let out = ""
+    let mode = Turned.Same
+    let once = Turned.Same
+    for b in p.bits {
+        let s = match b {
+            .Turn { to, once: one } => { if one { once = to } else { mode = to; if to == .Same { once = .Same } }; continue }
+            .Text { s } => s.clone()
+            .Group { n } => if n < f.parts.len() && f.parts[n] is .Some(g) { text[g.0..g.1].clone() } else { "" }
+        }
+        if s.is_empty() { continue }
+        let (_, to) = letter_at(s, 0)
+        if once == .Same { to = 0 }
+        cased(s[0..to], once, mut out)
+        cased(s[to..s.len()], mode, mut out)
+        once = .Same
+    }
+    out
+}
+
+priv fn cased(s: str, c: Turned, mut out: str) { out.push(if c == .Upper { std.text.upper(s) } else if c == .Lower { std.text.lower(s) } else { s.clone() }) }

@@ -49,3 +49,48 @@ priv fn m(p: str, s: str) -> bool { matches(std.bytes.of_str(p.replace("**", "\u
 test "patterns" {
     assert m("*.txt", "a.txt") && !m("*.txt", "a.txtx") && !m("*", "a/b") && m("**", "a/b") && m("a*b*c", "aXbbYc") && m("*", "")
 }
+
+priv fn seen(p: str, s: str) -> str {
+    try {
+        let r = regular(p, false)?
+        if r.find(s, 0) is .Some(f) { s[f.at()..f.to()].clone() } else { "nothing" }
+    } catch { Unfit { why } => "refused: $why" }
+}
+
+test "regular expressions mean what they do in fish" {
+    // Only plain letters are in "\w".
+    assert seen("\\w+", "h\u{e9}") == "h"
+    assert seen("\\h+", "a \tb") == " \t"
+    assert seen("a{,2}", "aaa") == "aa"
+    assert seen("a{x}", "a{x}") == "a{x}"
+    assert seen("[a&&b[]+", "a&b[") == "a&b["
+    assert seen("[^\\d\\s]+", "1 ab2") == "ab"
+    assert seen("[]a]+", "x]a") == "]a"
+    assert seen("(?x) a b # both", "ab") == "ab"
+    assert seen("\\Qa.b\\E", "a.b") == "a.b"
+    // The end is also just before a last newline.
+    assert seen("b$$", "ab\n") == "b"
+    assert seen("b\\z", "ab\n") == "nothing"
+    assert seen("(x+x+)+y", "x".repeat(2000)) == "nothing"
+}
+
+test "a regular expression that can't be used is refused" {
+    for p in ["(", ")", "[a", "[b-a]", "[a-\\d]", "*", "\\", "\\y", "\\8", "(a)\\1", "a(?=b)", "(?<=a)b", "(?<1a>a)", "(?>a)", "(?", "(?i", "(?<", "\\x", "\\p", "\\p{", "\\x{110000}", "[\\", "(?#", "(".repeat(5000), "a{70000}"] {
+        assert seen(p, "a").starts_with("refused: ")
+    }
+}
+
+priv fn changed(p: str, to: str, s: str) -> str {
+    try {
+        let r = regular(p, false)?
+        let n = replacement(to, r)?
+        if r.find(s, 0) is .Some(f) { n.fill(s, f) } else { "nothing" }
+    } catch { Unfit { .. } => "refused" }
+}
+
+test "replacements" {
+    assert changed("(?<n>a)(b)?", "<$$n|$$2|$${n}|$$$$>", "a") == "<a||a|$$>"
+    assert changed("(a)(b)", "\\U$$1x\\E$$2 \\u$$1", "ab") == "AXb A"
+    assert changed("a", "\\x41\\n\\101", "a") == "A\nA"
+    for to in ["$$", "$$1", "$${0", "$$x", "\\q", "\\", "\\x", "$${}", "$$\u{e9}"] { assert changed("a", to, "a") == "refused" }
+}

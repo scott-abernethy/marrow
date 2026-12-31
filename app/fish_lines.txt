@@ -785,3 +785,203 @@ math 'sin 0 * 3 + 1'; math 'abs -3 * 2'; math 'max 3, 2 + 5'; math '2 * sqrt 4 +
 string repeat -m -1 ab; echo $status; string pad -w -5 ab; echo $status; random 5 5
 %%
 set x 1 2 3; echo $x[$x]; echo $x[$x[2]]; echo $x[1..$x[2]]; echo $x[(echo 1\n2)]; echo "$x[$nope]"; echo $x[-1 9 1]; set y 2 0; echo $x[$y]; echo $status
+%%
+test ''; echo $status; test a; echo $status; test -n; echo $status; test -z; echo $status; test !; echo $status; test ! ''; echo $status
+%%
+test a = a -a b = b; echo $status; test a = b -o b = b; echo $status; test ! a = b; echo $status; test \( a = a \); echo $status; test \( a = b -o a = a \) -a c = c; echo $status
+%%
+test 1 -eq 1.0; echo $status; test 1.5 -gt 1; echo $status; test 0x10 -eq 16; echo $status; test ' 5' -eq 5; echo $status; test '5 ' -eq 5; echo $status; test a -eq 1; echo $status; test '' -eq 0; echo $status; test -5 -lt 3; echo $status; test +5 -eq 5; echo $status; test 1e2 -eq 100; echo $status
+%%
+test 9223372036854775807 -gt 9223372036854775806; echo $status; test 99999999999999999999 -gt 1; echo $status; test 010 -eq 10; echo $status
+%%
+test 1 -ne 2; echo $status; test 1 -ge 1; echo $status; test 1 -le 0; echo $status; test a != b; echo $status; test a == a; echo $status; test a '<' b; echo $status; test b '>' a; echo $status; test a -foo b; echo $status; test a b; echo $status; test a b c; echo $status; test a b c d; echo $status
+%%
+test -e a.txt; echo $status; test -f sub; echo $status; test -d sub; echo $status; test -r a.txt; echo $status; test -w a.txt; echo $status; test -x a.txt; echo $status; test -x sub; echo $status; test -s a.txt; echo $status; touch e; test -s e; echo $status
+%%
+ln -s a.txt l; ln -s nope m; test -L l; echo $status; test -h m; echo $status; test -e m; echo $status; test -L a.txt; echo $status; test -f l; echo $status
+%%
+mkfifo p; test -p p; echo $status; test -S p; echo $status; test -c /dev/null; echo $status; test -b /dev/null; echo $status; test -O a.txt; echo $status; test -G a.txt; echo $status; test -u a.txt; echo $status; test -g a.txt; echo $status; test -k /tmp; echo $status
+%%
+touch -t 202001010000 old; touch new; test new -nt old; echo $status; test old -ot new; echo $status; test new -ef new; echo $status; test new -nt nope; echo $status; test nope -nt new; echo $status; test nope -ot new; echo $status; ln new hard; test new -ef hard; echo $status
+%%
+test -t 0; echo $status; test -t 1; echo $status; test -t x; echo $status; test -t; echo $status; echo a | test -t 0; echo $status
+%%
+[ a = a ]; echo $status; [ a = a; echo $status; [ ]; echo $status; [ a ]; echo $status; [ ! ]; echo $status; [ -f a.txt ] && echo y; [; echo $status
+%%
+test -f; echo $status; test -f = -f; echo $status; test = = =; echo $status; test ! = !; echo $status; test '(' = '('; echo $status; test -a; echo $status; test a -a; echo $status; test -a a; echo $status; test a -a b -a ''; echo $status; test a -o; echo $status
+%%
+test '' -a a -o b; echo $status; test b -o a -a ''; echo $status; test ! '' -a ''; echo $status; test ! a -o a; echo $status; test ! ! a; echo $status
+%%
+test (count) -eq 0; echo $status; test $nope = a; echo $status; test -n "$nope"; echo $status; test -n $nope; echo $status; test -z $nope; echo $status
+%%
+test '(' a ')'; echo $status; test '('; echo $status; test ')'; echo $status; test '(' a; echo $status; test '(' ')'; echo $status
+%%
+test nan -eq nan; echo $status; test inf -gt 1; echo $status; test 1 -eq 1a; echo $status; test - -eq 1; echo $status; test 1. -eq 1; echo $status; test .5 -lt 1; echo $status
+%%
+function test; end; echo $status; type -t test [ printf; builtin test a = a; echo $status; command test a = a; echo $status
+%%
+printf ''; echo $status; printf 'a\n'; printf '%s\n' a b c; printf '%s %s\n' a b c; printf '%s\n'; printf 'x%dy\n'; printf '%d %s\n' 1 a 2
+%%
+printf '%d\n' 0x10 010 -5 +5 ' 5'; printf '%d\n' abc; echo $status; printf '%d\n' 5abc; echo $status; printf '%d\n' ''; echo $status; printf '%d\n' 1.5; echo $status; printf '%i\n' 7
+%%
+printf '%d\n' 9223372036854775807; printf '%d\n' 9223372036854775808; echo $status; printf '%u\n' -1; printf '%u\n' 18446744073709551615; printf '%x %X %o %#x %#o\n' 255 255 8 255 8
+%%
+printf '%5d|%-5d|%05d|%+d|% d|\n' 42 42 42 42 42; printf '%.3d|%5.3d|%-5.3d|\n' 5 5 5; printf '%5s|%-5s|%.2s|%5.2s|\n' abc abc abc abc; printf '%*d|%-*d|%.*f\n' 5 42 5 42 2 3.14159
+%%
+printf '%f %.2f %e %E %g %G %a\n' 3.14159 3.14159 31415.9 31415.9 0.0001 1e10 1; printf '%10.3f|%-10.3f|%+.1f\n' 3.14159 3.14159 2.25; printf '%.0f %.0f %.0f\n' 0.5 1.5 2.5; printf '%f\n' abc; echo $status; printf '%f %f\n' inf nan
+%%
+printf '%c%c\n' abc d; printf '%c\n' é; printf '%c|\n' ''; printf '%5c|\n' a; printf '%%\n'; printf '100%%\n'; printf '%5s|%-5s|\n' é é; printf '%.1s\n' éa; printf '%5s|\n' 日本
+%%
+printf 'a\tb\\n\n'; printf '\x41\101\0101\n'; printf '\u00e9\U0001F600\n'; printf '\e[1m\n' | cat -v; printf '\a\b\f\v\r\n' | cat -v; printf '\q\n'; echo $status; printf 'a\cb'; echo x; printf '\"\n'; printf "\'\n"
+%%
+printf '%b\n' 'a\tb' 'c\nd' '\x41' '\0101' '\101' 'x\cy' z; echo; printf '%b|' 'a\cb' c; echo; printf '%b\n' '\e' | cat -v; printf '%10b|\n' 'a\tb'
+%%
+printf '%q\n' "a b" "it's" '' plain; echo $status; printf '%y\n' a; echo $status; printf '%'; echo $status; printf '%5'; echo $status; printf 'a%'; echo $status; printf '%-'; echo $status
+%%
+printf '%s'; echo; printf '%s,' a b c; echo; printf 'no args\n' a b; printf '%d,%d;' 1 2 3; echo; printf '%s\n' -- a; printf -- '%s\n' a; printf -- '-x\n'; printf '-x\n'; printf '%s\n' -n; printf -- ; echo $status
+%%
+printf '\0a' | od -An -tx1; printf '\x' ; echo $status; printf '\xg'; echo $status; printf '\xff' | od -An -tx1; printf '\377' | od -An -tx1; printf '\400' | od -An -tx1; printf '\18' | od -An -tx1; printf '\u41'; echo $status; printf '\u'; echo $status
+%%
+printf '%ld %lld %hd %zd\n' 1 2 3 4; printf '%s %s\n' a; printf "%'d\n" 1234567; printf '%d\n' "'a"; printf '%d\n' '"a'; printf '%x\n' -1; printf '%s\n' "a
+%%
+b"; printf '%s%%%s\n' a b
+%%
+printf '%5%|\n'; echo $status; printf '%2$s %1$s\n' a b; echo $status; printf '%.f|%.d|%.s|\n' 2.7 3 abc; printf '%0*d\n' 5 42; printf '%-05d|\n' 42; printf '%+s|\n' a; echo $status
+%%
+printf '%d %d\n' 3 x; echo $status; printf '%s\n' a >&-; echo $status; printf '%.20f\n' 0.1; printf '%.15g\n' 0.1; printf '%g\n' 100000 1000000 1e-5; printf '%d\n' 1e3; echo $status; printf '%s\n' (seq 3)
+%%
+printf '%s' a | count; set x (printf '%s\n' a b); count $x; printf '%s\n' *.txt; printf "a\n" | cat; printf 'a\\nb\n'; printf '%s\n' 'a\nb'; printf (printf '%%s-') a b; echo
+%%
+printf '%c|'; printf '%F %A\n' 1 1; printf '%b|'; printf '%5%'; echo $status; printf 'a%'; echo $status; printf '%.3u|%+.3d|% 5d|%-+5d|\n' 5 5 5 5; printf '%.0d|\n' 0; printf '%5c|%-3c|\n' a b; printf '%.*s|\n' 2 abc; printf '%.*s|\n' -1 abc; printf '%-*s|\n' 4 a; printf '%d %s\n' '' x; printf '%x\n' 1.5; echo $status; printf '%5.1f|%05.1f|%+05d|\n' 2.25 2.25 3; printf '%hhd %hd\n' 300 70000; printf '%lu\n' 5; printf '%s %d\n' a b c 2; echo $status; printf '%d' 18446744073709551615; echo $status; printf '%u' 18446744073709551616; echo $status; printf '%d' ' '; echo $status; printf '%s%s' a; echo; printf '%d\n' '5 6'; echo $status
+%%
+test ! -f nope -a -f nope; echo $status; test ! a = a -a a = b; echo $status; test ! a = b -a a = a; echo $status; test ! -f nope -o -f nope; echo $status; test ! '' -a a; echo $status
+%%
+test '(' ! -f nope ')' -a a = a; echo $status; test ! '(' a = b ')'; echo $status; test '(' '(' a = a ')' ')'; echo $status; test '(' a ')' -a b; echo $status; test '(' -n a ')'; echo $status; test '(' ! a ')'; echo $status
+%%
+test -n = ; echo $status; test -n = a; echo $status; test -z = ''; echo $status; test a = ; echo $status; test -n a -a; echo $status; test -f a.txt b; echo $status; test -Q a; echo $status; test a -a -f; echo $status
+%%
+test -5 -eq -5.0; echo $status; test 1 -eq ''; echo $status; test x = x -a 1 -eq a; echo $status; test x = y -a 1 -eq a; echo $status; test x = x -o 1 -eq a; echo $status; test 0.1 -eq 0.10; echo $status; test 1_0 -eq 10; echo $status
+%%
+test -h; echo $status; test --help | head -0; test -- a; echo $status; test -e ''; echo $status; test -d ''; echo $status; test -N a.txt; echo $status; test é = é; echo $status
+%%
+[ -n a -a -n b ]; echo $status; [ a = a ] ]; echo $status; [ ']' ]; echo $status; [ '(' a = a ')' ]; echo $status
+%%
+printf '%d\n' "'a"; printf '%d\n' '"a'; printf '%x\n' -1; printf '%d\n' "'"; echo $status; printf '%d\n' "'é"
+%%
+printf '%ld %lld %hd %zd %jd %td %Lf %hhd\n' 1 2 3 4 5 6 7 8; printf '%.1s|%.2s|%3c|\n' 日本 日本 日; printf '%D\n' 1; echo $status; printf '%n\n' 1; echo $status; printf '%p\n' 1; echo $status; printf '%#s\n' a; echo $status; printf '%#d\n' 1; echo $status; printf "%'s\n" 1; echo $status; printf '%0s|%05s\n' a b; echo $status; printf '% s\n' a; echo $status; printf '%+x\n' 1; echo $status; printf '%#f %+u\n' 1 2; echo $status; printf '%-c|\n' a; printf '%.2c|\n' a; echo $status; printf '%0c|\n' a; echo $status
+%%
+printf '%d %s|' ; echo; printf '%s %d|' a 1 b; echo; printf 'a%sb%%c' x y; echo; printf '%d' 08; echo $status; printf '%d' 0b1; echo $status; printf '%d\n' '1 '; echo $status; printf '%f\n' '1 '; echo $status; printf '%f\n' 0x10 1e3 ' 2' 5x; echo $status; printf '%d\n' -0x10; printf '%u\n' -5; printf '%f\n' ''; echo $status; printf '%f\n' 1e999; echo $status; printf '%f\n' "'a"
+%%
+printf '%b' 'a\0b' | od -An -tx1; printf '%b\n' '\q\\"' '\u00e9' '\x4' '\1234' '\01234' '\400'; printf '%b' '\x'; echo $status; printf '\\%s\\' a; echo; printf '\%s\n' a; printf '\\n\n'; printf 'a\'; echo $status; printf '%s\' a; echo $status
+%%
+printf '\U110000'; echo $status; printf '\ud800'; echo $status; printf '\u0'  | od -An -tx1; printf '\x414\n'; printf '\u00e9a\n'; printf '\1012\n'; printf %s\n a b; printf "%s\n" é | string length
+%%
+printf '%*d|\n' -5 42; printf '%.*d|\n' -5 42; printf '%*s|' 5; echo; printf '%s %*d\n' a 5 1 b 6 2
+%%
+printf '%*d|\n' x 42; echo $status
+%%
+string match -r 'a+' banana caab x; echo $status; string match -r '(b)(a)' banana; string match -ra 'a' banana; string match -r 'z' a; echo $status; string match -rq a banana; echo $status
+%%
+string match -r '(a)|(b)' b; string match -r '(a)?b' b | cat -e; string match -ra '(a)(n)?' banana | cat -e; string match -r '(?<x>an)(?<y>q)?' banana; echo "[$x][$y]"; count $y
+%%
+string match -ra '(?<v>a.)' banana; count $v; echo $v; string match -r '(?<w>z)' banana; count $w; string match -rq '(?<v>n)' banana; echo $v
+%%
+string match -r '(?<v>\d+)' a1 b22 c; echo $v; count $v; string match -ra '(?<v>\d)' a1 b22; echo $v
+%%
+string match -rg '(b)(a)' banana; string match -rg 'a' banana; echo $status; string match -rag 'a(n)' banana; string match -rg '(a)|(b)' b | cat -e
+%%
+string match -rn 'an' banana; string match -rna 'an' banana; string match -rn '(a)(n)' banana; string match -rn é aéb; string match -rn b éb
+%%
+string match -re an banana x; string match -re '(a)n' banana; string match -rv a banana x; echo $status; string match -rvq a b; echo $status; string match -ri AN banana; string match -rve a x
+%%
+string match -r '^\s*$' ''; echo $status; string match -r '' abc | cat -e; string match -ra '' ab | cat -e; string match -ra 'x*' axb | cat -e; string match -ra '$' ab | cat -e
+%%
+string match -r '^b' ab; echo $status; string match -r 'b$' ab; string match -r '\bfoo\b' 'a foo b'; string match -r '\Bo' foo; string match -r '[a-c]+' xxabcd; string match -r '[^a-c]+' abxyz; string match -r '[]a]+' 'x]a'; string match -r '[\d-]+' 'a1-2'; string match -r '[\]]' 'a]'; string match -r '[[:alpha:]]+' 12ab; string match -r '[[:^alpha:]]+' ab12
+%%
+string match -r '\w+' ' héllo'; string match -r '\S+' '  a b'; string match -r '\D+' 12ab; string match -r '\W' 'a-b'; string match -r '\h+' 'a  b' | cat -e; string match -r '.' é; string match -r '\p{Lu}' aB; echo $status; string match -r '\x41' A; string match -r '\x{e9}' é; string match -r '\t' a\tb | cat -t; string match -r '\Qa.b\E' a.b
+%%
+string match -r 'a{2}' baaa; string match -r 'a{2,}' baaa; string match -r 'a{1,2}' baaa; string match -r 'a{,2}' 'a{,2}'; string match -r 'a{' 'a{'; string match -r 'a+?' aaa; string match -r 'a*?b' aab; string match -r 'a{1,3}?' aaa; string match -r 'a++b' aab; string match -r 'a++a' aa; echo $status
+%%
+string match -r '(a|ab)(c|bcd)' abcd; string match -r '(?:ab)+' ababx; string match -r "(?'q'a)b" ab; echo $q
+%%
+string match -r 'a(?!c)' acab; string match -r '(?i)AB' ab; string match -r '(?i:A)b' ab; string match -r '(?s).+' a\nb; string match -r '.+' a\nb; string match -r '(?m)^b$' a\nb; string match -r '(?x) a b # c' ab; string match -r '(?U)a+' aaa
+%%
+string match -r '(' a; echo $status; string match -r ')' a; echo $status; string match -r '[a' a; echo $status; string match -r '*' a; echo $status; string match -r 'a**' aa; echo $status; string match -r '\' a; echo $status; string match -r '(?<a' a; echo $status; string match -r '\1' a; echo $status; string match -r '[b-a]' a; echo $status; string match -r '(?<=a*)b' ab; echo $status; string match -r 'a{3,2}' a; echo $status
+%%
+string match -r '\Aab\z' ab; string match -r 'ab\Z' ab\n; string match -r '\R' a\nb | count; string match -r '\N+' ab; string match -r '(?#hi)a' a; string match -r '\d{3}-\d{4}' 'call 555-1234 now'; string match -r '^(\w+)@(\w+)\.com$' me@site.com
+%%
+string replace -r a b banana; string replace -ra a b banana; string replace -r '(b)(a)' '$2$1' banana; string replace -ra '(.)' '<$1>' ab; string replace -r a '$0$0' banana; string replace -r z b a; echo $status; string replace -r '(?<n>an)' '[$n]' banana; string replace -r 'an' '[${0}]' banana
+%%
+string replace -r a '\n' ba; string replace -r a '\\\\' ba; string replace -r a '$$' ba; string replace -r a '\$1' ba; string replace -r '(b)|(c)' '[$1$2]' cat; echo $status; string replace -r a '$9' ba; echo $status; string replace -r a '$x' ba; echo $status; string replace -r a '\t' ba | cat -t; string replace -r a '$' ba; echo $status
+%%
+string replace -rf a b xax y; string replace -rq a b xax; echo $status; string replace -ri A b banana; string replace -ra '' - abc; string replace -ra 'x*' - abc; string replace -ra '^' '> ' ab; string replace -r '$' '!' ab; string replace -ra '\s+' ' ' 'a   b  c'; string replace -r '^\s+|\s+$' '' '  a  ' | cat -e; string replace -ra '^\s+|\s+$' '' '  a  ' | cat -e
+%%
+string replace -r '(\w+) (\w+)' '$2 $1' 'hello world'; string replace -r '\.txt$' .md *.txt; string replace -r '(a)' '\1' ba; string replace -r a '\U$0' ba; string replace -r a '\x41' ba; string replace -r a '\e' ba | cat -v; string replace -r '(a)' '${1}0' ba; string replace -r '(a)' '$10' ba; echo $status
+%%
+string replace -r '(' b a; echo $status; string match -r; echo $status; string replace -r a; echo $status; string match -a -r 'a' ba ca; string match -rq '(?<z>.)' ''; echo $status "[$z]"; string match -r '(?<status>a)' a; echo $status; string match -r '(?<PWD>a)' a; echo $status; string match -r '(?<_a1>a)' a; echo $_a1
+%%
+begin; string match -rq '(?<bb>a)' a; echo $bb; end; echo "[$bb]"; function f; string match -rq '(?<cc>a)' a; echo $cc; end; f; echo "[$cc]"; set -l dd 1; string match -rq '(?<dd>a)' a; echo $dd; echo ab | string match -r '(?<ee>a)' ; echo $ee
+%%
+seq 100 | string match -r '^.*7$' | count; string match -r '(x+x+)+y' xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; echo $status; string match -r 'é+' ééa; string match -r '[é-ü]' ö; string match -r '\.' a.b; string match -r 'a|b|' c | cat -e; string match -r 'a.c' a\nc; echo $status
+%%
+printf 'a1\nb2\n' | string replace -r '(\w)(\d)' '$2$1'; string match -m1 -r a ba ca; string match --max-matches 1 a* ab ac; string replace -m1 a b ca da; string match -r --groups-only 'k=(.*)' k=v; string match -gr 'k=(.*)' j; echo $status; string match -g 'a*' ab; echo $status; string match -rgv a b; echo $status; string match -rgn '(a)' a; echo $status
+%%
+string match -ra '|a' a | cat -e; string match -ra 'x*' axb | cat -e; string replace -ra 'x*' - axb; string match -ran 'x*' axb
+%%
+string match -r '\bl' él; string match -r '[[:alpha:]]+' éa; string match -ri '[[:upper:]]+' aB; string match -r '\s+' a\vb | od -An -tx1; string match -r '\v' a\nb | od -An -tx1; string match -r '\<a' '<a'; string match -r '[a&&b]+' 'a&b'; string match -r '[a[b]+' 'a[b'; string match -r '[a-\d]+' 'a-1'; string match -r '[+--]+' '+,-'; string match -r '[\w.-]+' ' a.b-c'; string match -r '[^\d\s]+' '1 ab'; string match -r '[\D]+' '1ab2'; string match -r '[\b]' \b | od -An -tx1; string match -r '[\x41-\x43]+' xABC; string match -r '[\n]' a\nb | od -An -tx1; string match -r '[[:digit:]a]+' b1a2
+%%
+string match -r '\12' a; echo $status; string match -r '\012' \n | od -An -tx1; string match -r '\0' a; echo $status; string match -r '\101' A; string match -r '\8' 8; echo $status; string match -r 'a{1' 'a{1'; string match -r 'a{x}' 'a{x}'; string match -r 'a{1,2' 'a{1,2'; string match -r '{' '{'; string match -r '{2}' '{2}'; echo $status; string match -r '}' '}'; string match -r ']' ']'; string match -r 'a{ 1, 2 }' aa; string match -r '\_' _; echo $status; string match -r '\é' é; string match -r '\y' y; echo $status; string match -r '\u0041' A; echo $status; string match -r '\pL' é; string match -r '\p{L}+' éa1; string match -r '\P{L}' a1; string match -r '\p{Greek}' α; string match -r '\p{^L}' a1; string match -r '\x' a; echo $status; string match -r '\x4' \x04 | od -An -tx1
+%%
+string match -r '(?i)a(?-i)b' Ab; string match -r '(?ix) a b' AB; string match -r '(?-s).' a; string match -r '(?x)a#c' a; string match -r '(?x)[a b]+' 'a b'; string match -r '(?x)a\ b' 'a b'; string match -r '(?x: a )b' ab; string match -r '(?<a-b>a)' a; echo $status; string match -r '(?<>a)' a; echo $status; string match -r '(?)a' a; string match -r '()' a | cat -e; string match -r '(*UTF)a' a; echo $status
+%%
+string match -r 'a{0}b' ab; string match -r 'a|*' a; echo $status; string match -r 'x{70000}' a; echo $status; string match -r '(a){2}' aa; string match -r '(a|b)*' ab; string match -r '(a*)*' b | cat -e; string match -r '\b' '' ; echo $status; string match -r '[z-a]' a; echo $status; string match -r '[]' a; echo $status; string match -r '[^]' a; echo $status; string match -r '[[:foo:]]' a; echo $status; string match -r '[[:alpha]' a; echo $status; string match -r '[\Qa-c\E]+' b-a; string match -r '\Ea' a; string match -r '\Qa.b' a.b
+%%
+string replace -r a '${1:-x}' ba; echo $status; string replace -r '(?<n>a)' '$nx' ba; echo $status; string replace -r '(?<n>a)' '${n}x' ba; string replace -r '(a)' '$1x' ba; string replace -r a '\Qx$1\Ey' ba; string replace -r a '\x4' ba | od -An -tx1; string replace -r a '\12' ba; echo $status; string replace -r a '\2' ba; echo $status; string replace -r '(a)' '\U$1b\Ec' xa; string replace -r a '\u\Lxy' ba; string replace -r a '\ab' ba | od -An -tx1; string replace -r a '\8' ba; echo $status; string replace -r a '*$*0*' ba; echo $status
+%%
+string replace -r '(?<n>a)' x ba; echo "[$n]"; string replace -rq '(?<nn>a)' x ba; count $nn; string match -rg '(?<k>a)|(b)' b a; count $k; string match -rm1 -a '(?<z>a)' baa aa; count $z; string match -rqv '(?<x>a)' a; echo $status; count $x; string match -r '(?<x>a)' ''; echo $status; string match -reg a a; echo $status; string match -eg a a; echo $status; string match -en a a; echo $status; string match -ev a b; string match -gn 'a*' ab; string match -gvn a b; echo $status
+%%
+string match -r 'a' a --all; string match -rm 2 a xa xb ya za; string match -ram1 a aa ba; string match -m 0 a a; echo $status; string match -vm1 a b c; string replace -am1 a b aa ba; string replace -fm1 a b x ca da; string match -m x a a; echo $status; string match -rqm1 a b a; echo $status
+%%
+string match -rean 'a' banana; string match -rea '(a)' banana; string match -rne a banana; string match -rgea '(n)' banana; string match -rgn 'b(a)' ba; string match -vn 'a' bcd; string match -rvn 'a' bcd; string match -rve a b; string match -nr '(x)?a' ba
+%%
+string match -ra '^a' aaa; string match -ra 'a|ab' abaab; string match -ra '\b' 'ab cd' | count; string replace -ra '\b' '|' 'ab cd'; string match -ra '(?<x>.)(?<y>b)?' abc >/dev/null; count $x; count $y; string match -rq '(?<x>q)' z; echo $status; count $x; string match -r '(?<x>a)(?<x>b)' ab; echo $status; string match -rv '(?<x>a)' b; echo "[$x]"; string match -r '(?<1a>a)' a; echo $status
+%%
+string match -r 'a$' a\n | cat -e; string match -r '^b' a\nb; echo $status; string match -r 'a.b' a\nb; echo $status; string match -r '\s' a\nb | count; string match -ri 'STRASSE' strasse; string match -r '[A-Z]+' abCDe; string match -ri '[A-Z]+' abCDe; string match -r '\d+(?:\.\d+)?' v1.25; string match -r '"([^"]*)"' 'say "hi" x'; string match -r '([^/]+)/?$' /a/b/
+%%
+string replace -r '(?<n>a)(b)?' '<$n|$2|${n}>' xay; string replace -r a '\u$0\l$0' xAy; string replace -r '(a)(b)' '\U$1\E$2' ab; string replace -r '(a)(b)' '\u$1$2' ab; string replace -r a '\L$0X\Ey' ba
+%%
+string replace -r a '\q' ba; echo $status; string replace -r a '\.' ba; echo $status; string replace -r a '\0' ba | od -An -tx1; string replace -r a '\101' ba; string replace -r a '${1' ba; echo $status; string replace -r a '${}' ba; echo $status; string replace -r a '$-' ba; echo $status
+%%
+string replace -r a '\x{e9}' ba; string replace -r a '&' ba; string replace -r a '\cA' ba | cat -v; string replace -r a '\\n' ba
+%%
+printf 'a\nb' | string split a | cat -e; printf 'a\nb' | string match '*' | cat -e; printf 'a,b' | string split , | cat -e; printf 'a\nb' | string replace a b | cat -e; printf 'ab' | string length | cat -e; printf 'ab' | string match -r '(a)(b)' | cat -e; printf 'ab' | string sub -s 2 | cat -e; printf 'a' | string escape | cat -e; printf ' a' | string trim | cat -e; printf 'a' | string repeat -n 2 | cat -e; printf 'a' | string pad -w 3 | cat -e; printf 'a\nb' | string match a | cat -e; printf 'a\nb' | string join , | cat -e
+%%
+printf 'a\n\n' | string upper | cat -e; printf '' | string upper; echo $status; printf '\n' | string length -q; echo $status
+%%
+string split -f3 ' ' 'a b c' 'a b' 'd e f'; echo $status; string split -f1,3 ' ' 'a b'; echo $status; string split -f3-1 ' ' 'a b c'; echo $status; string split -f 0 ' ' a; echo $status; string split -f 1-2,1 ' ' 'a b c'; string split -f x ' ' a; echo $status; string split -f 5-6 -a ' ' 'a b'; echo $status
+%%
+string sub -s 0 a; echo $status; string sub -s 0; echo $status; string repeat -n -1 a; echo $status; string repeat x a; echo $status; string repeat -N -n2 a b; echo; string repeat -n0 a; echo $status; string repeat -m3 ab; string repeat 2 a b
+%%
+printf '%s\n' a\n | string upper | od -An -tx1; printf 'a\r\nb\r\n' | string trim | od -An -tx1; printf 'x' | string repeat -N -n 2; echo
+%%
+printf 'a b\nc d' | string split ' '; printf 'a b\nc d' | string split -f2 ' ' | cat -e; printf '' | string join ,; echo $status; printf 'a' | string join , ; echo $status; printf 'a\n\n' | string join , ; echo $status; printf 'a\n' | string collect | cat -e
+%%
+string match '*b*' abc xbx c; string match -v a a b; string match -i AB ab; string match -e b abc; string match -n 'a*' abc; string match -q z a; echo $status; string replace a b banana; string replace -a a b banana; string replace -f z b banana; echo $status; string replace -i A b banana
+%%
+set a (seq 5); count $a; set b (echo x; echo (echo y; echo z)); echo $b; echo (string collect "a
+b"; echo c)(echo d) | count; echo (echo a (echo b (echo c)))
+%%
+for i in (seq 3); set x (echo $i | string upper; printf 'q%d\n' $i); echo $x; end; set y (sh -c 'echo hi'); echo $y; set z (echo one); echo $z
+%%
+begin; echo a; echo b; end | begin; cat; echo c; end | string upper; begin; seq 3; end | while read l; echo "<$l>"; end; echo b | begin; read x; echo $x; end
+%%
+set big (seq 200000); count $big; set after (echo small); echo $after; count (seq 300000 | string upper); echo (echo tiny)
+%%
+function g; echo $argv | string replace -r '(\d)' '<$1>'; end; for i in (seq 3); g $i | string upper; end; echo (g 5) (g 6)
+%%
+echo (string collect a\n\nb; echo x) | cat; set v (string collect -N "x
+
+"); echo "[$v]"; count (string collect; echo k); count (string split , a,b; string collect "p
+q")
+%%
+string repeat -m 5 -n 100000000000 ab; string repeat -m0 -n3 ab; echo $status; string repeat -n0 -m3 ab; echo $status; string repeat -m1 abc; string repeat -m7 -n2 abc; string repeat -m 4 ''; echo $status; string repeat -m0 a; echo $status; string repeat -m3 é日

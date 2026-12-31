@@ -1,0 +1,125 @@
+/// `test` and `[`. As in fish, a mistake in how it is written gives 1, and one in a number gives 2.
+namespace engine
+
+priv struct Check {
+    a: Vec<str>
+    io: Io
+    at: u64 = 0
+    deep: u64 = 0
+    /// What is wrong, and the status that says so.
+    why: str = ""
+    status: i64 = 1
+}
+
+priv const FILE_TESTS: str = "bcdefgGhkLOprsSuwx"
+
+fn Shell.test(mut sh: Shell, name: str, args: [str], io: Io) -> i64 needs { Native } {
+    let a = std.slice.to_vec(args)
+    if name == "[" {
+        if a.is_empty() || a[a.len() - 1] != "]" { return sh.bad(io, "[: a \"]\" is missing at the end") }
+        a.truncate(a.len() - 1)
+    }
+    if a.is_empty() { return sh.bad(io, "$name: there is nothing to test") }
+    let c = Check { a, io }
+    let yes = c.whole()
+    if !c.why.is_empty() { return sh.bad(io, "$name: ${c.why}", c.status) }
+    if yes { 0 } else { 1 }
+}
+
+/// How many words there are decides what some of them mean.
+priv fn Check.whole(mut c: Check) -> bool needs { Native } {
+    let n = c.a.len()
+    if n == 1 { return !c.a[0].is_empty() }
+    // "! a -o b" is about all of it.
+    let not = n == 4 && c.a[0] == "!"
+    if not { c.at = 1 }
+    if n == 3 && c.a[0] == "(" && c.a[2] == ")" { return c.wrong("\"( )\" needs a test in it, such as -n") }
+    let v = c.any(true)
+    if c.why.is_empty() && c.at < n {
+        let t = c.a[c.at]
+        return c.wrong(if t == "==" { "use = instead of ==" } else if t == "=~" { "use \"string match -r\" instead of =~" } else { "\"$t\" isn't expected there" })
+    }
+    v != not
+}
+
+priv fn Check.wrong(mut c: Check, why: str, status: i64 = 1) -> bool {
+    if c.why.is_empty() { c.why = why.clone(); c.status = status }
+    false
+}
+
+priv fn Check.next(c: Check, k: u64 = 0) -> str { if c.at + k < c.a.len() { c.a[c.at + k].clone() } else { "" } }
+
+/// Tests with "-o" between them. If it isn't `live`, the answer is known already, and files and numbers aren't looked at.
+priv fn Check.any(mut c: Check, live: bool) -> bool needs { Native } {
+    let v = c.all(live)
+    while c.why.is_empty() && c.next() == "-o" { c.at += 1; let w = c.all(live && !v); v = v || w }
+    v
+}
+
+priv fn Check.all(mut c: Check, live: bool) -> bool needs { Native } {
+    let v = c.one(live)
+    while c.why.is_empty() && c.next() == "-a" { c.at += 1; let w = c.one(live && v); v = v && w }
+    v
+}
+
+priv fn Check.one(mut c: Check, live: bool) -> bool needs { Native } {
+    let left = c.a.len() - c.at
+    if left == 0 { return c.wrong("something is missing after \"${c.a[c.a.len() - 1]}\"") }
+    if c.deep > 200 { return c.wrong("this is nested too deeply") }
+    let t = c.next()
+    if left >= 3 && compares(c.next(1)) {
+        let how = c.next(1)
+        let b = c.next(2)
+        c.at += 3
+        return live && c.compare(t, how, b)
+    }
+    if t == "!" || t == "(" {
+        c.at += 1
+        c.deep += 1
+        let v = if t == "!" { !c.one(live) } else { c.any(live) }
+        c.deep -= 1
+        if t == "(" && c.why.is_empty() {
+            if c.next() != ")" { return c.wrong("a \")\" is missing") }
+            c.at += 1
+        }
+        return v
+    }
+    let what = if t.len() == 2 && t.byte(0) == 45 { t.byte(1) } else { 0 }
+    let file = what != 0 && FILE_TESTS.contains(t[1..2])
+    if file || what == 110 || what == 122 || what == 116 {
+        if left < 2 { return c.wrong("something is missing after \"$t\"") }
+        let v = c.next(1)
+        c.at += 2
+        if !live { return false }
+        if file { return Native.sh_file(cstr(v), what.to_i32()) != 0 }
+        if what != 116 { return v.is_empty() == (what == 122) }
+        let .Some(n) = number(v) else { return c.wrong("\"$v\" isn't a number", 2) }
+        return Native.sh_tty(if n == 0 { c.io.i } else if n == 1 { c.io.o } else if n == 2 { c.io.e } else { -1 }) != 0
+    }
+    c.at += 1
+    !t.is_empty()
+}
+
+priv const COMPARES: [str; 11] = ["=", "!=", "-eq", "-ne", "-gt", "-lt", "-ge", "-le", "-nt", "-ot", "-ef"]
+priv fn compares(t: str) -> bool { COMPARES.any({ x => x == t }) }
+
+priv fn Check.compare(mut c: Check, a: str, how: str, b: str) -> bool needs { Native } {
+    if how == "=" { return a == b }
+    if how == "!=" { return a != b }
+    if how == "-nt" || how == "-ot" || how == "-ef" { return Native.sh_files(cstr(a), cstr(b), how.byte(1).to_i32()) != 0 }
+    let .Some(x) = numeric(a) else { return c.wrong("\"$a\" isn't a number", 2) }
+    let .Some(y) = numeric(b) else { return c.wrong("\"$b\" isn't a number", 2) }
+    let more: i64 = if x.0 is .Some(i) && y.0 is .Some(j) { if i > j { 1 } else if i < j { -1 } else { 0 } } else { if x.1 > y.1 { 1 } else if x.1 < y.1 { -1 } else { 0 } }
+    match how { "-eq" => more == 0, "-ne" => more != 0, "-gt" => more > 0, "-lt" => more < 0, "-ge" => more >= 0, _ => more <= 0 }
+}
+
+/// A number, and as a whole one if it is, because large ones have to be compared exactly.
+priv fn numeric(s: str) -> Option<(Option<i64>, f64)> needs { Native } {
+    let t = s.trim()
+    let i: i64 = 0
+    let v: f64 = 0.0
+    let how = Native.sh_whole(cstr(t), 10, 0, mut i)
+    if how == 3 || t.is_empty() || t.contains("n") || t.contains("N") { return .None }
+    if Native.sh_real(cstr(t), mut v) != 0 { return .None }
+    .Some((if how == 0 { .Some(i) } else { .None }, v))
+}

@@ -1,0 +1,187 @@
+/// `printf`. It follows fish's, which stops at a value that isn't a number.
+namespace engine
+
+priv struct Format {
+    io: Io
+    args: Vec<str>
+    /// The next argument to use.
+    next: u64 = 1
+    out: Vec<u8> = []
+    status: i64 = 0
+    over: bool = false
+}
+
+fn Shell.printf(mut sh: Shell, args: [str], io: Io) -> i64 needs { Native } {
+    if args.is_empty() { return sh.bad(io, "printf: say what to print, such as: printf '%s\\n' TEXT") }
+    let f = Format { io: io, args: std.slice.to_vec(args) }
+    let b = std.bytes.of_str(args[0])
+    // It is used again until every argument has been.
+    while true {
+        let was = f.next
+        sh.format(mut f, b)
+        if f.over || f.next == was || f.next >= f.args.len() { break }
+        if f.out.len() > 65536 {
+            if Native.sh_write(io.o, f.out) != 0 { return f.status }
+            f.out = []
+        }
+    }
+    let _ = Native.sh_write(io.o, f.out)
+    f.status
+}
+
+priv fn Format.take(mut f: Format) -> str {
+    f.next += 1
+    if f.next <= f.args.len() { f.args[f.next - 1].clone() } else { "" }
+}
+
+priv fn Shell.wrong(sh: Shell, mut f: Format, why: str) needs { Native } {
+    f.status = sh.bad(f.io, "printf: $why", 1)
+    f.over = true
+}
+
+priv fn Shell.format(sh: Shell, mut f: Format, b: [u8]) needs { Native } {
+    let i: u64 = 0
+    while i < b.len() && !f.over {
+        if b[i] == 92 { i = sh.code(mut f, b, i, false); continue }
+        if b[i] != 37 { f.out.push(b[i]); i += 1; continue }
+        if i + 1 < b.len() && b[i + 1] == 37 { f.out.push(37); i += 2; continue }
+        i = sh.directive(mut f, b, i)
+    }
+}
+
+/// One "%5.2f". Returns where it ends.
+priv fn Shell.directive(sh: Shell, mut f: Format, b: [u8], from: u64) -> u64 needs { Native } {
+    let i = from + 1
+    let flags = ""
+    while i < b.len() && (b[i] == 45 || b[i] == 43 || b[i] == 32 || b[i] == 48 || b[i] == 35) {
+        let c = match b[i] { 45 => "-", 43 => "+", 32 => " ", 48 => "0", _ => "#" }
+        if !flags.contains(c) { flags.push(c) }
+        i += 1
+    }
+    let width: i64 = 0
+    let most: i64 = -1
+    let sized = i
+    for part in 0..2 {
+        if part == 1 { if i < b.len() && b[i] == 46 { i += 1; most = 0 } else { break } }
+        let n: i64 = 0
+        if i < b.len() && b[i] == 42 {
+            i += 1
+            let .Some(v) = sh.whole(mut f, 0) else { return i }
+            n = v
+        } else { while i < b.len() && b[i] >= 48 && b[i] <= 57 { if n < 10_000_000 { n = n * 10 + (b[i] - 48).to_i64() }; i += 1 } }
+        if part == 1 { most = n } else {
+            if n < 0 { n = if n < -10_000_000 { 10_000_000 } else { -n }; if !flags.contains("-") { flags.push("-") } }
+            width = n
+        }
+    }
+    let plain = sized == i && flags.is_empty()
+    // How big a number is in C makes no difference here.
+    while i < b.len() && (b[i] == 104 || b[i] == 108 || b[i] == 106 || b[i] == 116 || b[i] == 122 || b[i] == 76) { i += 1 }
+    let k = if i < b.len() { b[i] } else { 0 }
+    let real = k != 0 && "aAeEfFgG".contains(text_byte(k))
+    let whole = k != 0 && "diouxX".contains(text_byte(k))
+    let known = real || whole || k == 115 || k == 99 || (k == 98 && plain)
+    if flags.contains("#") && (!(real || whole) || k == 100 || k == 105 || k == 117) { known = false }
+    if flags.contains("0") && !(real || whole) { known = false }
+    if k == 99 && most >= 0 { known = false }
+    if !known {
+        let end = std.num.min(b.len(), i + 1)
+        sh.wrong(mut f, "\"${std.text.from_utf8_lossy(b[from..end])}\" isn't something it can print")
+        return end
+    }
+    i += 1
+    if width > 1_000_000 || most > 1_000_000 { sh.wrong(mut f, "that is too wide"); return i }
+    if k == 98 {
+        let v = std.bytes.of_str(f.take())
+        let j: u64 = 0
+        while j < v.len() && !f.over { if v[j] == 92 { j = sh.code(mut f, v, j, true) } else { f.out.push(v[j]); j += 1 } }
+        return i
+    }
+    if k == 115 || k == 99 {
+        let v = f.take()
+        let s = ""
+        let wide: u64 = 0
+        for l in letters(v) {
+            let w = core.width(l)
+            if most >= 0 && (wide + w).to_i64() > most { break }
+            s.push(l)
+            wide += w
+            if k == 99 { break }
+        }
+        // As in C, an empty one is a NUL.
+        if k == 99 && v.is_empty() { s = "\u{0}"; wide = 1 }
+        let gap = " ".repeat(std.num.max(0, width - wide.to_i64()).to_u64())
+        f.out.push_bytes(std.bytes.of_str(if flags.contains("-") { "$s$gap" } else { "$gap$s" }))
+        return i
+    }
+    let n: i64 = 0
+    let v: f64 = 0.0
+    if real { let .Some(x) = sh.real(mut f) else { return i }; v = x }
+    else { let .Some(x) = sh.whole(mut f, if k == 100 || k == 105 { 0 } else { 1 }) else { return i }; n = x }
+    let how = "%$flags${if width > 0 { "$width" } else { "" }}${if most >= 0 { ".$most" } else { "" }}${if real { "" } else { "ll" }}${text_byte(k)}"
+    // The longest number that a double can hold has 309 digits before its point.
+    let into = Vec.filled<u8>((width + std.num.max(most, 0)).to_u64() + 400, 0)
+    let len = Native.sh_number(cstr(how), if real { 1 } else { 0 }, n, v, mut into)
+    if len > 0 { f.out.push_bytes(into[0..std.num.min(len.to_u64(), into.len() - 1)]) }
+    i
+}
+
+priv fn text_byte(c: u8) -> str { std.text.from_utf8_lossy([c]) }
+
+/// The next argument as a whole number. An empty or missing one is 0, and "'a" is the number of that letter.
+priv fn Shell.whole(sh: Shell, mut f: Format, positive: i32) -> Option<i64> needs { Native } {
+    let s = f.take()
+    if s.is_empty() { return .Some(0) }
+    if letter_code(s) is .Some(c) { return .Some(c) }
+    let v: i64 = 0
+    if sh.read_well(mut f, s, Native.sh_whole(cstr(s), 0, positive, mut v)) { .Some(v) } else { .None }
+}
+
+priv fn Shell.real(sh: Shell, mut f: Format) -> Option<f64> needs { Native } {
+    let s = f.take()
+    if s.is_empty() { return .Some(0.0) }
+    if letter_code(s) is .Some(c) { return .Some(c.to_f64()) }
+    let v: f64 = 0.0
+    if sh.read_well(mut f, s, Native.sh_real(cstr(s), mut v)) { .Some(v) } else { .None }
+}
+
+/// Reports how a number was read. False if there is nothing to print.
+priv fn Shell.read_well(sh: Shell, mut f: Format, s: str, how: i32) -> bool needs { Native } {
+    if how == 0 { return true }
+    if how == 1 { f.status = sh.bad(f.io, "printf: \"$s\" is only a number at its start", 1); return true }
+    sh.wrong(mut f, if how == 3 { "\"$s\" is too big" } else { "\"$s\" isn't a number" })
+    false
+}
+
+priv fn letter_code(s: str) -> Option<i64> {
+    if !s.starts_with("'") && !s.starts_with("\"") { return .None }
+    for c in s[1..s.len()].chars() { let u: u32 = c; return .Some(u.to_i64()) }
+    .Some(0)
+}
+
+/// What a code such as "\n" or "\x41" stands for. In "%b", "\0" can have three more digits. Returns where it ends.
+priv fn Shell.code(sh: Shell, mut f: Format, b: [u8], at: u64, more: bool) -> u64 needs { Native } {
+    let i = at + 1
+    if i == b.len() { f.out.push(92); return i }
+    let k = b[i]
+    i += 1
+    if k == 99 { f.over = true; return i }
+    let plain: u8 = match k { 97 => 7, 98 => 8, 101 => 27, 102 => 12, 110 => 10, 114 => 13, 116 => 9, 118 => 11, 92 => 92, 34 => 34, _ => 0 }
+    if plain != 0 { f.out.push(plain); return i }
+    let octal = k >= 48 && k <= 55
+    let most: u64 = if octal { if more && k == 48 { 3 } else { 2 } } else { match k { 120 => 2, 117 => 4, 85 => 8, _ => 0 } }
+    if most == 0 { f.out.push(92); f.out.push(k); return i }
+    let v: u32 = if octal { (k - 48).to_u32() } else { 0 }
+    let n: u64 = 0
+    while n < most && i < b.len() && lang.hex(b[i]) is .Some(d) && (!octal || d < 8) { v = v * (if octal { 8 } else { 16 }) + d; i += 1; n += 1 }
+    if octal || k == 120 {
+        if n == 0 && !octal { sh.wrong(mut f, "\"\\x\" needs digits after it") } else { f.out.push((v % 256).to_u8()) }
+        return i
+    }
+    if n > 0 && std.text.Char.check(v) is .Some(ch) {
+        let s = ""
+        std.text.push_char(mut s, ch)
+        f.out.push_bytes(std.bytes.of_str(s))
+    } else { sh.wrong(mut f, "\"${std.text.from_utf8_lossy(b[at..i])}\" isn't a character") }
+    i
+}

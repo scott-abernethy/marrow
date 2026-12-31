@@ -165,7 +165,9 @@ int32_t marrow_sh_temp(const uint8_t *dir, size_t n) {
 }
 /* How much has been written to a file so far, by this and by the programs that have it too. */
 int64_t marrow_sh_at(int32_t fd) { return lseek(fd, 0, SEEK_CUR); }
-void marrow_sh_rewind(int32_t fd) { lseek(fd, 0, SEEK_SET); }
+void marrow_sh_seek(int32_t fd, int64_t at) { lseek(fd, at, SEEK_SET); }
+/* Leaves a file ready for more at its end. Emptying it each time would take longer than writing to it. */
+void marrow_sh_rest(int32_t fd) { if (lseek(fd, 0, SEEK_END) > 1 << 20 && !ftruncate(fd, 0)) lseek(fd, 0, SEEK_SET); }
 int32_t marrow_sh_pipe(int32_t *from, int32_t *to) {
     int p[2];
     if (pipe(p) < 0) return -errno;
@@ -262,3 +264,65 @@ int32_t marrow_sh_relay(int32_t out, int32_t err, int32_t to_out, int32_t to_err
     _exit(0);
 }
 void marrow_sh_end(int32_t pid, int32_t sig) { if (pid > 1) kill(pid, sig); }
+
+/* For "test". Whether a file is as its option says: "test -d" gives 'd'. */
+int32_t marrow_sh_file(const uint8_t *path, size_t n, int32_t what) {
+    struct stat s;
+    const char *p = (const char *)path;
+    if (what == 'L' || what == 'h') return !lstat(p, &s) && S_ISLNK(s.st_mode);
+    if (what == 'r' || what == 'w' || what == 'x') return !access(p, what == 'r' ? R_OK : what == 'w' ? W_OK : X_OK);
+    if (stat(p, &s)) return 0;
+    switch (what) {
+    case 'e': return 1;
+    case 'f': return S_ISREG(s.st_mode);
+    case 'd': return S_ISDIR(s.st_mode);
+    case 's': return s.st_size > 0;
+    case 'p': return S_ISFIFO(s.st_mode);
+    case 'S': return S_ISSOCK(s.st_mode);
+    case 'b': return S_ISBLK(s.st_mode);
+    case 'c': return S_ISCHR(s.st_mode);
+    case 'O': return s.st_uid == geteuid();
+    case 'G': return s.st_gid == getegid();
+    case 'u': return !!(s.st_mode & S_ISUID);
+    case 'g': return !!(s.st_mode & S_ISGID);
+    case 'k': return !!(s.st_mode & S_ISVTX);
+    }
+    return 0;
+}
+/* Whether a file is newer ('n') or older ('o') than another, or the same one ('e'). One that isn't there is oldest. */
+int32_t marrow_sh_files(const uint8_t *a, size_t an, const uint8_t *b, size_t bn, int32_t what) {
+    struct stat s, t;
+    int x = !stat((const char *)a, &s), y = !stat((const char *)b, &t);
+    if (what == 'e') return x && y && s.st_dev == t.st_dev && s.st_ino == t.st_ino;
+    if (!x || !y) return what == 'n' ? x && !y : !x && y;
+#ifdef __APPLE__
+    struct timespec p = s.st_mtimespec, q = t.st_mtimespec;
+#else
+    struct timespec p = s.st_mtim, q = t.st_mtim;
+#endif
+    int d = p.tv_sec != q.tv_sec ? (p.tv_sec > q.tv_sec ? 1 : -1) : (p.tv_nsec > q.tv_nsec) - (p.tv_nsec < q.tv_nsec);
+    return what == 'n' ? d > 0 : d < 0;
+}
+
+/* Numbers in text. They return 0, 1 if something is left over, 2 if there is no number, or 3 if it is too big. */
+static int32_t how_read(const char *s, const char *end) { return errno == ERANGE ? 3 : end == s ? 2 : *end ? 1 : 0; }
+int32_t marrow_sh_whole(const uint8_t *text, size_t n, int32_t base, int32_t positive, int64_t *v) {
+    const char *s = (const char *)text;
+    char *end;
+    errno = 0;
+    *v = positive && !strchr(s, '-') ? (int64_t)strtoull(s, &end, base) : (int64_t)strtoll(s, &end, base);
+    return how_read(s, end);
+}
+int32_t marrow_sh_real(const uint8_t *text, size_t n, double *v) {
+    const char *s = (const char *)text;
+    char *end;
+    errno = 0;
+    *v = strtod(s, &end);
+    /* A number too close to 0 to hold isn't a mistake. */
+    if (errno == ERANGE && *v < 1 && *v > -1) errno = 0;
+    return how_read(s, end);
+}
+/* Writes a number as "%5d" and the like say. The caller has checked `how`, whose letter fits `real` or not. */
+int64_t marrow_sh_number(const uint8_t *how, size_t n, int32_t real, int64_t whole, double part, uint8_t *b, size_t bn) {
+    return real ? snprintf((char *)b, bn, (const char *)how, part) : snprintf((char *)b, bn, (const char *)how, (long long)whole);
+}
