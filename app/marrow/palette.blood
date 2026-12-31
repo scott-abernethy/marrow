@@ -107,6 +107,7 @@ priv fn App.window_rows(app: App) -> Vec<Row> {
     if engine.on_mac() && none && app.eng.touched && !app.in_field() && app.eng.at_prompt() { out.push(Row { label: "Clear the line you are typing", key: "Delete", code: ui.engine.HOST_KEY_BACKSPACE }) }
     if app.eng.deleted is .Some(_) { out.push(Row { label: "Bring back what was deleted", key: "Z", code: 122, also: "undo" }) }
     out.push(Row { label: if app.eng.saving { "Stop saving output" } else { "Start saving output" }, key: "S", code: 115, shift: true, also: "pause resume privacy record" })
+    if app.can_clear() { out.push(Row { label: "Clear commands from before this window opened", key: "L", code: 108, also: "hide history earlier" }) }
     out.push(Row { label: "Quit Marrow", key: "W", code: 119, also: "close exit window" })
     out
 }

@@ -31,6 +31,8 @@ pub struct App {
     last: str = ""
     /// The last card from before this window opened.
     seam: Option<u64> = .None
+    /// Commands from before this window opened are out of the list. They are still saved, and searched.
+    cleared: bool = false
     /// When the frame was made, and the seconds that running commands had taken by then.
     now: u64 = 0
     ticks: u64 = 0
@@ -84,6 +86,32 @@ fn App.undelete(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock, engine.
     if !app.eng.undelete() { return false }
     if app.eng.find(app.eng.selected) is .Some(c) { app.reveal(c) }
     true
+}
+
+/// True if there is something for Clear to do.
+fn App.can_clear(app: App) -> bool { !app.cleared && app.query is .None && app.seam is .Some(_) }
+
+/// Takes the commands from before this window opened out of the list. Nothing is deleted.
+fn App.clear(mut app: App) needs { engine.Native } {
+    if !app.can_clear() { return }
+    app.cleared = true
+    app.seam = .None
+    app.up = 0.0
+    // A selected card stays in the list, so let go of one that should leave it.
+    if app.eng.find(app.eng.selected) is .Some(c) && app.eng.cmds[c].old {
+        app.eng.selected = ""
+        app.eng.follow(true)
+    }
+    app.eng.dirty = true
+}
+
+/// The cards that Clear leaves although they are from before this window opened, by their first run: they
+/// have been run again here, or are watched.
+fn App.renewed(app: App) -> Set<str> {
+    let out = Set.new<str>()
+    for c in app.eng.cmds { if !c.old && !c.rec.again.is_empty() { let _ = out.insert(c.rec.again.clone()) } }
+    for w in app.eng.watches { let _ = out.insert(w.root.clone()) }
+    out
 }
 
 /// Asks for a frame each time what is said of how long a command has been running changes: see `for_text`.
@@ -218,7 +246,7 @@ fn App.find_last(app: App) -> str {
     while i > 0 {
         i -= 1
         let c = app.eng.cmds[i]
-        if !c.hidden && !c.queued && !c.other { return engine.root_of(c.rec) }
+        if !c.hidden && !c.queued && !c.other && !(app.cleared && c.old) { return engine.root_of(c.rec) }
     }
     ""
 }

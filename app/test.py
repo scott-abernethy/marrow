@@ -228,6 +228,22 @@ def finding(r):
     s = r.drive('idle\ntype  echo unsaved words\nenter\nidle\n' + f('unsaved words'))
     yield 'output that is not saved is searched while the window is open', s.strip().split('|')[0], 'found: 1 result'
 
+def clearing(r):
+    CLEAR = 'key 108 OWN\nwait 80\n'; K = 'key 107 OWN\n'
+    f = lambda s: [x.split()[1:] for x in s.splitlines() if x.startswith('badges:')]
+    r.drive(typed('echo relic', 'false'))
+    s = r.drive('idle\nbadges\n' + CLEAR + 'badges\n' + typed('echo new')[5:] + 'badges\n' + CLEAR + 'badges\n')
+    yield 'Clear takes out what was there before the window opened, and only that', f(s), [['Worked', 'Failed'], [], ['Worked'], ['Worked']]
+    yield 'but deletes nothing', ([x['input'] for x in r.cmds()], r.tool('out', '3').stdout), (['echo relic', 'false', 'echo new'], 'relic\n')
+    s = r.drive('idle\n' + CLEAR + 'key 102 OWN\ntype relic\nwait 80\nfound\nenter\nwait 80\nselected\nbadges\nkey 27\nwait 80\nbadges\n')
+    yield 'a search still finds it, and lists it until you leave it', (s.splitlines()[0].split('|')[0], s.splitlines()[1], f(s)), ('found: 1 result', 'selected: echo relic', [['Worked'], []])
+    s = r.drive('idle\n' + K + 'type clear commands\nenter\nwait 80\nbadges\n' + K + 'palette\n')
+    yield 'it is in the list of commands while it has something to do', (f(s), 'Clear commands' in s), ([[]], False)
+    s = r.drive('idle\nclick 545 205\nwait 80\nbadges\nselected\n')
+    yield 'and can be clicked on the line itself', (f(s), s.splitlines()[-1]), ([[]], 'selected: nothing')
+    s = r.drive('idle\n' + UP + 'key 13 OWN\nwait 600\n' + CLEAR + 'badges\n')
+    yield 'one that was run again here stays', f(s), [['Worked']]
+
 def questions(r):
     # Each question is said once: the command is repeated only if its card is out of sight.
     q = """sh -c 'sleep 0.4; printf "Sure? "; read a; echo got $a'"""
@@ -843,7 +859,7 @@ fleshed = [flesh_lines, flesh_state, flesh_unfinished, flesh_slow, flesh_jobs, f
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH: print('skipped: flesh in fish, which needs fish')
 owned = [own_state, own_together, own_terminals, own_long_input, own_typing, own(leaves, 'own_leaves'), own(aside, 'own_aside'), own(counts, 'own_counts'), own(newest, 'own_newest'), own(beneath, 'own_beneath'), own(run_now, 'own_run_now')] + [own(t.test, 'own' + t.__name__[5:] + '_too') for t in (flesh_lines, flesh_unfinished, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing)] + ([own_like_fish] if FISH4 else [])
-tests = fleshed + owned + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
+tests = fleshed + owned + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, places, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, grows, settings, places, shell, state, traps, programs, skipped, skipped_late, many, crash, early, paused, hooks, widgets, asks, odd1, odd2, odd3]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 with ThreadPoolExecutor(3) as ex:

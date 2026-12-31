@@ -350,6 +350,7 @@ fn App.shortcut(mut app: App, ev: ui.engine.HostEvent, now: u64) -> bool needs {
     else if key == ui.engine.HOST_KEY_DOWN { app.step(1) }
     else if key == 102 { app.to_field() } // F
     else if key == 107 { app.open_palette() } // K
+    else if key == 108 { app.clear() } // L
     else if key == 118 && app.in_field() { app.want_paste = true } // V
     else if key == 119 { if (ev.mods & REPEATED) == 0 { app.leave_app() } } // W
     else if key == 122 { if !app.undelete() { return false } } // Z
@@ -631,6 +632,10 @@ priv fn App.press(mut app: App, mut input: Input, s: Spot, now: u64) needs { eng
     let c = s.ix
     let id = app.eng.cmds[c].rec.id.clone()
     let was = app.eng.selected == id
+    if app.on_clear(s, input.x, input.y) {
+        app.clear()
+        return
+    }
     if app.eng.live_cmd() == .Some(c) {
         if app.only is .Some(_) { app.go_to(c) }
         return

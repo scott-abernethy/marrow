@@ -25,6 +25,7 @@ See [setup](install.md) for a new computer. Marrow needs zsh on macOS or Linux, 
 | Cmd-O | Ctrl-Shift-O | Expand or collapse the selected result, or the last one if none is selected |
 | Cmd-B | Ctrl-Shift-B | Move a running command to the background, so that later lines stop waiting for it: the selected one, or the one they wait for |
 | Cmd-K | Ctrl-Shift-K | List everything you can do. See [Commands](#commands) |
+| Cmd-L | Ctrl-Shift-L | Clear the commands from before this window opened. They stay saved, and Search still finds them |
 | Cmd-F | Ctrl-Shift-F | Search commands, folders and saved output, including from before a restart. See [Search](#search) |
 | Cmd-P | Ctrl-Shift-P | Pipe the selected result into a new command |
 | Cmd-R | Ctrl-Shift-R | Put the selected command back on the prompt |
@@ -60,7 +61,7 @@ Pointing at a command also shows its buttons: Copy, Re-run, three dots, and Expa
 
 Saving output, at the top of the window, stops and starts saving when you click it. A narrow window shows it only when saving is off.
 
-The prompt stays at the bottom of the window. Under it are its folder, the git branch, and how many commands are queued. A line in the list marks where this window's commands begin.
+The prompt stays at the bottom of the window. Under it are its folder, the git branch, and how many commands are queued. A squiggly line in the list marks where this window's commands begin. Choose Clear on it, or press Cmd-L (Ctrl-Shift-L on Linux), to take everything above it out of this window. Nothing is deleted: Search still finds those commands, `out` still counts them, and a new window lists them again. One that you open from a search is listed until you let go of it. Clear leaves commands that you have run again in this window, or are watching.
 
 **Running** and **Background**, at the top of the window, count the commands that are still going, wherever they are in the list. Click one to [search](#search) only those, with their latest output and buttons. Click a command, or press Return, to go to its place in the full list. A search, or an offer to undo a deletion, covers the counts for as long as it is there.
 

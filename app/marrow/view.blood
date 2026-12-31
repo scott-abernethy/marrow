@@ -13,6 +13,13 @@ priv const ASK_ROWS: u64 = 4
 const GAP: f32 = 8.0
 /// Under the last card from before this window opened, for the line that says so.
 priv const SEAM_H: f32 = 24.0
+/// What that line says, from the left: the text, Clear, and its key. Then the room on each side of all three.
+priv const SEAM_TEXT_W: f32 = 162.0
+priv const SEAM_CLEAR_W: f32 = 44.0
+priv const SEAM_GAP: f32 = 16.0
+/// Half a wave of the lines beside it, and how far they go up and down.
+priv const WAVE_W: f32 = 5.0
+priv const WAVE_H: f32 = 1.75
 /// Below the prompt's box.
 const PROMPT_FOOT: f32 = 8.0
 priv const ANSWER_W: f32 = 64.0
@@ -137,12 +144,27 @@ priv fn App.seam_h(app: App, c: u64) -> f32 { if app.seam == .Some(c) && app.que
 
 /// The last card from before this window opened.
 priv fn App.find_seam(app: App) -> Option<u64> {
+    if app.cleared { return .None }
     let i = app.eng.cmds.len()
     while i > 0 {
         i -= 1
         if app.eng.cmds[i].old && !app.eng.cmds[i].hidden { return .Some(app.eng.cmds[i].face) }
     }
     .None
+}
+
+/// Where the text on that line starts, where Clear does, and where its key ends.
+priv fn App.seam_text(app: App) -> (f32, f32, f32) {
+    let w = SEAM_TEXT_W + SEAM_CLEAR_W + core.length(own_key("L")).to_f32() * 6.6
+    let x = (app.win_w - w) / 2.0
+    (x, x + SEAM_TEXT_W, x + w)
+}
+
+/// True if a point is on Clear, in the line under the last card from before this window opened.
+fn App.on_clear(app: App, s: Spot, x: f32, y: f32) -> bool {
+    let h = app.seam_h(s.ix)
+    let (_, from, end) = app.seam_text()
+    h > 0.0 && y >= s.y + s.h - h && x >= from && x < end
 }
 
 /// Characters of a command that fit on one line of the window.
@@ -204,8 +226,12 @@ fn wrap(s: str, chars: u64, most: u64) -> Vec<str> {
 fn App.order(app: App, live: Option<u64>) -> Vec<u64> {
     let out = Vec.with_capacity<u64>(app.eng.cmds.len())
     let only = if app.only is .Some(w) { app.going(w) } else { [] }
+    let clear = app.cleared && app.query is .None
+    let renewed = if clear { app.renewed() } else { Set.new<str>() }
     for i in 0..app.eng.cmds.len() {
         if live == .Some(i) || app.eng.cmds[i].hidden { continue }
+        // One that a search opened is shown for as long as it is selected.
+        if clear && app.eng.cmds[i].old && !renewed.contains(app.eng.cmds[i].rec.id) && app.eng.cmds[app.eng.cmds[i].face].rec.id != app.eng.selected { continue }
         if app.query is .Some(_) && !app.found(app.eng.cmds[i].face) { continue }
         if app.only is .Some(_) && !only.contains(app.eng.cmds[i].face) { continue }
         out.push(app.eng.cmds[i].face)
@@ -661,10 +687,10 @@ priv fn draw_card(app: App, s: Spot, live: bool, last: bool, mut v: ui.View<u8>)
         // Fainter than the other lines: it only has to be there when you look for it.
         if seam > 0.0 {
             let y = s.h - seam / 2.0 - 1.0
-            let side = std.f32.max(0.0, app.win_w / 2.0 - 90.0 - m.pad_x)
-            fill(mut v, m.pad_x, y, side, 1.0, k.line, 0.0)
-            fill(mut v, app.win_w - m.pad_x - side, y, side, 1.0, k.line, 0.0)
-            put(mut v, "Before this window opened", 0.0, y - 10.0, app.win_w, 20.0, k.dim, 11.5, ui.FACE_REGULAR, .Center)
+            let (x, clear, end) = app.seam_text()
+            put(mut v, "Before this window opened", x, y - 10.0, SEAM_TEXT_W, 20.0, k.dim, 11.5, ui.FACE_REGULAR)
+            put(mut v, "Clear", clear, y - 10.0, SEAM_CLEAR_W, 20.0, k.blue, 11.5, ui.FACE_MEDIUM)
+            put(mut v, own_key("L"), clear, y - 10.0, end - clear, 20.0, k.dim, 11.5, ui.FACE_REGULAR, .Right)
         } else if !last {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: m.pad_x, y: s.h - 2.0, w: app.win_w - m.pad_x * 2.0, h: 1.0 }, fill: ui.Color.from_rgb(k.line, 0.6), radius: 0.0 })
         }
@@ -688,6 +714,28 @@ priv fn draw_card(app: App, s: Spot, live: bool, last: bool, mut v: ui.View<u8>)
                 }
             }
         }
+        if seam > 0.0 {
+            let (x, _, end) = app.seam_text()
+            let y = GAP + seam / 2.0 - 1.0
+            v.canvas_static("waves", ui.Size { w: app.win_w, h: GAP + seam }) { mut c =>
+                draw_wave(mut c, m.pad_x, x - SEAM_GAP, y, k.line)
+                draw_wave(mut c, end + SEAM_GAP, app.win_w - m.pad_x, y, k.line)
+            }
+        }
+    }
+}
+
+/// A squiggly line, in as many whole half waves as fit.
+priv fn draw_wave(mut c: ui.canvas.Ctx, from: f32, to: f32, y: f32, color: u32) {
+    let n = (std.f32.max(0.0, to - from) / WAVE_W).to_u64()
+    if n == 0 { return }
+    let w = (to - from) / n.to_f32()
+    let ink = ui.canvas.StrokeStyle { ink: rgb(color), width: 1.0 }
+    for i in 0..n {
+        let x = from + i.to_f32() * w
+        // A curve gets half as far as the point that pulls it.
+        let pull = if i % 2 == 0 { y - WAVE_H * 2.0 } else { y + WAVE_H * 2.0 }
+        c.quad_bezier(ui.canvas.Pt { x, y }, ui.canvas.Pt { x: x + w / 2.0, y: pull }, ui.canvas.Pt { x: x + w, y }, ink)
     }
 }
 
