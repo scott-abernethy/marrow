@@ -2,12 +2,20 @@
 ///
 /// They live in `config.toml`, which people write by hand, with any themes of theirs in `themes` beside
 /// it. Marrow never changes them, and starts without them. A mistake in one is reported and never stops
-/// Marrow opening. But saving is off until it is fixed, unless only the theme is wrong: the mistake may
+/// Marrow opening. But saving is off until it is fixed, unless only the theme or font is wrong: the mistake may
 /// have been in turning saving off.
 namespace marrow
 
+const FONT_SIZE: f32 = 13.0
+/// Smaller can't be read, and larger doesn't fit in the header of a card.
+priv const SMALLEST: f64 = 8.0
+priv const LARGEST: f64 = 24.0
+
 struct Settings {
     theme: Palette = MOCHA
+    /// The font for commands and their output. Empty for the system's own.
+    font_family: str = ""
+    font_size: f32 = FONT_SIZE
     /// Whether a new window saves commands and output, and whether hooks do.
     save_output: bool = true
     /// What was wrong with the file, in words. Empty if nothing was.
@@ -30,6 +38,15 @@ fn settings_from(s: config.Snapshot, path: str) -> Settings needs { std.sys.Fs }
             .Err(why) => { out.problem = why }
         }
     }
+    if s.get_str("font_family") is .Some(t) {
+        known += 1
+        out.font_family = t.trim().clone()
+    }
+    if s.get_str("font_size") is .Some(t) {
+        known += 1
+        let size = std.num.parse_f64(t) ?? 0.0
+        if size >= SMALLEST && size <= LARGEST { out.font_size = size.to_f32() } else { out.problem = "font_size should be a number from 8 to 24, not \"${t}\" (in ${path})" }
+    }
     if s.get_str("save_output") is .Some(t) {
         known += 1
         if t != "true" { out.save_output = false }
@@ -39,7 +56,16 @@ fn settings_from(s: config.Snapshot, path: str) -> Settings needs { std.sys.Fs }
     if s.get_str("prompt") is .Some(_) { known += 1 }
     if s.len() > known {
         out.save_output = false
-        out.problem = "the only settings are theme and save_output, so saving is off until the others are removed (in ${path})"
+        out.problem = "the only settings are theme, font_family, font_size and save_output, so saving is off until the others are removed (in ${path})"
     }
+    out
+}
+
+/// The names a family's styles may have as PostScript names, such as `JetBrainsMono-Italic`. That is the only
+/// way to ask for italics. Nerd Fonts shorten the end of theirs.
+fn styled(family: str, styles: [str]) -> Vec<(str, u8)> {
+    let short = family.replace("Nerd Font Mono", "NFM").replace("Nerd Font Propo", "NFP").replace("Nerd Font", "NF").replace(" ", "")
+    let out: Vec<(str, u8)> = []
+    for s in styles { out.push(("$short-$s", 0)) }
     out
 }

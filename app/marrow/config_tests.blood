@@ -106,3 +106,23 @@ test "a file from when the prompt could be chosen still works" {
     assert parsed("prompt = \"flesh-shell\"\nsave_output = true") == "dark save"
     assert parsed("prompt = \"shell\"") == "dark save"
 }
+
+test "the font and its size can be chosen" {
+    provide { std.sys.MemFs } {
+        let s = settings_from(config.parse_toml_config("font_family = \"JetBrains Mono\"\nfont_size = 14.5", "c.toml")?, "c.toml")
+        assert s.font_family == "JetBrains Mono" && s.font_size == 14.5 && s.problem.is_empty()
+        let d = settings_from(config.parse_toml_config("font_size = 16", "c.toml")?, "c.toml")
+        assert d.font_family.is_empty() && d.font_size == 16.0
+    }
+}
+
+test "a wrong font size falls back to the usual one, and saving stays on" {
+    for wrong in ["0", "7", "25", "\"big\"", "-13"] { assert parsed("font_size = $wrong") == "dark save problem" }
+    assert parsed("font_size = 40\nsave_output = false") == "dark off problem"
+}
+
+test "italics are looked for by the names fonts give them" {
+    assert styled("JetBrains Mono", ["Italic"]) == [("JetBrainsMono-Italic", 0u8)]
+    assert styled("JetBrainsMono Nerd Font Mono", ["Italic", "Oblique"]) == [("JetBrainsMonoNFM-Italic", 0u8), ("JetBrainsMonoNFM-Oblique", 0u8)]
+    assert styled("Hack Nerd Font", ["BoldItalic"]) == [("HackNF-BoldItalic", 0u8)]
+}

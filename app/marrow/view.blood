@@ -576,8 +576,8 @@ fn draw_typed(app: App, q: str, hint: str, x: f32, y: f32, room: f32, h: f32, mu
     }
     // The end is where the typing is. Monospaced, so that it is sure to fit.
     let said = core.short_dir(q, "", std.num.max(4, (room / app.look.metrics.cell_w).to_u64()))
-    put(mut v, said, x, y, room, h, k.ink, FONT_PT, ui.FACE_MONO)
-    if cursor { fill(mut v, x + v.measure_text(said, ui.Font.aligned(FONT_PT, ui.FACE_MONO, .Left)), bar, 1.0, 15.0, k.ink, 0.0) }
+    put(mut v, said, x, y, room, h, k.ink, app.look.faces.pt, app.look.faces.plain)
+    if cursor { fill(mut v, x + v.measure_text(said, ui.Font.aligned(app.look.faces.pt, app.look.faces.plain, .Left)), bar, 1.0, 15.0, k.ink, 0.0) }
 }
 
 fn count_name(w: Count) -> str { if w == .Running { "Running" } else { "Background" } }
@@ -609,7 +609,7 @@ priv fn draw_nothing(app: App, mut v: ui.View<u8>) {
 priv fn draw_words(app: App, s: str, x: f32, y: f32, h: f32, mut v: ui.View<u8>) {
     let hay = std.text.lower(s)
     if hay.len() != s.len() { return }
-    let font = ui.Font.aligned(FONT_PT, app.look.faces.bold, .Left)
+    let font = ui.Font.aligned(app.look.faces.pt, app.look.faces.bold, .Left)
     for w in app.words {
         let from: u64 = 0
         while from + w.len() <= hay.len() {
@@ -711,7 +711,7 @@ priv fn draw_card(app: App, s: Spot, live: bool, last: bool, mut v: ui.View<u8>)
                 } else if app.eng.run_at(c.rec.id) is .Some(r) {
                     if app.eng.terms[r].pane.get_view(0) is .Some(p) { draw_run(app, p, app.run_rows(s.ix) ?? 0, app.asked_rows(r), mut v) }
                 } else if app.shows_git(s.ix) is .Some(_) {
-                    if c.card.git is .Some(g) { draw_git(g, m, k, mut v) }
+                    if c.card.git is .Some(g) { draw_git(g, m, app.look.faces, k, mut v) }
                 } else if c.view.get_view(0) is .Some(p) {
                     let shown = std.num.min(app.cap(s.ix), c.rec.lines)
                     for e in c.changed {
@@ -885,13 +885,13 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
         let y = HEAD - 2.0
         for l in app.whole_input(ix) {
             if app.marking(ix) { draw_words(app, l, app.look.metrics.pad_x, y, app.look.metrics.cell_h, mut v) }
-            put(mut v, l, app.look.metrics.pad_x, y, app.win_w - app.look.metrics.pad_x * 2.0, app.look.metrics.cell_h, color, FONT_PT, app.look.faces.bold)
+            put(mut v, l, app.look.metrics.pad_x, y, app.win_w - app.look.metrics.pad_x * 2.0, app.look.metrics.cell_h, color, app.look.faces.pt, app.look.faces.bold)
             y += app.look.metrics.cell_h
         }
     } else {
         let said = fit(r.input, (room / cell).to_u64())
         if app.marking(ix) { draw_words(app, said, x, 6.0, HEAD - 11.0, mut v) }
-        put(mut v, said, x, 0.0, room, HEAD, color, FONT_PT, app.look.faces.bold)
+        put(mut v, said, x, 0.0, room, HEAD, color, app.look.faces.pt, app.look.faces.bold)
         let used = (core.length(said) + 2).to_f32() * cell
         x += used
         room -= used
@@ -1088,10 +1088,10 @@ priv fn status_text(app: App, c: engine.Cmd<Pane, Shown>, open: bool, live: bool
     (said, "${core.duration(r.ended_ms - r.started_ms)} · ${c.card.when}")
 }
 
-priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, k: Colors, mut v: ui.View<u8>) {
+priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, font: Faces, k: Colors, mut v: ui.View<u8>) {
     v.stack("git", ui.Box { h: .Fill }) { mut v =>
         let y = m.pad_y
-        put(mut v, g.branch, m.pad_x, y, 300.0, m.cell_h, k.blue, FONT_PT, ui.FACE_MONO)
+        put(mut v, g.branch, m.pad_x, y, 300.0, m.cell_h, k.blue, font.pt, font.plain)
         put(mut v, g.note, m.pad_x + (g.branch.len() + 2).to_f32() * m.cell_w, y, 700.0, m.cell_h, k.dim, 12.0, ui.FACE_REGULAR)
         if g.changes.len() == 0 { put(mut v, "Nothing to commit", m.pad_x, y + m.cell_h, 300.0, m.cell_h, k.dim, 12.5, ui.FACE_REGULAR) }
         for c in g.changes {
@@ -1103,7 +1103,7 @@ priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, k: Colors, mut v
                 .Conflict => ("conflict", k.red)
             }
             put(mut v, word, m.pad_x, y, 76.0, m.cell_h, color, 12.0, ui.FACE_REGULAR)
-            put(mut v, c.path, m.pad_x + 80.0, y, 900.0, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO)
+            put(mut v, c.path, m.pad_x + 80.0, y, 900.0, m.cell_h, k.ink, font.pt, font.plain)
             let after = m.pad_x + 80.0 + (c.path.len() + 2).to_f32() * m.cell_w
             if c.what != "new" && c.what != "modified" { put(mut v, c.what, after, y, 200.0, m.cell_h, k.dim, 12.0, ui.FACE_REGULAR) }
         }

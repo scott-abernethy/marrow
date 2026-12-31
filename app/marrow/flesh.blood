@@ -432,13 +432,14 @@ priv fn column_x(m: ui.terminal.CellMetrics, text: str, r: core.Row, to: u64) ->
 fn draw_flesh(app: App, mut v: ui.View<u8>) {
     let k = app.colors()
     let m = app.look.metrics
+    let font = app.look.faces
     let f = app.edit
     let (typed, at) = app.flesh_shown()
     let text = typed.replace("\t", " ")
     let rows = core.rows_of(text, FIRST, app.eng.cols)
     let y0 = m.pad_y
     v.stack("flesh", ui.Box { h: .Fill }) { mut v =>
-        put(mut v, "❯", m.pad_x, y0, m.cell_w * 2.0, m.cell_h, if app.eng.session.last == 0 { k.blue } else { k.red }, FONT_PT, ui.FACE_MONO)
+        put(mut v, "❯", m.pad_x, y0, m.cell_w * 2.0, m.cell_h, if app.eng.session.last == 0 { k.blue } else { k.red }, font.pt, font.plain)
         for i in 0..rows.len() {
             let r = rows[i]
             let y = y0 + i.to_f32() * m.cell_h
@@ -447,7 +448,7 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
                 let to = std.num.min(r.to, f.line.end())
                 if from < to { fill(mut v, column_x(m, text, r, from), y, column_x(m, text, r, to) - column_x(m, text, r, from), m.cell_h, k.line, 2.0) }
             }
-            if r.from < r.to { put(mut v, text[r.from..r.to].clone(), column_x(m, text, r, r.from), y, app.win_w, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO) }
+            if r.from < r.to { put(mut v, text[r.from..r.to].clone(), column_x(m, text, r, r.from), y, app.win_w, m.cell_h, k.ink, font.pt, font.plain) }
         }
         let row = core.row_at(rows, at)
         let x = column_x(m, text, rows[row], at)
@@ -455,7 +456,7 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
         if !f.composing.is_empty() { fill(mut v, column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), y + m.cell_h - 2.0, x - column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), 1.0, k.ink, 0.0) }
         if !f.ghost.is_empty() && f.composing.is_empty() {
             let room = app.eng.cols - std.num.min(app.eng.cols, rows[row].col + core.width(text[rows[row].from..at]))
-            if room > 1 { put(mut v, fit(f.ghost, room), x, y, app.win_w, m.cell_h, k.dim, FONT_PT, ui.FACE_MONO) }
+            if room > 1 { put(mut v, fit(f.ghost, room), x, y, app.win_w, m.cell_h, k.dim, font.pt, font.plain) }
         }
         if app.eng.cur == app.eng.session.home && !app.in_field() { fill(mut v, x - 0.5, y + 1.0, 2.0, m.cell_h - 2.0, k.ink, 0.0) }
         let top = app.flesh_top()
@@ -464,9 +465,9 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
             let y = y0 + (rows.len() + n).to_f32() * m.cell_h
             if f.pick == .Some(top + n) { fill(mut v, m.pad_x - 4.0, y, app.win_w - m.pad_x * 2.0 + 8.0, m.cell_h, k.line, 3.0) }
             let half = std.num.max(10, app.eng.cols / 2)
-            put(mut v, fit(c.text, half - 2), m.pad_x, y, app.win_w, m.cell_h, k.ink, FONT_PT, ui.FACE_MONO)
+            put(mut v, fit(c.text, half - 2), m.pad_x, y, app.win_w, m.cell_h, k.ink, font.pt, font.plain)
             let more = if n + 1 == MAX_CHOICES && top + n + 1 < f.choices.len() { "and ${f.choices.len() - top - n - 1} more" } else { c.note.clone() }
-            put(mut v, fit(more, app.eng.cols - half), m.pad_x + half.to_f32() * m.cell_w, y, app.win_w, m.cell_h, k.dim, FONT_PT, ui.FACE_MONO)
+            put(mut v, fit(more, app.eng.cols - half), m.pad_x + half.to_f32() * m.cell_w, y, app.win_w, m.cell_h, k.dim, font.pt, font.plain)
         }
     }
 }

@@ -1,11 +1,10 @@
 /// The emulator that the engine runs commands in, when there is a window to draw it.
 namespace marrow
 
-const FONT_PT: f32 = 13.0
-
-/// Fonts for styled text. Each is the ordinary one if there is none that fits.
+/// The fonts for commands and their output, and their size in points. A style is drawn in the plain font if
+/// there is none for it that fits.
 @derive(Copy)
-pub struct Faces { bold: u8 = ui.FACE_MONO, italic: u8 = ui.FACE_MONO, bold_italic: u8 = ui.FACE_MONO }
+pub struct Faces { pt: f32 = FONT_SIZE, plain: u8 = ui.FACE_MONO, bold: u8 = ui.FACE_MONO, italic: u8 = ui.FACE_MONO, bold_italic: u8 = ui.FACE_MONO }
 
 pub struct Pane { ui: ui.terminal.PaneState, light: bool }
 
@@ -44,7 +43,8 @@ priv fn new_pane(rows: u64, cols: u64, light: bool, move theme: ui.terminal.Them
     let kind: ui.terminal.ThemeKind = if light { .Light } else { .Dark }
     let p = ui.terminal.PaneState.with_scrollback(rows, cols, kind, 10_000, ui.terminal.HostPlatform.current())
     p.set_custom_theme(move theme, kind)
-    p.set_metrics(m, FONT_PT)
+    p.set_metrics(m, faces.pt)
+    p.mono_face = faces.plain
     p.bold_face = faces.bold
     p.italic_face = faces.italic
     p.bold_italic_face = faces.bold_italic
@@ -56,7 +56,7 @@ priv fn new_pane(rows: u64, cols: u64, light: bool, move theme: ui.terminal.Them
 
 impl engine.Screen for Pane {
     fn blank(like: Pane, rows: u64, cols: u64) -> Pane {
-        let faces = Faces { bold: like.ui.bold_face, italic: like.ui.italic_face, bold_italic: like.ui.bold_italic_face }
+        let faces = Faces { pt: like.ui.font_size_pt, plain: like.ui.mono_face, bold: like.ui.bold_face, italic: like.ui.italic_face, bold_italic: like.ui.bold_italic_face }
         new_pane(rows, cols, like.light, like.ui.theme.clone(), like.ui.metrics, faces)
     }
     fn feed(mut s: Pane, b: [u8], now: u64, mut asks: Vec<engine.Ask>) {

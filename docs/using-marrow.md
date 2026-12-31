@@ -131,19 +131,25 @@ A search that began from Running or Background has a tag that says so. Press Bac
 Marrow reads `~/.config/marrow/config.toml` if it exists, or `$XDG_CONFIG_HOME/marrow/config.toml`. Create it yourself; everything in it is optional.
 
 ```toml
-theme = "light"      # "dark" is the default
-save_output = false  # true is the default
+theme = "light"                 # "dark" is the default
+font_family = "JetBrains Mono"  # the system's monospaced font is the default
+font_size = 14                  # 13 is the default
+save_output = false             # true is the default
 ```
 
 Changes apply to the next window you open.
 
 `theme` can be one of 16 built-in themes, such as `gruvbox-dark` or `nord`, or a file of your own. Themes made for Ghostty work. See [themes](themes.md).
 
+`font_family` is the font for commands and their output. It has to be installed and monospaced, or Marrow says so and uses the system's. On Linux, `fc-list : family` prints the names. Bold and italic text use the same family if Marrow can find them.
+
+`font_size` is from 8 to 24. On Linux, many other terminals make the same number a third larger: 12 in Ghostty is 16 here. Marrow's own labels and buttons stay the same size.
+
 `save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S (Ctrl-Shift-S on Linux) still turns it on for one window. It also stops `marrow hook` saving an agent's commands. While saving is paused in one window, commands that an agent runs in it aren't saved either. Anything already saved stays until it expires or you delete it.
 
 `prompt` used to choose between shells. It does nothing now, and you can remove it.
 
-If the file has a mistake, Marrow says so in the terminal you started it from, and still opens. Saving is off until you fix it, in case the mistake was in `save_output`. A wrong `theme` value only falls back to dark.
+If the file has a mistake, Marrow says so in the terminal you started it from, and still opens. Saving is off until you fix it, in case the mistake was in `save_output`. A wrong `theme`, `font_family` or `font_size` only falls back to the default.
 
 ## What it saves
 
