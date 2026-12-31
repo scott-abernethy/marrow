@@ -104,7 +104,7 @@ Linux comes first because its PTYs work the same way as on macOS. Windows waits 
 | macOS first, then Linux and Windows | Decided |
 | VT is a contained guest, not the foundation | Proposed |
 | Reuse Blood's `vt`, `pty` and `ui` packages | Supported by step 0 |
-| Every command has its own terminal. Never split a shared one, even as a fallback | Decided. It is [a goal](../README.md#goals) |
+| Every command has its own terminal. Never split a shared one, even as a fallback | Decided. It is [a goal](goals.md#goals) |
 | Keep the user's shell if possible, replace it if needed or clearly better | Decided, and replaced: our own is clearly better. See the row below about supporting only flesh |
 | Fork the shell onto a new PTY for each command | Rejected, because it is too fragile. The app used it at first |
 | Marrow owns the session, and runs each command in a fresh copy of the user's shell | Replaced on 31 December 2026. Marrow still [owns the session](session.md), but flesh runs the lines |

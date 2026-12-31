@@ -47,7 +47,7 @@ Only names of variables are saved, not their values. An argument that came from 
 | `jobs` | Lists the other lines that are running, paused or have left something running. It never waits its turn |
 | `wait` | Waits for the lines before this one. `wait %1` waits for one, and ends as it did |
 | `fg %1`, `bg %1` | Goes on with one, with or without the keyboard. In a longer line, `fg` also waits for it |
-| `out` | Prints an earlier result: see [using a result again](step-2.md#use-a-result-again) |
+| `out` | Prints an earlier result: see [using a result again](using-marrow.md#use-a-result-again) |
 
 `%1` stays the same until that line has ended.
 

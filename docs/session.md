@@ -8,7 +8,7 @@ Tested on 30 December 2026 with Apple's `/bin/zsh` 5.9 and `/bin/bash` 3.2, and 
 
 **The app now works this way for zsh**, and no longer forks: see [In the app](#in-the-app). Bash and fish are still only in the prototype.
 
-**It doesn't yet meet the goal of [simple rules, not tricks](../README.md#goals).** The idea is simple, but the zsh code is about 490 lines. It wraps the user's key bindings and hooks, skips lines with a trap, and works out what changed by comparing all of the shell's state. Before adding more, see [the simpler design](own-prompt.md) that could replace it. A first version, `flesh`, is on trial.
+**It doesn't yet meet the goal of [simple rules, not tricks](goals.md#goals).** The idea is simple, but the zsh code is about 490 lines. It wraps the user's key bindings and hooks, skips lines with a trap, and works out what changed by comparing all of the shell's state. Before adding more, see [the simpler design](own-prompt.md) that could replace it. A first version, `flesh`, is on trial.
 
 ## How it works
 
@@ -89,7 +89,7 @@ Almost all of it is comparing the shell's state before and after a line: 1,800 f
 
 After a short pause, the processor slows down and the comparison takes about twice as long, so timings taken in a tight loop look too good.
 
-**The prompt doesn't wait.** When a program has run for 80 ms without wanting the keyboard, Marrow tells the prompt shell that the line is over, and starts the next runner. What the line changes is sent to the prompt shell through another pipe when it ends, and loaded while the user edits. A line entered meanwhile is queued: it gets a runner of its own when its turn comes, so it starts with everything the earlier lines changed. See [Keep typing while a command runs](step-2.md#keep-typing-while-a-command-runs).
+**The prompt doesn't wait.** When a program has run for 80 ms without wanting the keyboard, Marrow tells the prompt shell that the line is over, and starts the next runner. What the line changes is sent to the prompt shell through another pipe when it ends, and loaded while the user edits. A line entered meanwhile is queued: it gets a runner of its own when its turn comes, so it starts with everything the earlier lines changed. See [Keep typing while a command runs](using-marrow.md#keep-typing-while-a-command-runs).
 
 **State files** hold the values of shell variables, including any secrets in them. They are in a private folder that is deleted when the window closes. If Marrow itself crashes, the folder stays until the system clears its temporary files.
 

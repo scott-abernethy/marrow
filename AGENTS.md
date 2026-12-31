@@ -1,6 +1,6 @@
 # Working on Marrow
 
-A terminal built around commands, written in Blood. Start with [README.md](README.md): its goals and their order settle most design questions.
+A terminal built around commands, written in Blood. Start with [the goals](docs/goals.md), whose order settles most design questions.
 
 ## Tools
 

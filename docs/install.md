@@ -59,13 +59,13 @@ ln -sf ~/Applications/Marrow.app/Contents/MacOS/marrow "$(brew --prefix)/bin/mar
 
 macOS may ask again for access to folders such as Documents after you reinstall, because each build is signed only for your own computer.
 
-The [step 2 page](step-2.md#use-it) lists the keyboard shortcuts, and how to show [Claude Code's commands](step-2.md#show-claude-codes-commands).
+[Using Marrow](using-marrow.md) lists the keyboard shortcuts, and how to show [Claude Code's commands](using-marrow.md#show-claude-codes-commands).
 
 ## Keep things private
 
 - Start a command with a space to leave it out of Marrow's history.
 - Press Cmd-Shift-S (Ctrl-Shift-S on Linux) to pause saving, and again to resume. The top right of the window shows whether saving is on.
-- To start every window with saving off, put `save_output = false` in `~/.config/marrow/config.toml`. See [settings](step-2.md#settings).
+- To start every window with saving off, put `save_output = false` in `~/.config/marrow/config.toml`. See [settings](using-marrow.md#settings).
 - Select a command and press Cmd-Delete (Ctrl-Shift-Backspace on Linux) to delete it and its output. They leave the disk at once. Marrow remembers them for 10 seconds, in case you undo it.
 - To delete everything saved, quit Marrow and delete `~/.local/share/marrow`.
 

@@ -45,7 +45,7 @@ Putting each command in its own container, Docker-style, needs Marrow to start e
 | **B. Give each command its own PTY.** Keep the user's shell, and fork it onto a new PTY for each command. | Real containment with existing shells. | [Works with zsh on macOS](step-1.md). Marrow has to handle `jobs` and `fg` itself, and it needs a small module for each shell. |
 | **C. Own the shell.** Marrow parses and starts commands itself. This is the approach of Arcan's Cat9. | The cleanest model, and room for a much better experience. | People must leave their interactive shell, which raises the cost of switching. |
 
-**A is ruled out.** Output that lands in the wrong result breaks [a goal we don't trade away](../README.md#goals), so A isn't a fallback either. The one place commands share a terminal is inside a program Marrow can't see into, such as an `ssh` session, which counts as one command.
+**A is ruled out.** Output that lands in the wrong result breaks [a goal we don't trade away](goals.md#goals), so A isn't a fallback either. The one place commands share a terminal is inside a program Marrow can't see into, such as an `ssh` session, which counts as one command.
 
 **B is what the app did at first**, and [step 1](step-1.md) showed that it works. We replaced it with [a session that Marrow owns](session.md), because it was fragile by design: the user's only live shell had to survive being forked at every command, using code that depended on zsh's internals. If the module couldn't load, Marrow closed at the first command.
 

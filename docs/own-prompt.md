@@ -13,7 +13,7 @@ mise run build
 MARROW_PROMPT=flesh app/build/marrow
 ```
 
-This doesn't change your installed Marrow, but the two share saved commands. To use it in every window, see [settings](step-2.md#settings).
+This doesn't change your installed Marrow, but the two share saved commands. To use it in every window, see [settings](using-marrow.md#settings).
 
 There is also a prototype that runs lines [in a shell of Marrow's own](flesh-shell.md), without fish.
 
@@ -46,7 +46,7 @@ There is also a prototype that runs lines [in a shell of Marrow's own](flesh-she
 
 **The proposal:** Marrow draws the prompt and edits the line itself. Your shell only runs lines, one shell for each. Between lines, Marrow keeps the folder and the exported variables, and nothing else.
 
-This would meet the goal of [simple rules, not tricks](../README.md#goals), which [today's design](session.md) doesn't. The price is zsh's line editor: its plugins, completion and key bindings.
+This would meet the goal of [simple rules, not tricks](goals.md#goals), which [today's design](session.md) doesn't. The price is zsh's line editor: its plugins, completion and key bindings.
 
 ## The rules
 
