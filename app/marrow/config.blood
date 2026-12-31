@@ -1,8 +1,9 @@
 /// The user's settings, read once when a window opens and each time a hook runs.
 ///
-/// They live in `config.toml`, which people write by hand. Marrow never changes it, and starts
-/// without it. A mistake in it is reported and never stops Marrow opening. But saving is off until
-/// it is fixed, unless only the theme is wrong: the mistake may have been in turning saving off.
+/// They live in `config.toml`, which people write by hand, with any themes of theirs in `themes` beside
+/// it. Marrow never changes them, and starts without them. A mistake in one is reported and never stops
+/// Marrow opening. But saving is off until it is fixed, unless only the theme is wrong: the mistake may
+/// have been in turning saving off.
 namespace marrow
 
 struct Settings {
@@ -19,13 +20,15 @@ fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
     }
 }
 
-fn settings_from(s: config.Snapshot, path: str) -> Settings {
+fn settings_from(s: config.Snapshot, path: str) -> Settings needs { std.sys.Fs } {
     let out = Settings {}
     let known: u64 = 0
     if s.get_str("theme") is .Some(t) {
         known += 1
-        if find_theme(t) is .Some(p) { out.theme = p }
-        else { out.problem = "theme should be ${THEMES}, not \"${t}\" (in ${path})" }
+        match find_theme(t, "${std.path.parent(path) ?? "."}/themes") {
+            .Ok(p) => { out.theme = p }
+            .Err(why) => { out.problem = why }
+        }
     }
     if s.get_str("save_output") is .Some(t) {
         known += 1

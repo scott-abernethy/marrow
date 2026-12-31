@@ -34,7 +34,7 @@ impl engine.Card for Shown {
 }
 
 /// An empty one, which every other is made like.
-fn first_pane(look: Look) -> Pane { new_pane(1, 1, look.theme.light, look.theme.terminal(), look.metrics, look.bold) }
+fn first_pane(look: Look) -> Pane { new_pane(1, 1, look.theme.light(), look.theme.terminal(), look.metrics, look.bold) }
 
 priv fn new_pane(rows: u64, cols: u64, light: bool, move theme: ui.terminal.Theme, m: ui.terminal.CellMetrics, bold: u8) -> Pane {
     let kind: ui.terminal.ThemeKind = if light { .Light } else { .Dark }

@@ -7,7 +7,9 @@ pub struct Look {
     bold: u8 = ui.FACE_MONO
     /// How wide each button label is.
     widths: Vec<(str, f32)> = []
-    theme: Palette = MOCHA
+    theme: Palette
+    /// Marrow's own colours, worked out from the theme once.
+    colors: Colors
 }
 
 pub struct App {
@@ -174,7 +176,7 @@ fn App.load_view(mut app: App, c: u64, rows: u64) needs { std.sys.Fs } {
     app.eng.cmds[c].rec.lines = engine.total_rows(p.term)
     shrink(mut p, rows, app.eng.cols)
     hide_cursor(mut p)
-    app.eng.cmds[c].view = [Pane { ui: move p, light: app.look.theme.light }]
+    app.eng.cmds[c].view = [Pane { ui: move p, light: app.look.theme.light() }]
     app.eng.cmds[c].card.marks = []
     app.eng.cmds[c].card.marked = 0
 }

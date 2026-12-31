@@ -366,7 +366,7 @@ fn App.step(mut app: App, by: i64) {
     app.eng.dirty = true
 }
 
-fn App.colors(app: App) -> Colors { app.look.theme.colors() }
+fn App.colors(app: App) -> Colors { app.look.colors }
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 

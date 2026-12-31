@@ -122,7 +122,7 @@ save_output = false  # true is the default
 
 Changes apply to the next window you open.
 
-The themes are [Catppuccin](https://catppuccin.com)'s four flavours. `light` is `catppuccin-latte` and `dark` is `catppuccin-mocha`. You can also use those names, `catppuccin-macchiato` or `catppuccin-frappe`. A theme sets Marrow's own colours and the 16 colours programs ask for by name. It can't change exact colours that a program picks itself. In the light theme, Marrow darkens the colours of its own text so that it is easier to read.
+`theme` can be one of 16 built-in themes, such as `gruvbox-dark` or `nord`, or a file of your own. Themes made for Ghostty work. See [themes](themes.md).
 
 `save_output = false` starts each window with saving paused, so neither commands nor their output reach the disk. Cmd-Shift-S (Ctrl-Shift-S on Linux) still turns it on for one window. It also stops `marrow hook` saving an agent's commands. While saving is paused in one window, commands that an agent runs in it aren't saved either. Anything already saved stays until it expires or you delete it.
 

@@ -71,7 +71,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, std.os.Libc, engin
     let h: f32 = 680.0
     let settings = load_settings(engine.config_path())
     if !settings.problem.is_empty() { std.sys.Stdio.eprintln("marrow: ${settings.problem}") }
-    let sh = ui.Window.open(w, h, "Marrow", if settings.theme.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }, if headless {
+    let sh = ui.Window.open(w, h, "Marrow", if settings.theme.light() { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }, if headless {
         ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
     } else {
         ui.SurfaceMode.Standard { tabbed: true, min_w_pt: 420.0, min_h_pt: 260.0 }
@@ -80,7 +80,7 @@ priv fn run(script: Option<str>) -> u8 needs { ui.WindowHost, std.os.Libc, engin
     defer sh.close()
     if !headless { Desktop.icon(engine.cstr("${engine.exe_path()}.icns")) }
     let bold = if sh.font(ui.FACE_USER, "SF Mono", 2) { ui.FACE_USER } else if sh.font(ui.FACE_USER, "Menlo", 3) { ui.FACE_USER } else if !engine.on_mac() && sh.font(ui.FACE_USER, "monospace", 3) { ui.FACE_USER } else { ui.FACE_MONO }
-    let look = Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, widths: label_widths(sh), theme: settings.theme }
+    let look = Look { metrics: measure(sh, if headless { 2.0 } else { scale_of(sh) }), bold, widths: label_widths(sh), theme: settings.theme, colors: settings.theme.colors() }
     let (rows, cols) = grid(look.metrics, w, h)
     if !headless { Desktop.wake(sh.host_handle()) }
     let eng = engine.open<Pane, Shown>(first_pane(look), settings.save_output, rows, cols)?

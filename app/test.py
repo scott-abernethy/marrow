@@ -525,6 +525,8 @@ def settings(r):
     pic = r.d + '/a.png'; shot = f'idle\nwait 50\nshot {pic}\n'; call = json.dumps(dict(hook_event_name='PostToolUse', cwd='/w', tool_name='Bash', tool_use_id='toolu_1', tool_input={'command': 'make'}, tool_response='made'))
     r.drive(shot); yield 'dark without a config file', max(corner(pic)) < 60, True
     r.config('theme = "light"\n'); r.drive(shot); yield 'light when asked', min(corner(pic)) > 200, True
+    themes = r.home + '/.config/marrow/themes'; os.makedirs(themes); open(themes + '/My Own', 'w').write('background = #204060\nforeground = #ffffff\n' + ''.join(f'palette = {i}=#808080\n' for i in range(16)))
+    r.config('theme = "My Own"\n'); r.drive(shot); yield 'a theme from a file', corner(pic), (0x20, 0x40, 0x60)
     r.config('save_output = false\n'); r.tool('hook', stdin=call); r.drive(typed('echo unsaved') + 'key 115 3\n' + typed('echo saved')[5:])
     yield 'save_output = false saves nothing until turned on, from agents either', [x['input'] for x in r.cmds()], ['echo saved']
     f = r.d + '/script'; open(f, 'w').write(typed('echo hidden')); r.config('theme = "light\n'); p = r.tool('drive', f)

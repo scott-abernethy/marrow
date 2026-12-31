@@ -2,8 +2,10 @@ namespace marrow
 
 /// "light save", "dark off problem" and so on.
 priv fn parsed(text: str) -> str {
-    let s = try { settings_from(config.parse_toml_config(text, "c.toml")?, "c.toml") } catch { config.Error { .. } => Settings { problem: "syntax", save_output: false } }
-    "${if s.theme.light { "light" } else { "dark" }} ${if s.save_output { "save" } else { "off" }}${if s.problem.is_empty() { "" } else { " problem" }}"
+    let s = provide { std.sys.MemFs } {
+        try { settings_from(config.parse_toml_config(text, "c.toml")?, "c.toml") } catch { config.Error { .. } => Settings { problem: "syntax", save_output: false } }
+    }
+    "${if s.theme.light() { "light" } else { "dark" }} ${if s.save_output { "save" } else { "off" }}${if s.problem.is_empty() { "" } else { " problem" }}"
 }
 
 test "settings are read from the config file" {
@@ -15,24 +17,65 @@ test "settings are read from the config file" {
 
 test "themes can be chosen by name" {
     assert parsed("theme = \"catppuccin-latte\"") == "light save"
-    let want: Vec<(str, u32)> = [("dark", 0x1E1E2E), ("catppuccin-mocha", 0x1E1E2E), ("catppuccin-macchiato", 0x24273A), ("catppuccin-frappe", 0x303446), ("light", 0xEFF1F5)]
-    for (name, base) in want {
-        let .Some(p) = find_theme(name) else { assert false; return }
-        assert p.base == base
+    assert parsed("theme = \"gruvbox-dark\"") == "dark save"
+    let want: Vec<(str, u32)> = [("dark", 0x1E1E2E), ("light", 0xEFF1F5), ("catppuccin-frappe", 0x303446), ("nord", 0x2E3440), ("monokai", 0x272822)]
+    for (name, bg) in want {
+        let .Some(p) = built_in(name) else { assert false; return }
+        assert p.bg == bg
     }
-    assert find_theme("catppuccin") is .None
+    assert built_in("catppuccin") is .None
 }
 
-priv fn channel(c: u32) -> f64 {
-    let x = (c & 255).to_f64() / 255.0
-    if x <= 0.03928 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+test "each theme is light or dark as its name says" {
+    let light: Vec<str> = ["light", "catppuccin-latte", "alucard", "tokyo-night-day", "gruvbox-light", "solarized-light", "one-light"]
+    for (name, p) in BUILT_IN { assert p.light() == light.contains(name) }
 }
-priv fn luminance(c: u32) -> f64 { 0.2126 * channel(c >> 16) + 0.7152 * channel(c >> 8) + 0.0722 * channel(c) }
 
-test "the light theme's text can be read on the window and on a selected card" {
-    let k = LATTE.colors()
-    for text in [k.ink, k.dim, k.red, k.green, k.blue, k.amber] {
-        for behind in [k.ground, k.raised] { assert (luminance(behind) + 0.05) / (luminance(text) + 0.05) >= 4.5 }
+test "Marrow's own text can be read in every theme, on the window and on a selected card" {
+    for (_, p) in BUILT_IN {
+        let k = p.colors()
+        for text in [k.ink, k.dim, k.red, k.green, k.blue, k.amber] {
+            for behind in [k.ground, k.raised] { assert contrast(text, behind) >= 4.5 }
+        }
+        assert contrast(p.fg, p.behind()) >= 2.5
+    }
+}
+
+/// A theme file with all 16 colours.
+priv fn theme_file(top: str) -> str {
+    let s = top.clone()
+    for i in 0..16 { s.push("palette = $i=#0000${if i < 10 { "0" } else { "" }}$i\n") }
+    s
+}
+
+test "a theme file in Ghostty's format can be read" {
+    let r = read_theme(theme_file("# a comment\nbackground = #FAFAFA\nforeground=102030\ncursor-color = cell-foreground\nselection-background = #abcdef\nfont-size = 12\npalette = 200=#ffffff\n"))
+    let .Ok(p) = r else { assert false; return }
+    assert p.bg == 0xFAFAFA && p.fg == 0x102030 && p.cursor == 0x102030 && p.selection == 0xABCDEF
+    assert p.ansi[0] == 0 && p.ansi[9] == 9 && p.ansi[15] == 0x15
+    assert p.light()
+}
+
+priv fn wrong(text: str) -> str { match read_theme(text) { .Ok(_) => "", .Err(why) => why } }
+
+test "a mistake in a theme file is explained" {
+    assert wrong("") == "the theme has no background"
+    assert wrong(theme_file("background = #000000\n")) == "the theme has no foreground"
+    assert wrong("background = #000000\nforeground = #ffffff\npalette = 0=#000000") == "the theme has no palette colour 1"
+    assert wrong("background = blue").starts_with("background should be a colour")
+    assert wrong("palette = #ffffff").starts_with("palette should be like")
+}
+
+test "a theme file comes before a built-in theme with the same name" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c/themes")?
+        std.sys.write_text("/c/themes/nord", theme_file("background = #123456\nforeground = #ffffff\n"))?
+        std.sys.write_text("/c/themes/My Theme", "nonsense")?
+        assert find_theme("nord", "/c/themes") is .Ok(p) && p.bg == 0x123456
+        assert find_theme("dracula", "/c/themes") is .Ok(d) && d.bg == DRACULA.bg
+        assert find_theme("My Theme", "/c/themes") is .Err(why) && why == "the theme has no background (in /c/themes/My Theme)"
+        assert find_theme("nope", "/c/themes") is .Err(_)
+        assert find_theme("", "/c/themes") is .Err(_)
     }
 }
 

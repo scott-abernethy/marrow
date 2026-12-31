@@ -74,6 +74,20 @@ Goal 3 is never traded away. When the others conflict, the order is: old program
 
 We wanted Marrow to work with the bash, zsh or fish you already use, unless replacing it made Marrow much better. We tried both, and it does. So Marrow has its own shell, [flesh](docs/flesh-shell.md), with a language modelled on fish's, and it is the only one. It reads your aliases and exported variables from your usual shell. Existing scripts still run in the shell they were written for.
 
+## Themes
+
+![The 16 built-in themes, each with its name](docs/themes.png)
+
+To choose one, put its name in `~/.config/marrow/config.toml`, then open a new window:
+
+```toml
+theme = "tokyo-night"
+```
+
+Without that you get `catppuccin-mocha`, which you can also call `dark`. `light` is `catppuccin-latte`.
+
+For any other theme, put a file in `~/.config/marrow/themes` and use its file name. Marrow reads the format Ghostty uses, so [hundreds of published themes](https://github.com/mbadolato/iTerm2-Color-Schemes/tree/master/ghostty) should work as they are. See [themes](docs/themes.md) for how to write your own, and for credits and licences.
+
 ## Documents
 
 | Document | Question it answers |
@@ -91,6 +105,7 @@ We wanted Marrow to work with the bash, zsh or fish you already use, unless repl
 | [Step 1 results](docs/step-1.md) | Can each command have its own terminal? |
 | [Session prototype](docs/session.md) | Can Marrow own the session and keep your shell? Replaced |
 | [A simpler design](docs/own-prompt.md) | Why does Marrow draw its own prompt? The proposal, now built |
+| [Themes](docs/themes.md) | How do I change the colours, or add a theme? |
 | [flesh](docs/flesh-shell.md) | How does a line run, and what can you type? |
 | [Step 2: the first app](docs/step-2.md) | Does treating commands as objects feel better? |
 
@@ -103,5 +118,7 @@ The logo and icon are in [`brand`](brand). Python draws them, so change [`draw.p
 [MIT](LICENSE). The patches in [`patches/blood`](patches/blood) include parts of Blood, which is also under the MIT licence.
 
 ## Thanks
+
+The authors of the [built-in themes](docs/themes.md#credits-and-licences).
 
 [fish](https://github.com/fish-shell/fish-shell), by Axel Liljencrantz and the fish-shell contributors. The language of [flesh](docs/flesh-shell.md) is modelled on fish's, and Marrow asks fish itself for completions if it is installed. Marrow contains no code from fish, which is under the GPL, version 2. The fish project has no part in Marrow and hasn't endorsed it.
