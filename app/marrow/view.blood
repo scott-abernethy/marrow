@@ -271,10 +271,12 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
         app.apart = false
         l.away = !(app.eng.inline || app.eng.cur == app.eng.session.home)
         // Keep the last height until the prompt is whole, so the list doesn't jump.
-        if app.eng.prompt_ready && !l.away { app.prompt_rows = std.num.max(1, app.flesh_rows()) }
         if app.eng.asking() is .Some(_) { l.notice_h = ASK_HEAD }
         l.hint_h = ASK_HEAD
-        l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + 18.0 + l.notice_h + l.hint_h + PROMPT_FOOT
+        let rest = 18.0 + l.notice_h + l.hint_h + PROMPT_FOOT
+        let most = std.num.max(1, (std.f32.max(0.0, app.win_h - BAR - rest) / app.look.metrics.cell_h).to_u64())
+        if app.eng.prompt_ready && !l.away { app.prompt_rows = app.flesh_fit(most) }
+        l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + rest
     }
     l.prompt_h = std.f32.min(l.prompt_h, app.win_h - BAR)
     l.prompt_y = app.win_h - l.prompt_h

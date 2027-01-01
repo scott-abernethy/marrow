@@ -979,6 +979,17 @@ def clicks(r):
         n = len(r.cmds()); r.drive(typed('date +%s') + UP + 'key 101 OWN\nwait 100\n' + 'key 45 OWN\n' * 4 + 'key 43 3\n' * 5 + 'wait 4000\n')
         yield 'Cmd-Plus works with Shift, as it is typed', len(r.cmds()) - n <= 2, True
 
+def scrolls(r):
+    for x in 'abcdefghijkl': open(r.home + '/match-' + x, 'w')
+    # `line` prints the rows in view, how many there are, and the one the cursor is on.
+    long = 'idle\n' + ''.join(f'type echo {i}\nkey 13 2\n' for i in range(1, 61)) + 'type echo mat\nwait 50\n'
+    s = r.drive(long + 'line\nclick 300 66\nwait 50\nline\n' + 'key 63232\n' * 2 + 'wait 50\nline\n' + 'key 63233\n' * 3 + 'wait 50\nline\n')
+    yield 'a line longer than the window shows its end, and scrolls only when the cursor leaves it', s.splitlines(), ['line: 28-61 of 61 at 61', 'line: 28-61 of 61 at 28', 'line: 26-59 of 61 at 26', 'line: 26-59 of 61 at 29']
+    s = r.drive(long + 'size 980 300\nwait 200\nline\nkey 9\nwait 600\nline\nclick 100 230\nwait 50\nline\n')
+    yield 'completions make room for themselves beside it, and can be clicked', s.splitlines(), ['line: 50-61 of 61 at 61', 'line: 58-61 of 61 at 61', 'line: 50-61 of 61 at 61']
+    s = r.drive('idle\ntype echo mat\nkey 9\nwait 600\nsize 420 160\nwait 200\n' + 'key 63233\n' * 12 + 'wait 50\nline\nenter\nwait 50\nenter\nidle\n')
+    yield 'the one picked is in view in a small window too', (s, r.cmds()[-1]['input'].strip()), ('line: 1-1 of 1 at 1\n', 'echo match-l')
+
 def go(t):
     r = Run(); at = time.time()
     try: return t.__name__, list(t(r)), time.time() - at
@@ -987,7 +998,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values, survives, offers, clicks]
+tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values, survives, offers, clicks, scrolls]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

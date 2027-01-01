@@ -18,6 +18,7 @@
 ///     palette             print the rows of the command list: # is a title, > is picked, - can't be used now
 ///     found               print how many results a search has, and for each card on screen its matches and how many are in view
 ///     notice              print what the line over the input area says about a question
+///     line                print which rows of the line being typed are in view, how many it has, and the cursor's
 ///     box                 print how many rows of a question the input area shows, and how tall it is
 ///     animate             let the icons of running commands move, which they otherwise don't here
 ///     badges              print the state that each card in view shows
@@ -113,6 +114,9 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         std.os.print("notice: $name|$what\n") ?? ()
     } else if verb == "box" {
         std.os.print("box: ${app.layout.ask_rows} ${app.layout.prompt_h.to_u64()}\n") ?? ()
+    } else if verb == "line" {
+        let (row, all) = app.flesh_row()
+        std.os.print("line: ${app.edit.top + 1}-${app.edit.top + app.edit.shown} of $all at ${row + 1}\n") ?? ()
     } else if verb == "found" {
         let said = "found: ${app.count_text()}"
         for s in app.spots() { said = "$said|${app.eng.cmds[s.ix].card.marks.len()}/${app.marks_shown(s.ix).len()}" }

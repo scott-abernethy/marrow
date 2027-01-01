@@ -24,6 +24,10 @@ pub struct Edit {
     /// and what had been typed before.
     back: Option<str> = .None
     draft: str = ""
+    /// What is in view: the first row of the line, how many of its rows, and how many choices under them.
+    top: u64 = 0
+    shown: u64 = 1
+    offered: u64 = 0
 }
 
 /// Deals with keys that arrived as bytes, and with helpers. Called each time round the loop, before the engine's turn.
@@ -333,12 +337,14 @@ fn App.flesh_point(mut app: App, x: f32, y: f32, extend: bool) -> bool {
     if !extend && (y < app.layout.prompt_y + app.layout.notice_h || y >= app.win_h - app.layout.hint_h - PROMPT_FOOT) { return false }
     let row = std.f32.max(0.0, (y - top) / m.cell_h).to_u64()
     let rows = core.rows_of(app.edit.line.text, FIRST, app.eng.cols)
-    if !extend && row >= rows.len() && app.edit.choices.len() > 0 {
-        let n = app.flesh_top() + row - rows.len()
+    if !extend && row >= app.edit.shown && app.edit.choices.len() > 0 {
+        let n = app.flesh_top() + row - app.edit.shown
         // Under the last one shown is a little room that belongs to none of them.
-        if row - rows.len() < MAX_CHOICES && n < app.edit.choices.len() { app.flesh_choose(app.edit.choices[n].text.clone(), true) }
+        if row - app.edit.shown < app.edit.offered && n < app.edit.choices.len() { app.flesh_choose(app.edit.choices[n].text.clone(), true) }
         return true
     }
+    // Selecting past the rows in view goes on to the next one, which brings it into view.
+    row = if extend && y < top { app.edit.top.saturating_sub(1) } else { app.edit.top + std.num.min(row, if extend { app.edit.shown } else { app.edit.shown - 1 }) }
     let r = rows[std.num.min(rows.len() - 1, row)]
     app.edit.line.move_to(core.at_column(app.edit.line.text, r, (std.f32.max(0.0, x - m.pad_x) / m.cell_w + 0.5).to_u64()), extend)
     app.flesh_moved()
@@ -422,7 +428,7 @@ priv fn App.flesh_helpers(mut app: App) needs { engine.Native, std.sys.Fs } {
 // Drawing
 
 /// The first of the choices in view.
-priv fn App.flesh_top(app: App) -> u64 { if app.edit.pick is .Some(p) { p.saturating_sub(MAX_CHOICES - 1) } else { 0 } }
+priv fn App.flesh_top(app: App) -> u64 { if app.edit.pick is .Some(p) { (p + 1).saturating_sub(app.edit.offered) } else { 0 } }
 
 priv fn App.flesh_shown(app: App) -> (str, u64) {
     let l = app.edit.line
@@ -430,10 +436,24 @@ priv fn App.flesh_shown(app: App) -> (str, u64) {
     ("${l.text[0..l.start()]}${app.edit.composing}${l.text[l.end()..l.text.len()]}", l.start() + app.edit.composing.len())
 }
 
-/// Rows the prompt needs.
-fn App.flesh_rows(app: App) -> u64 {
-    let (text, _) = app.flesh_shown()
-    std.num.min(app.eng.rows, core.rows_of(text, FIRST, app.eng.cols).len() + std.num.min(MAX_CHOICES, app.edit.choices.len()))
+/// Works out which rows of the line to show if there is room for `most`, and returns how many rows the prompt
+/// needs. The one with the cursor is always in view, and the others move only when they have to.
+fn App.flesh_fit(mut app: App, most: u64) -> u64 {
+    let (text, at) = app.flesh_shown()
+    let rows = core.rows_of(text, FIRST, app.eng.cols)
+    app.edit.offered = std.num.min(most.saturating_sub(1), std.num.min(MAX_CHOICES, app.edit.choices.len()))
+    app.edit.shown = std.num.min(rows.len(), std.num.max(1, most.saturating_sub(app.edit.offered)))
+    let row = core.row_at(rows, at)
+    let top = std.num.min(app.edit.top, rows.len() - app.edit.shown)
+    app.edit.top = std.num.min(row, std.num.max(top, (row + 1).saturating_sub(app.edit.shown)))
+    app.edit.shown + app.edit.offered
+}
+
+/// Which row of the line the cursor is on, and how many there are.
+fn App.flesh_row(app: App) -> (u64, u64) {
+    let (text, at) = app.flesh_shown()
+    let rows = core.rows_of(text, FIRST, app.eng.cols)
+    (core.row_at(rows, at), rows.len())
 }
 
 /// Where a position on a row is drawn.
@@ -449,10 +469,16 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
     let rows = core.rows_of(text, FIRST, app.eng.cols)
     let y0 = m.pad_y
     v.stack("flesh", ui.Box { h: .Fill }) { mut v =>
-        put(mut v, "❯", m.pad_x, y0, m.cell_w * 2.0, m.cell_h, if app.eng.session.last == 0 { k.blue } else { k.red }, font.pt, font.plain)
-        for i in 0..rows.len() {
+        if f.top == 0 { put(mut v, "❯", m.pad_x, y0, m.cell_w * 2.0, m.cell_h, if app.eng.session.last == 0 { k.blue } else { k.red }, font.pt, font.plain) }
+        // Which part of the line this is, if it doesn't all fit.
+        if f.shown < rows.len() {
+            let track = f.shown.to_f32() * m.cell_h
+            let h = std.f32.max(8.0, track * f.shown.to_f32() / rows.len().to_f32())
+            fill(mut v, app.win_w - 13.0, y0 + (track - h) * f.top.to_f32() / (rows.len() - f.shown).to_f32(), 3.0, h, k.dim, 1.5)
+        }
+        for i in f.top..std.num.min(rows.len(), f.top + f.shown) {
             let r = rows[i]
-            let y = y0 + i.to_f32() * m.cell_h
+            let y = y0 + (i - f.top).to_f32() * m.cell_h
             if f.composing.is_empty() && f.line.start() < f.line.end() {
                 let from = std.num.max(r.from, f.line.start())
                 let to = std.num.min(r.to, f.line.end())
@@ -462,7 +488,7 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
         }
         let row = core.row_at(rows, at)
         let x = column_x(m, text, rows[row], at)
-        let y = y0 + row.to_f32() * m.cell_h
+        let y = y0 + row.saturating_sub(f.top).to_f32() * m.cell_h
         if !f.composing.is_empty() { fill(mut v, column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), y + m.cell_h - 2.0, x - column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), 1.0, k.ink, 0.0) }
         if !f.ghost.is_empty() && f.composing.is_empty() {
             let room = app.eng.cols - std.num.min(app.eng.cols, rows[row].col + core.width(text[rows[row].from..at]))
@@ -470,13 +496,13 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
         }
         if app.eng.cur == app.eng.session.home && !app.in_field() { fill(mut v, x - 0.5, y + 1.0, 2.0, m.cell_h - 2.0, k.ink, 0.0) }
         let top = app.flesh_top()
-        for n in 0..std.num.min(MAX_CHOICES, f.choices.len()) {
+        for n in 0..std.num.min(f.offered, f.choices.len()) {
             let c = f.choices[top + n]
-            let y = y0 + (rows.len() + n).to_f32() * m.cell_h
+            let y = y0 + (f.shown + n).to_f32() * m.cell_h
             if f.pick == .Some(top + n) { fill(mut v, m.pad_x - 4.0, y, app.win_w - m.pad_x * 2.0 + 8.0, m.cell_h, k.line, 3.0) }
             let half = std.num.max(10, app.eng.cols / 2)
             put(mut v, fit(c.text, half - 2), m.pad_x, y, app.win_w, m.cell_h, k.ink, font.pt, font.plain)
-            let more = if n + 1 == MAX_CHOICES && top + n + 1 < f.choices.len() { "and ${f.choices.len() - top - n - 1} more" } else { c.note.clone() }
+            let more = if n + 1 == f.offered && top + n + 1 < f.choices.len() { "and ${f.choices.len() - top - n - 1} more" } else { c.note.clone() }
             put(mut v, fit(more, app.eng.cols - half), m.pad_x + half.to_f32() * m.cell_w, y, app.win_w, m.cell_h, k.dim, font.pt, font.plain)
         }
     }
