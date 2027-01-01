@@ -227,7 +227,8 @@ fn App.has_more(app: App, c: u64) -> bool {
     // A running command's lines aren't counted until it ends.
     let lines = r.lines
     if app.eng.run_at(r.id) is .Some(i) && app.eng.terms[i].pane.get_view(0) is .Some(p) { lines = if p.ui.term.scrollback_len() > 0 { app.eng.rows } else { used_rows(p, true) } }
-    app.is_long(c) || (app.shows_git(c) is .None && lines > (if r.source == .Agent { 0 } else { CLOSED_ROWS }))
+    if app.git_rows(c) is .Some(n) { lines = n }
+    app.is_long(c) || (lines > if r.source == .Agent { 0 } else { CLOSED_ROWS })
 }
 
 /// True if a card shows all it can. The last command's does, and closes when it is no longer the last,

@@ -6,6 +6,7 @@
 ///     key 63232 1         press a key code with modifiers (1 is Cmd, or Ctrl on Linux; 2 is Shift)
 ///     click 100 60        press and release at a point
 ///     move 100 60         move the pointer to a point; -1 -1 is outside the window
+///     wheel 400 300 -60   turn the wheel at a point, by points; less than 0 is down
 ///     scroll 120          scroll up by points
 ///     close               ask to close the window, as its red button does
 ///     size 700 400        resize the window, in points
@@ -19,6 +20,7 @@
 ///     found               print how many results a search has, and for each card on screen its matches and how many are in view
 ///     notice              print what the line over the input area says about a question
 ///     line                print which rows of the line being typed are in view, how many it has, and the cursor's
+///     notes               print what the heading of each card in view says about it
 ///     box                 print how many rows of a question the input area shows, and how tall it is
 ///     animate             let the icons of running commands move, which they otherwise don't here
 ///     badges              print the state that each card in view shows
@@ -93,6 +95,9 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_UP, ..at }, "", now)
     } else if verb == "move" && nums.len() == 2 {
         app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, a: nums[0].to_i32() * 16, b: nums[1].to_i32() * 16, ..ev }, "", now)
+    } else if verb == "wheel" && nums.len() == 3 {
+        app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, a: nums[0].to_i32() * 16, b: nums[1].to_i32() * 16, ..ev }, "", now)
+        app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: ui.engine.WHEEL_PRECISE, b: nums[2].to_i32() * 16, ..ev }, "", now)
     } else if verb == "scroll" {
         app.up = std.f32.max(0.0, app.up + nums[0].to_f32())
         app.eng.dirty = true
@@ -131,6 +136,8 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         let rows = app.palette_rows()
         let at = if app.palette is .Some(p) { p.pick } else { 0 }
         for i in 0..rows.len() { std.os.print("${if rows[i].title { "#" } else if i == at { ">" } else if rows[i].on { "+" } else { "-" }} ${rows[i].label}|${if rows[i].key.is_empty() { "" } else { own_key(rows[i].key, rows[i].shift) }}\n") ?? () }
+    } else if verb == "notes" {
+        for s in app.spots() { std.os.print("notes: ${app.status_text(s.ix).0}\n") ?? () }
     } else if verb == "badges" {
         let said = "badges:"
         for s in app.spots() { said = "$said ${"${app.badge(s.ix)}".replace("Badge.", "")}" }

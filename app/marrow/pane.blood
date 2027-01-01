@@ -17,6 +17,8 @@ pub struct Shown {
     /// Show the ordinary output even if an adapter understands it.
     plain: bool = false
     git: Option<core.GitStatus> = .None
+    /// How far its list of files is scrolled while the card is open, in points.
+    down: f32 = 0.0
     /// The last search that looked at this card, whether it has the words, and whether that took its output.
     sought: u64 = 0
     hit: bool = false
@@ -35,6 +37,10 @@ impl engine.Card for Shown {
     fn again(c: Shown) -> Shown { Shown { open: c.open, plain: c.plain } }
     fn restarted(mut c: Shown) { c.when = "" }
 }
+
+/// True if the card shows what an adapter made of `git status`. A match is in the ordinary output, so then that
+/// is what has to be shown.
+fn Shown.formatted(s: Shown) -> bool { s.git is .Some(_) && !s.plain && s.marks.is_empty() }
 
 /// An empty one, which every other is made like.
 fn first_pane(look: Look) -> Pane { new_pane(1, 1, look.theme.light(), look.theme.terminal(), look.metrics, look.faces) }

@@ -87,10 +87,9 @@ fn App.cap(app: App, c: u64) -> u64 {
     std.num.max(CLOSED_ROWS, (std.f32.max(0.0, room) / m.cell_h).to_u64())
 }
 
-fn App.shows_git(app: App, c: u64) -> Option<u64> {
-    // A match is in the ordinary output, so that is what has to be shown.
-    if app.eng.cmds[c].card.plain || !app.eng.cmds[c].card.marks.is_empty() { return .None }
-    if app.eng.cmds[c].card.git is .Some(g) { .Some(std.num.max(1, g.changes.len()) + 1) } else { .None }
+/// The rows that a formatted `git status` has, if that is what a card shows: its branch, and then its files.
+fn App.git_rows(app: App, c: u64) -> Option<u64> {
+    if app.eng.cmds[c].card.formatted() && app.eng.cmds[c].card.git is .Some(g) { .Some(std.num.max(1, g.changes.len()) + 1) } else { .None }
 }
 
 /// The last rows of a command that has the input area are shown there, and not in its card, if its card is
@@ -126,8 +125,8 @@ fn App.body_h(app: App, c: u64, live: Option<u64>) -> f32 {
         n
     } else if app.folded(c) {
         0
-    } else if app.shows_git(c) is .Some(n) {
-        n
+    } else if app.git_rows(c) is .Some(n) {
+        std.num.min(app.cap(c), n)
     } else {
         std.num.min(app.cap(c), app.eng.cmds[c].rec.lines)
     }
@@ -725,8 +724,9 @@ priv fn draw_card(app: App, s: Spot, live: bool, last: bool, mut v: ui.View<u8>)
                     if app.eng.live() is .Some(i) && app.eng.terms[i].pane.get_view(0) is .Some(p) { draw_pane(app, p, mut v) }
                 } else if app.eng.run_at(c.rec.id) is .Some(r) {
                     if app.eng.terms[r].pane.get_view(0) is .Some(p) { draw_run(app, p, app.run_rows(s.ix) ?? 0, app.asked_rows(r), mut v) }
-                } else if app.shows_git(s.ix) is .Some(_) {
-                    if c.card.git is .Some(g) { draw_git(g, m, app.look.faces, k, mut v) }
+                } else if c.card.formatted() && c.card.git is .Some(g) {
+                    draw_git(g, seen_files(c.card, g, app.cap(s.ix), app.is_open(s.ix), m.cell_h), m, app.look.faces, k, mut v)
+                    if app.is_open(s.ix) { draw_git_thumb(g, seen_files(c.card, g, app.cap(s.ix), true, m.cell_h), app.win_w, body, m, k, mut v) }
                 } else if c.view.get_view(0) is .Some(p) {
                     let shown = std.num.min(app.cap(s.ix), c.rec.lines)
                     for e in c.changed {
@@ -874,7 +874,6 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     let k = app.colors()
     let c = app.eng.cmds[ix]
     let r = c.rec
-    let busy = if app.eng.run_of(engine.root_of(r)) is .Some(i) { !app.eng.terms[i].watch } else { false }
     let x: f32 = app.look.metrics.pad_x
     let badge = app.badge(ix)
     let color = if badge == .Queued || badge == .NotRun { k.dim } else { k.ink }
@@ -890,7 +889,7 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
     // Room is kept for the buttons and the time even when they are hidden, so the command doesn't change
     // under the pointer.
     let buttons = if row.is_empty() { 0.0 } else { app.win_w - row[0].2 + 10.0 }
-    let (notes, time) = status_text(app, c, app.is_open(ix), live, busy)
+    let (notes, time) = app.status_text(ix)
     let full = if notes.is_empty() || time.is_empty() { "$notes$time" } else { "$notes · $time" }
     let status_w = full.len().to_f32() * 6.4 + 28.0
     if buttons > 0.0 && app.win_w - x - buttons - status_w < MIN_INPUT_W { status_w = 0.0 }
@@ -1064,8 +1063,12 @@ priv fn every_text(s: u64) -> str { if s < 60 { "every ${s} s" } else { "every $
 fn for_text(s: u64) -> str { if s == 0 { "" } else if s < 60 { "$s s" } else if s >= 120 { "${s / 60}m" } else { core.duration(s.to_i64() * 1000) } }
 
 /// What is always worth saying about a command, and then how long it took and when it ran.
-priv fn status_text(app: App, c: engine.Cmd<Pane, Shown>, open: bool, live: bool, busy: bool) -> (str, str) {
+fn App.status_text(app: App, ix: u64) -> (str, str) {
+    let c = app.eng.cmds[ix]
     let r = c.rec
+    let open = app.is_open(ix)
+    let live = app.eng.live_cmd() == .Some(ix)
+    let busy = if app.eng.run_of(engine.root_of(r)) is .Some(i) { !app.eng.terms[i].watch } else { false }
     if app.eng.run_at(r.id) is .Some(i) {
         if app.eng.terms[i].fd == app.eng.cur { return ("typing here", for_text(app.seconds(i))) }
         if app.eng.terms[i].asking { return ("needs an answer", for_text(app.seconds(i))) }
@@ -1089,8 +1092,11 @@ priv fn status_text(app: App, c: engine.Cmd<Pane, Shown>, open: bool, live: bool
     if c.card.marks.len() > 0 && !open && r.lines > CLOSED_ROWS && c.view.get_view(0) is .Some(p) {
         let (from, to, all) = seen_lines(p)
         notes.push("lines $from–$to of $all")
-    } else if r.source == .You && c.card.git is .None && !open && r.lines > CLOSED_ROWS { notes.push("last ${CLOSED_ROWS} of ${r.lines} lines") }
-    if open && c.card.git is .None && c.view.get_view(0) is .Some(p) && p.ui.term.scrollback_len() > 0 {
+    } else if c.card.formatted() && c.card.git is .Some(g) {
+        let (from, to) = seen_files(c.card, g, app.cap(ix), open, app.look.metrics.cell_h)
+        if to - from < g.changes.len() { notes.push(if open { "files ${from + 1}–$to of ${g.changes.len()}" } else { "first $to of ${g.changes.len()} files" }) }
+    } else if r.source == .You && !open && r.lines > CLOSED_ROWS { notes.push("last ${CLOSED_ROWS} of ${r.lines} lines") }
+    if open && !c.card.formatted() && c.view.get_view(0) is .Some(p) && p.ui.term.scrollback_len() > 0 {
         let (from, to, all) = seen_lines(p)
         notes.push("lines $from–$to of $all")
     }
@@ -1103,13 +1109,33 @@ priv fn status_text(app: App, c: engine.Cmd<Pane, Shown>, open: bool, live: bool
     (said, "${core.duration(r.ended_ms - r.started_ms)} · ${c.card.when}")
 }
 
-priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, font: Faces, k: Colors, mut v: ui.View<u8>) {
+/// Which files of a formatted `git status` are in view, if its card has room for `rows`: the first, and the
+/// one after the last. Its branch is always there.
+priv fn seen_files(c: Shown, g: core.GitStatus, rows: u64, open: bool, cell_h: f32) -> (u64, u64) {
+    let n = g.changes.len()
+    let fits = std.num.min(n, rows.saturating_sub(1))
+    let from = if open { std.num.min(n - fits, (c.down / cell_h + 0.5).to_u64()) } else { 0 }
+    (from, from + fits)
+}
+
+/// Shows how far through the files you are, if they don't all fit.
+priv fn draw_git_thumb(g: core.GitStatus, seen: (u64, u64), win_w: f32, body: f32, m: ui.terminal.CellMetrics, k: Colors, mut v: ui.View<u8>) {
+    let (from, to) = seen
+    let n = g.changes.len()
+    if to - from >= n { return }
+    let top = m.pad_y + m.cell_h
+    let track = body - top - 4.0
+    let h = std.f32.max(16.0, track * (to - from).to_f32() / n.to_f32())
+    fill(mut v, win_w - 11.0, top + (track - h) * from.to_f32() / (n - (to - from)).to_f32(), 3.0, h, k.dim, 1.5)
+}
+
+priv fn draw_git(g: core.GitStatus, seen: (u64, u64), m: ui.terminal.CellMetrics, font: Faces, k: Colors, mut v: ui.View<u8>) {
     v.stack("git", ui.Box { h: .Fill }) { mut v =>
         let y = m.pad_y
         put(mut v, g.branch, m.pad_x, y, 300.0, m.cell_h, k.blue, font.pt, font.plain)
         put(mut v, g.note, m.pad_x + (core.width(g.branch) + 2).to_f32() * m.cell_w, y, 700.0, m.cell_h, k.dim, 12.0, ui.FACE_REGULAR)
         if g.changes.len() == 0 { put(mut v, "Nothing to commit", m.pad_x, y + m.cell_h, 300.0, m.cell_h, k.dim, 12.5, ui.FACE_REGULAR) }
-        for c in g.changes {
+        for c in g.changes[seen.0..seen.1] {
             y += m.cell_h
             let (word, color) = match c.group {
                 .Staged => ("staged", k.green)

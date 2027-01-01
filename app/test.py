@@ -990,6 +990,19 @@ def scrolls(r):
     s = r.drive('idle\ntype echo mat\nkey 9\nwait 600\nsize 420 160\nwait 200\n' + 'key 63233\n' * 12 + 'wait 50\nline\nenter\nwait 50\nenter\nidle\n')
     yield 'the one picked is in view in a small window too', (s, r.cmds()[-1]['input'].strip()), ('line: 1-1 of 1 at 1\n', 'echo match-l')
 
+def statuses(r):
+    git(r.home)
+    for i in range(300): open(f'{r.home}/f{i:03}.txt', 'w')
+    look = 'wait 100\nopen\nnotes\n'
+    s = r.drive(typed('git status') + look + 'wheel 400 300 -60\n' + look[:9] + 'notes\nwheel 400 300 -9000\n' + look[:9] + 'notes\nkey 111 OWN\n' + look + typed('true')[5:] + look).splitlines()
+    seen, all = s[1].split()[2].split('–')[1], s[1].split()[-1]
+    yield 'a formatted git status that is open fits in the window', (s[:2], int(seen) < 40 < 300 <= int(all)), (['open: open', f'notes: files 1–{seen} of {all}'], True)
+    yield 'and scrolls', [s[2].split()[2].split('–')[0], s[3].split()[2].split('–')[1]], ['4', all]
+    yield 'it can be closed', s[4:6], ['open: closed', f'notes: first 11 of {all} files']
+    yield 'and closes when it is no longer the last', s[6:8], ['open: closed open', f'notes: first 11 of {all} files']
+    s = r.drive('size 980 300\nidle\nwheel 400 120 -50\nwait 50\nwheel 400 120 60\nwait 50\nopen\n')
+    yield 'a closed one leaves the wheel to the list', s, 'open: closed open\n'
+
 def go(t):
     r = Run(); at = time.time()
     try: return t.__name__, list(t(r)), time.time() - at
@@ -998,7 +1011,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values, survives, offers, clicks, scrolls]
+tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values, survives, offers, clicks, scrolls, statuses]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

@@ -703,7 +703,7 @@ priv fn App.press(mut app: App, mut input: Input, s: Spot, now: u64) needs { eng
         return
     }
     app.eng.selected = id.clone()
-    if app.shows_git(c) is .None { input.drag = .Some(id) }
+    if app.git_rows(c) is .None { input.drag = .Some(id) }
 }
 
 /// One notch of a mouse wheel is 40 points on a Mac, and since Blood 0.0.28, 120 on Linux. `ui.terminal`
@@ -721,8 +721,18 @@ priv fn App.wheel(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now: 
         }
         return
     }
+    let dy = ev.b.to_f32() / 16.0
+    if !ui.engine.wheel_precise(ev.mods) { dy *= 3.0 }
     // An opened card scrolls its own output until it reaches an end; then the list moves.
-    if app.hit(input.y) is .Some(s) && app.is_open(s.ix) && app.eng.cmds[s.ix].view.len() > 0 {
+    if app.hit(input.y) is .Some(s) && app.is_open(s.ix) && app.git_rows(s.ix) is .Some(n) {
+        let before = app.eng.cmds[s.ix].card.down
+        let most = (n - std.num.min(n, app.cap(s.ix))).to_f32() * m.cell_h
+        app.eng.cmds[s.ix].card.down = std.f32.max(0.0, std.f32.min(most, before - dy))
+        if app.eng.cmds[s.ix].card.down != before {
+            app.eng.dirty = true
+            return
+        }
+    } else if app.hit(input.y) is .Some(s) && app.is_open(s.ix) && app.eng.cmds[s.ix].view.len() > 0 {
         let before = app.eng.cmds[s.ix].view[0].ui.term.viewport_offset()
         let ignored: Vec<ui.terminal.PaneAction> = []
         let size = app.eng.cmds[s.ix].view[0].ui.term.size()
@@ -735,8 +745,7 @@ priv fn App.wheel(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now: 
             return
         }
     }
-    let dy = ev.b.to_f32() / 16.0
-    app.up = std.f32.max(0.0, app.up + if ui.engine.wheel_precise(ev.mods) { dy } else { dy * 3.0 })
+    app.up = std.f32.max(0.0, app.up + dy)
     app.eng.dirty = true
 }
 
