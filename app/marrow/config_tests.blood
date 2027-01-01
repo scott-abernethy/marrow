@@ -96,6 +96,10 @@ test "long commands and folders are cut to fit" {
     assert wrap("a\n\nb", 9, 5) == ["a", "", "b"]
     assert wrap("héé héé", 4, 5) == ["héé ", "héé"]
     assert wrap("one\ntwo\nthree", 9, 2) == ["one", "two…"]
+    assert wrap("aaaaaaaaaa", 5, 1) == ["aaaa…"]
+    // Breaking a line looks back from the middle of a word, which may not be ASCII.
+    assert wrap("ab éééééé", 5, 5) == ["ab éé", "éééé"]
+    assert wrap("abcd éé 日本", 7, 5) == ["abcd ", "éé 日本"]
     assert core.short_dir("/u/me", "/u/me", 40) == "~"
     assert core.short_dir("/u/me/a/b", "/u/me", 40) == "~/a/b"
     assert core.short_dir("/u/meow", "/u/me", 40) == "/u/meow"

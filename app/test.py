@@ -952,6 +952,33 @@ def odd_values(r):
     os.makedirs(r.home + '/real/sub'); p = subprocess.run([BIN, 'flesh', '-c', 'cd sub; pwd'], cwd=r.home + '/real', env=r.env | {'PWD': '/usr'}, capture_output=True, text=True)
     yield 'a script starts where it is, whatever $PWD says', p.stdout, r.home + '/real/sub\n'
 
+def survives(r):
+    # Each of these used to end Marrow, and everything running in it.
+    s = r.drive(typed('echo a', 'echo b', 'echo c') + 'key 63232\n' + (UP + 'key 127 OWN\nwait 50\n') * 2 + 'key 63232\nenter\nidle\n')
+    yield 'Up still works after earlier lines are deleted', [x['input'] for x in r.cmds()], ['echo a', 'echo a']
+    s = r.drive('size 420 400\n' + typed('echo ' + 'é' * 60 + ' ' + 'a' * 300 + 'é b' * 40) + 'wait 100\nopen\n')
+    yield 'a long command with accents can be shown', s.split()[-1], 'open'
+    s = r.drive('idle\n' + UP + 'key 127 OWN\nwait 50\nsize 150 300\nwait 200\nframes\n')
+    yield 'so can the offer to undo in a very narrow window', s.startswith('frames'), True
+
+def offers(r):
+    for x in 'abcdefghijkl': open(r.home + '/match-' + x, 'w')
+    tab = 'idle\ntype echo mat\nkey 9\nwait 600\n'
+    # There are 8 choices in view, and a strip under the last that is part of the prompt's box.
+    r.drive(tab + 'click 100 644\nwait 50\nenter\nidle\n'); yield 'a click under the choices takes none of them', r.cmds()[-1]['input'], 'echo match-'
+    r.drive(tab + 'key 9\nclick 32 500\nwait 50\nenter\nidle\n'); yield 'moving the cursor by clicking puts the choices away', r.cmds()[-1]['input'], 'echo match-'
+    shot = lambda more: (r.drive(f'idle\nwait 50\nkey 107 OWN\nwait 50\n{more}key 27\nwait 100\nshot {r.d}/p.png\n'), open(r.d + '/p.png', 'rb').read())[1]
+    yield 'text being composed in the list of commands is not left at the prompt', shot('compose ni\nwait 50\n') == shot(''), True
+
+def clicks(r):
+    s = r.drive(lines('sleep 30') + 'prompt\n' + lines('echo later') + UP * 2 + 'wait 200\nselected\nclick 100 660\nwait 400\nselected\nbadges\n')
+    yield 'a click that goes back to the prompt runs nothing that is queued', s.splitlines(), ['selected: sleep 30', 'selected: nothing', 'badges: Running Queued']
+    s = r.drive(typed('seq 40') + 'key 102 OWN\ntype seq\nwait 100\nopen\n' + UP + 'key 111 OWN\nwait 100\nopen\nkey 111 OWN\nwait 100\nopen\n')
+    yield 'the last command can be expanded in a search', [x.split()[-1] for x in s.splitlines()], ['closed', 'open', 'closed']
+    if OWN == 1:
+        n = len(r.cmds()); r.drive(typed('date +%s') + UP + 'key 101 OWN\nwait 100\n' + 'key 45 OWN\n' * 4 + 'key 43 3\n' * 5 + 'wait 4000\n')
+        yield 'Cmd-Plus works with Shift, as it is typed', len(r.cmds()) - n <= 2, True
+
 def go(t):
     r = Run(); at = time.time()
     try: return t.__name__, list(t(r)), time.time() - at
@@ -960,7 +987,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values]
+tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values, survives, offers, clicks]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

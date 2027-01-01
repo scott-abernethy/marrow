@@ -34,13 +34,13 @@ priv const MENU_PAD: f32 = 5.0
 priv const HEAD_ROOM: f32 = 500.0
 const CLOSED_ROWS: u64 = 12
 const ACTION_W: f32 = 58.0
-/// The least room to leave for a command before giving up on showing its time beside the buttons.
 /// On each side of a card's button, so that they are all the same distance apart.
 priv const BUTTON_PAD: f32 = 9.0
 /// The dots that stand for More.
 priv const DOTS_W: f32 = 15.0
 /// Everything a card's button can say.
 const LABELS: [str; 13] = ["Background", "Run now", "Re-run", "Stop", "Resume", "Type here", "Answer", "Back to prompt", "Copy", "Expand", "Collapse", "More", "Delete"]
+/// The least room to leave for a command before giving up on showing its time beside the buttons.
 priv const MIN_INPUT_W: f32 = 160.0
 
 /// A card in view. `y` is measured from the top of the window.
@@ -208,11 +208,12 @@ fn wrap(s: str, chars: u64, most: u64) -> Vec<str> {
             if to < l.len() {
                 // Break after a space, unless that would leave most of the line empty.
                 let sp = to
-                while sp > from && l[sp - 1..sp] != " " && l.is_char_boundary(sp - 1) && sp > from + (to - from) / 2 { sp -= 1 }
+                while l.byte(sp - 1) != 32 && sp > from + (to - from) / 2 { sp -= 1 }
                 if sp > from + (to - from) / 2 { to = sp }
             }
             if out.len() == most {
-                out[most - 1] = "${fit(out[most - 1], chars - 1)}…"
+                let end = out[most - 1].clone()
+                out[most - 1] = if core.length(end) < chars { "$end…" } else { fit(end, chars) }
                 return out
             }
             out.push(l[from..to].clone())
@@ -248,6 +249,12 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
     let l = Layout { order: app.eng.order }
     if app.eng.live() is .Some(i) && app.eng.terms[i].pane.get_view(0) is .Some(p) {
         l.full = !app.in_field() && !app.eng.inline && p.ui.term.is_alt_screen() && app.eng.terms[i].phase == .Running
+    }
+    let today = day_of(engine.now_ms())
+    if today != app.day {
+        // What was "14:02" is "Yesterday 14:02" now.
+        app.day = today
+        for i in 0..app.eng.cmds.len() { app.eng.cmds[i].card.when = "" }
     }
     let order = app.order(live)
     if !l.full && app.eng.asker() is .Some(i) {
@@ -295,13 +302,18 @@ priv fn App.show_card(mut app: App, c: u64, live: Option<u64>) needs { std.sys.F
     app.mark(c)
 }
 
+/// The day that a time falls on here, counted from some fixed one.
+priv fn day_of(ms: i64) -> i64 needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: ms * 1_000_000 }
+    std.time.days_from_civil(std.time.at_offset(t, std.sys.Clock.zone_offset(t) ?? 0).date)
+}
+
 /// "14:02", "Yesterday 14:02" or "12 Dec 14:02".
 fn when_text(ms: i64, now: i64) -> str needs { std.sys.Clock } {
     let zone = std.sys.Clock.zone_offset(std.time.Timestamp { ns: ms * 1_000_000 }) ?? 0
     let t = std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, zone)
-    let n = std.time.at_offset(std.time.Timestamp { ns: now * 1_000_000 }, zone)
     let clock = std.time.format_time(t.time)[0..5].clone()
-    let days = std.time.days_from_civil(n.date) - std.time.days_from_civil(t.date)
+    let days = day_of(now) - std.time.days_from_civil(t.date)
     if days == 0 { return clock }
     if days == 1 { return "Yesterday ${clock}" }
     "${t.date.day.to_u64()} ${std.time.month_short(t.date.month)} ${clock}"
@@ -435,7 +447,8 @@ priv fn draw_bar(app: App, mut v: ui.View<u8>) {
         if app.leaving {
             draw_leaving(app, mut v)
         } else if app.query is .None && app.eng.deleted is .Some(d) {
-            let room = app.win_w - BUTTONS_W - ACTION_W - 14.0
+            // A tiling window manager can make the window narrower than it asks to be.
+            let room = std.f32.max(70.0, app.win_w - BUTTONS_W - ACTION_W - 14.0)
             let keys = if room > 400.0 { " · ${if engine.on_mac() { "Cmd-Z" } else { "Ctrl-Shift-Z" }} brings it back" } else { "" }
             put(mut v, "Deleted ${fit(d.input, (room / 7.0).to_u64() - std.num.min(keys.len() + 9, (room / 7.0).to_u64() - 9))}$keys", BUTTONS_W, 0.0, room, BAR, k.ink, 12.0, ui.FACE_REGULAR)
             put(mut v, "Undo", action_x(app.win_w, 1, 0), 0.0, ACTION_W, BAR, k.blue, 12.0, ui.FACE_MEDIUM)
@@ -1092,7 +1105,7 @@ priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, font: Faces, k: 
     v.stack("git", ui.Box { h: .Fill }) { mut v =>
         let y = m.pad_y
         put(mut v, g.branch, m.pad_x, y, 300.0, m.cell_h, k.blue, font.pt, font.plain)
-        put(mut v, g.note, m.pad_x + (g.branch.len() + 2).to_f32() * m.cell_w, y, 700.0, m.cell_h, k.dim, 12.0, ui.FACE_REGULAR)
+        put(mut v, g.note, m.pad_x + (core.width(g.branch) + 2).to_f32() * m.cell_w, y, 700.0, m.cell_h, k.dim, 12.0, ui.FACE_REGULAR)
         if g.changes.len() == 0 { put(mut v, "Nothing to commit", m.pad_x, y + m.cell_h, 300.0, m.cell_h, k.dim, 12.5, ui.FACE_REGULAR) }
         for c in g.changes {
             y += m.cell_h
@@ -1104,7 +1117,7 @@ priv fn draw_git(g: core.GitStatus, m: ui.terminal.CellMetrics, font: Faces, k: 
             }
             put(mut v, word, m.pad_x, y, 76.0, m.cell_h, color, 12.0, ui.FACE_REGULAR)
             put(mut v, c.path, m.pad_x + 80.0, y, 900.0, m.cell_h, k.ink, font.pt, font.plain)
-            let after = m.pad_x + 80.0 + (c.path.len() + 2).to_f32() * m.cell_w
+            let after = m.pad_x + 80.0 + (core.width(c.path) + 2).to_f32() * m.cell_w
             if c.what != "new" && c.what != "modified" { put(mut v, c.what, after, y, 200.0, m.cell_h, k.dim, 12.0, ui.FACE_REGULAR) }
         }
     }

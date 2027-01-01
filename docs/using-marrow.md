@@ -178,5 +178,5 @@ This saves the text of every Bash command the agent runs, and its output, in the
 - `sudo` can keep the keyboard until it ends, even when it isn't asking anything.
 - Search ignores the case of accented letters in commands and folders, but not in output.
 - Only Bash commands are recorded from agents.
-- There are no tabs or clickable links, and only two [settings](#settings).
+- There are no tabs or clickable links, and only four [settings](#settings).
 - Lines can't be written for zsh or bash, and Windows doesn't work yet. Linux is new and has had little use.

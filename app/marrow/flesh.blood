@@ -20,8 +20,9 @@ pub struct Edit {
     asked: Option<engine.Helper> = .None
     /// The rest of an earlier line that starts like this one.
     ghost: str = ""
-    /// Going through earlier lines: the one shown, and what had been typed before.
-    back: Option<u64> = .None
+    /// Going through earlier lines: the command shown, by its id because places change when a card is deleted,
+    /// and what had been typed before.
+    back: Option<str> = .None
     draft: str = ""
 }
 
@@ -155,7 +156,8 @@ priv fn App.flesh_ghost(app: App) -> str {
 
 /// Shows an earlier line that starts with what was typed, or a later one.
 priv fn App.flesh_recall(mut app: App, older: bool) {
-    let i: u64 = app.edit.back ?? app.eng.cmds.len()
+    let i = app.eng.cmds.len()
+    if app.edit.back is .Some(id) && app.eng.find(id) is .Some(c) { i = c }
     if app.edit.back is .None {
         if !older { return }
         app.edit.draft = app.edit.line.text.clone()
@@ -171,7 +173,7 @@ priv fn App.flesh_recall(mut app: App, older: bool) {
     if to is .None && older { return }
     app.edit.line.set(if to is .Some(t) { app.eng.cmds[t].rec.input } else { draft })
     app.flesh_edited()
-    app.edit.back = to
+    app.edit.back = if to is .Some(t) { .Some(app.eng.cmds[t].rec.id.clone()) } else { .None }
     app.edit.ghost = ""
 }
 
@@ -235,13 +237,14 @@ fn App.flesh_event(mut app: App, ev: ui.engine.HostEvent, text: str) needs { eng
         let all = core.Line.new()
         all.insert(g)
         all.move_to(0, false)
-        app.flesh_insert(if unit == .Word { g[0..all.toward(true, .Word)].clone() } else { g })
+        // Ctrl is for a word elsewhere than on a Mac, but Ctrl-E and Ctrl-F take it all everywhere.
+        app.flesh_insert(if unit == .Word && ev.a == ui.engine.HOST_KEY_RIGHT { g[0..all.toward(true, .Word)].clone() } else { g })
         return
     }
     if ev.a == ui.engine.HOST_KEY_LEFT || ev.a == ui.engine.HOST_KEY_RIGHT { app.flesh_move(ev.a == ui.engine.HOST_KEY_RIGHT, unit, m.shift) }
     else if ev.a == ui.engine.HOST_KEY_HOME || ev.a == ui.engine.HOST_KEY_END { app.flesh_move(ev.a == ui.engine.HOST_KEY_END, .Row, m.shift) }
-    else if ev.a == ui.engine.HOST_KEY_UP { if !app.edit.line.row_step(false) { app.flesh_recall(true) } }
-    else if ev.a == ui.engine.HOST_KEY_DOWN { if !app.edit.line.row_step(true) { app.flesh_recall(false) } }
+    else if ev.a == ui.engine.HOST_KEY_UP { if app.edit.line.row_step(false) { app.flesh_moved() } else { app.flesh_recall(true) } }
+    else if ev.a == ui.engine.HOST_KEY_DOWN { if app.edit.line.row_step(true) { app.flesh_moved() } else { app.flesh_recall(false) } }
     else if ev.a == ui.engine.HOST_KEY_BACKSPACE || ev.a == ui.engine.HOST_KEY_DELETE {
         app.edit.line.erase(ev.a == ui.engine.HOST_KEY_DELETE, unit)
         app.flesh_edited()
@@ -293,6 +296,11 @@ fn App.flesh_insert(mut app: App, text: str) {
 
 priv fn App.flesh_move(mut app: App, right: bool, unit: core.Unit, extend: bool) {
     app.edit.line.step(right, unit, extend)
+    app.flesh_moved()
+}
+
+/// The cursor has moved. What was offered was for the word it was on.
+priv fn App.flesh_moved(mut app: App) {
     app.edit.choices = []
     app.edit.pick = .None
     app.edit.ghost = app.flesh_ghost()
@@ -301,6 +309,7 @@ priv fn App.flesh_move(mut app: App, right: bool, unit: core.Unit, extend: bool)
 priv fn App.flesh_all(mut app: App) {
     app.edit.line.move_to(0, false)
     app.edit.line.step(true, .All, true)
+    app.flesh_moved()
 }
 
 priv fn App.flesh_cut(mut app: App) {
@@ -326,12 +335,13 @@ fn App.flesh_point(mut app: App, x: f32, y: f32, extend: bool) -> bool {
     let rows = core.rows_of(app.edit.line.text, FIRST, app.eng.cols)
     if !extend && row >= rows.len() && app.edit.choices.len() > 0 {
         let n = app.flesh_top() + row - rows.len()
-        if n < app.edit.choices.len() { app.flesh_choose(app.edit.choices[n].text.clone(), true) }
+        // Under the last one shown is a little room that belongs to none of them.
+        if row - rows.len() < MAX_CHOICES && n < app.edit.choices.len() { app.flesh_choose(app.edit.choices[n].text.clone(), true) }
         return true
     }
     let r = rows[std.num.min(rows.len() - 1, row)]
     app.edit.line.move_to(core.at_column(app.edit.line.text, r, (std.f32.max(0.0, x - m.pad_x) / m.cell_w + 0.5).to_u64()), extend)
-    app.edit.ghost = app.flesh_ghost()
+    app.flesh_moved()
     app.eng.dirty = true
     true
 }

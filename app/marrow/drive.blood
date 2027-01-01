@@ -2,6 +2,7 @@
 ///
 ///     type echo hi        type text at the prompt
 ///     enter               press Return
+///     compose ni          show text that an input method hasn't finished
 ///     key 63232 1         press a key code with modifiers (1 is Cmd, or Ctrl on Linux; 2 is Shift)
 ///     click 100 60        press and release at a point
 ///     move 100 60         move the pointer to a point; -1 -1 is outside the window
@@ -74,6 +75,8 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
             let e = if c == 32 { ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 32, ..ev } } else { ui.engine.HostEvent { kind: ui.engine.EV_TEXT, b: c.to_i32(), ..ev } }
             app.event(mut input, e, "", now)
         }
+    } else if verb == "compose" {
+        app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_PREEDIT, ..ev }, rest, now)
     } else if verb == "enter" {
         if app.eng.at_prompt() {
             d.entered = now

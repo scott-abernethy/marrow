@@ -38,6 +38,8 @@ pub struct App {
     /// When the frame was made, and the seconds that running commands had taken by then.
     now: u64 = 0
     ticks: u64 = 0
+    /// The day that the cards' times were put in words on.
+    day: i64 = 0
     /// Nothing moves by itself. `beat` is how far the pulse of running commands has got, from 0 to PULSE.
     still: bool = false
     beat: u64 = 0
@@ -235,8 +237,9 @@ fn App.is_open(app: App, c: u64) -> bool {
 }
 
 fn App.set_open(mut app: App, c: u64, open: bool) {
-    // Opening the last one again only puts it back as it was, so it still closes by itself.
-    app.eng.cmds[c].card.open = if open && engine.root_of(app.eng.cmds[c].rec) == app.last { .None } else { .Some(open) }
+    // Opening the last one again only puts it back as it was, so it still closes by itself. In a search it
+    // isn't open by itself.
+    app.eng.cmds[c].card.open = if open && app.query is .None && engine.root_of(app.eng.cmds[c].rec) == app.last { .None } else { .Some(open) }
 }
 
 /// The first run of the last command. Lines still queued don't count, nor does what an agent or another window ran.
