@@ -12,6 +12,9 @@ pub struct Finder {
     text: str = ""
     /// The row that Return uses, and the first row in view.
     pick: u64 = 0
+    /// What that row says and is about. Others come and go above it as commands start and end: see `palette_keep`.
+    said: str = ""
+    about: str = ""
     top: u64 = 0
     /// Scrolling that hasn't added up to a row yet.
     slack: f32 = 0.0
@@ -29,6 +32,8 @@ pub struct Row {
     /// Other words to find it by.
     also: str = ""
     find: Option<str> = .None
+    /// The command it would act on, by its first run, if that is one in particular.
+    about: str = ""
     title: bool = false
     /// It would do something now.
     on: bool = true
@@ -43,6 +48,12 @@ priv fn Row.keys(r: Row) -> str { if r.key.is_empty() { "" } else { own_key(r.ke
 
 /// What can be done to the selected command, or all that could be done to one.
 priv fn App.card_rows(app: App) -> Vec<Row> {
+    let out = app.card_list()
+    if app.eng.find(app.eng.selected) is .Some(c) { for i in 0..out.len() { out[i].about = engine.root_of(app.eng.cmds[c].rec) } }
+    out
+}
+
+priv fn App.card_list(app: App) -> Vec<Row> {
     let enter = ui.engine.HOST_KEY_ENTER
     let gone = if engine.on_mac() { "Delete" } else { "Backspace" }
     let .Some(c) = app.eng.find(app.eng.selected) else {
@@ -101,9 +112,9 @@ priv fn App.window_rows(app: App) -> Vec<Row> {
     if !none { out.push(Row { label: "Select the command after", key: "Down", code: ui.engine.HOST_KEY_DOWN, also: "next" }) }
     // The same key does something else when a command is selected.
     if none && app.eng.asking() is .Some(_) { out.push(Row { label: "Answer the command that is waiting", key: "Return", code: ui.engine.HOST_KEY_ENTER }) }
-    else if none && app.can_go() { out.push(Row { label: if app.eng.touched { "Run this line now, without waiting" } else { "Run the last queued line now" }, key: "Return", code: ui.engine.HOST_KEY_ENTER }) }
-    if app.eng.to_put_aside() is .Some(i) { out.push(Row { label: "Move ${fit(app.input_of(i), 30)} to the background", key: "B", code: 98, also: "bg let go job queue wait" }) }
-    if none && app.query is .None && app.chosen_or_last() is .Some(c) && app.has_more(c) { out.push(Row { label: if app.is_open(c) { "Collapse the last result" } else { "Expand the last result" }, key: "O", code: 111, also: "open close" }) }
+    else if none && app.can_go() { out.push(Row { label: if app.eng.touched { "Run this line now, without waiting" } else { "Run the last queued line now" }, key: "Return", code: ui.engine.HOST_KEY_ENTER, about: if app.eng.last_queued() is .Some(c) && !app.eng.touched { app.eng.cmds[c].rec.id.clone() } else { "" } }) }
+    if app.eng.to_put_aside() is .Some(i) { out.push(Row { label: "Move ${fit(app.input_of(i), 30)} to the background", key: "B", code: 98, also: "bg let go job queue wait", about: app.eng.terms[i].cmd.clone() }) }
+    if none && app.query is .None && app.chosen_or_last() is .Some(c) && app.has_more(c) { out.push(Row { label: if app.is_open(c) { "Collapse the last result" } else { "Expand the last result" }, key: "O", code: 111, also: "open close", about: engine.root_of(app.eng.cmds[c].rec) }) }
     if engine.on_mac() && none && app.eng.touched && !app.in_field() && app.eng.at_prompt() { out.push(Row { label: "Clear the line you are typing", key: "Delete", code: ui.engine.HOST_KEY_BACKSPACE }) }
     if app.eng.deleted is .Some(_) { out.push(Row { label: "Bring back what was deleted", key: "Z", code: 122, also: "undo" }) }
     out.push(Row { label: if app.eng.saving { "Stop saving output" } else { "Start saving output" }, key: "S", code: 115, shift: true, also: "pause resume privacy record" })
@@ -157,6 +168,8 @@ priv fn App.pick_from(mut app: App, at: i64, by: i64) {
         if rows[r].on && !rows[r].title {
             let .Some(p) = app.palette.clone() else { return }
             p.pick = r
+            p.said = rows[r].label.clone()
+            p.about = rows[r].about.clone()
             if r < p.top + 1 { p.top = r.saturating_sub(1) } // with the title above it
             if r >= p.top + fits { p.top = r + 1 - fits }
             app.palette = .Some(p)
@@ -172,6 +185,29 @@ priv fn App.pick_from(mut app: App, at: i64, by: i64) {
     app.eng.dirty = true
 }
 
+/// Keeps the picked row picked, and where it is in the window, when rows come or go around it. If it has gone,
+/// nothing is picked until an arrow or the pointer picks something, so that Return can't do anything else.
+fn App.palette_keep(mut app: App) {
+    let .Some(p) = app.palette.clone() else { return }
+    if p.said.is_empty() { return }
+    let rows = app.palette_rows()
+    let at = rows.len()
+    for i in 0..rows.len() { if rows[i].label == p.said && rows[i].about == p.about && rows[i].on && !rows[i].title { at = i } }
+    if at == p.pick { return }
+    if at == rows.len() {
+        p.said = ""
+    } else {
+        p.top = (p.top + at).saturating_sub(p.pick)
+        p.pick = at
+    }
+    p.top = std.num.min(p.top, rows.len() - app.palette_fits(rows.len()))
+    app.palette = .Some(p)
+    app.eng.dirty = true
+}
+
+/// The row that is picked, if there is one.
+fn Finder.picked(p: Finder) -> Option<u64> { if p.said.is_empty() { .None } else { .Some(p.pick) } }
+
 priv fn App.palette_text(mut app: App, text: str) {
     app.palette = .Some(Finder { text: text.clone() })
     app.pick_from(0, 1)
@@ -182,6 +218,7 @@ fn App.palette_add(mut app: App, text: str) { if app.palette is .Some(p) { app.p
 
 /// A key press or text while the list is open. True if it was used: Marrow's own keys still work.
 fn App.palette_key(mut app: App, ev: ui.engine.HostEvent, text: str, now: u64) -> bool needs { engine.Native, std.sys.Fs, std.sys.Clock } {
+    app.palette_keep()
     let .Some(p) = app.palette.clone() else { return false }
     if ev.kind != ui.engine.EV_KEY {
         app.palette_add(if ev.kind == ui.engine.EV_TEXT { char_text(ev.b) } else { text.clone() })
@@ -199,8 +236,8 @@ fn App.palette_key(mut app: App, ev: ui.engine.HostEvent, text: str, now: u64) -
     }
     if ev.a == ui.engine.HOST_KEY_ESCAPE { app.palette = .None; app.eng.dirty = true }
     else if ev.a == ui.engine.HOST_KEY_UP { app.pick_from(p.pick.to_i64() - 1, -1) }
-    else if ev.a == ui.engine.HOST_KEY_DOWN { app.pick_from(p.pick.to_i64() + 1, 1) }
-    else if ev.a == ui.engine.HOST_KEY_ENTER { app.palette_do(p.pick, now) }
+    else if ev.a == ui.engine.HOST_KEY_DOWN { app.pick_from(p.pick.to_i64() + if p.picked() is .Some(_) { 1 } else { 0 }, 1) }
+    else if ev.a == ui.engine.HOST_KEY_ENTER { if p.picked() is .Some(i) { app.palette_do(i, now) } }
     else if ev.a == ui.engine.HOST_KEY_SPACE { app.palette_add(" ") }
     else if ev.a == ui.engine.HOST_KEY_BACKSPACE && p.text.len() > 0 {
         app.palette_text(if mods.alt || mods.ctrl { core.less_word(p.text) } else { p.text[0..p.text.floor_char_boundary(p.text.len() - 1)].clone() })
@@ -244,16 +281,19 @@ priv fn App.palette_at(app: App, x: f32, y: f32) -> Option<u64> {
 
 /// The pointer moved, or was pressed, while the list is open.
 fn App.palette_pointer(mut app: App, x: f32, y: f32, down: bool, now: u64) needs { engine.Native, std.sys.Fs, std.sys.Clock } {
+    app.palette_keep()
     let .Some(p) = app.palette.clone() else { return }
     let at = app.palette_at(x, y)
     if down {
         let b = app.palette_box()
         if at is .Some(i) { app.palette_do(i, now) }
         else if x < b.x || x >= b.x + b.w || y < b.y || y >= b.y + b.h { app.palette = .None; app.eng.dirty = true }
-    } else if at is .Some(i) && i != p.pick {
+    } else if at is .Some(i) && p.picked() != .Some(i) {
         let rows = app.palette_rows()
         if i < rows.len() && rows[i].on && !rows[i].title {
             p.pick = i
+            p.said = rows[i].label.clone()
+            p.about = rows[i].about.clone()
             app.palette = .Some(p)
             app.eng.dirty = true
         }
@@ -292,7 +332,7 @@ fn draw_palette(app: App, mut v: ui.View<u8>) {
                 put(mut v, fit(r.label, (w / 6.6).to_u64()), x, y, w, PALETTE_ROW, k.dim, 11.5, ui.FACE_MEDIUM)
                 continue
             }
-            if i == p.pick { fill(mut v, b.x + PALETTE_PAD, y, b.w - PALETTE_PAD * 2.0, PALETTE_ROW, k.raised, 5.0) }
+            if p.picked() == .Some(i) { fill(mut v, b.x + PALETTE_PAD, y, b.w - PALETTE_PAD * 2.0, PALETTE_ROW, k.raised, 5.0) }
             put(mut v, r.label, x, y, w, PALETTE_ROW, if r.on { k.ink } else { k.dim }, 12.5, ui.FACE_REGULAR)
             put(mut v, r.keys(), x, y, w, PALETTE_ROW, k.dim, 11.5, ui.FACE_REGULAR, .Right)
         }

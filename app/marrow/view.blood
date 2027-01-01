@@ -275,6 +275,7 @@ fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
     l.prompt_y = app.win_h - l.prompt_h
     app.seam = app.find_seam()
     app.last = app.find_last()
+    app.palette_keep()
     // Loading output can change a card's height, so go round again if anything was loaded.
     let pass: u64 = 0
     while pass < 3 {

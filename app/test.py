@@ -208,6 +208,16 @@ def commands(r):
     s = r.drive('idle\ntype sleep 9\nenter\nwait 400\n' + UP + K + 'palette\ntype stop it\nenter\nidle\nbadges\n')
     yield 'a running command can be stopped from it', ([x for x in rows(s) if 'Stop it' in x], s.split()[-1]), (['+ Stop it|'], 'Failed')
 
+def holds(r):
+    K = 'wait 100\nkey 107 OWN\nwait 50\n'; at = lambda s: [x[2:].split('|')[0] for x in s.splitlines() if x[0] == '>']
+    # A command that ends takes its own rows with it, and the others move up.
+    s = r.drive(typed('echo one') + lines('sleep 1') + K + 'key 63233\n' * 3 + 'palette\nwait 1500\npalette\nkey 63232\npalette\n')
+    yield 'the row that is picked stays picked when a command ends', at(s)[:2], ['Stop saving output'] * 2
+    s = r.drive('idle\n' + lines('sleep 1') + K + 'key 63233\n' * 2 + 'palette\nwait 1500\npalette\nenter\nwait 50\npalette\nkey 63233\npalette\n')
+    yield 'if it goes, nothing takes its place until it is asked for', at(s), ['Move sleep 1 to the background', 'Stop saving output']
+    n = len(r.cmds()); r.drive('idle\n' + lines('sleep 1') + UP + 'wait 50\n' + K + 'palette\nwait 1500\nenter\nwait 300\nidle\n')
+    yield 'so Return never runs something again because it ended', len(r.cmds()) - n, 1
+
 def finding(r):
     # `found` prints the count, then matches/matches in view for each card on screen.
     f = lambda q, more='': 'key 102 OWN\n' + (f'type {q}\n' if q else '') + 'wait 80\n' + more + 'found\n'
@@ -1011,7 +1021,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values, survives, offers, clicks, scrolls, statuses]
+tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, holds, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values, survives, offers, clicks, scrolls, statuses]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

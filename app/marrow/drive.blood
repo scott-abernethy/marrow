@@ -134,8 +134,8 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         }
     } else if verb == "palette" {
         let rows = app.palette_rows()
-        let at = if app.palette is .Some(p) { p.pick } else { 0 }
-        for i in 0..rows.len() { std.os.print("${if rows[i].title { "#" } else if i == at { ">" } else if rows[i].on { "+" } else { "-" }} ${rows[i].label}|${if rows[i].key.is_empty() { "" } else { own_key(rows[i].key, rows[i].shift) }}\n") ?? () }
+        let at: Option<u64> = if app.palette is .Some(p) { p.picked() } else { .None }
+        for i in 0..rows.len() { std.os.print("${if rows[i].title { "#" } else if at == .Some(i) { ">" } else if rows[i].on { "+" } else { "-" }} ${rows[i].label}|${if rows[i].key.is_empty() { "" } else { own_key(rows[i].key, rows[i].shift) }}\n") ?? () }
     } else if verb == "notes" {
         for s in app.spots() { std.os.print("notes: ${app.status_text(s.ix).0}\n") ?? () }
     } else if verb == "badges" {
