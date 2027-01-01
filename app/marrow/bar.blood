@@ -1,0 +1,182 @@
+/// The bar at the top, which is also the title bar: counts, buttons, the search field, and what is asked there.
+namespace marrow
+
+/// The bar is also the title bar, so its left end belongs to the close, minimise and zoom buttons.
+const BUTTONS_W: f32 = 84.0
+/// The width of the button that empties the search field.
+const CLEAR_W: f32 = 26.0
+const ACTION_W: f32 = 58.0
+
+fn draw_bar(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
+    v.stack("bar", ui.Box { h: .Fixed { pt: BAR } }) { mut v =>
+        if app.leaving {
+            draw_leaving(app, mut v)
+        } else if app.query is .None && app.eng.deleted is .Some(d) {
+            // A tiling window manager can make the window narrower than it asks to be.
+            let room = std.f32.max(70.0, app.win_w - BUTTONS_W - ACTION_W - 14.0)
+            let keys = if room > 400.0 { " · ${if engine.on_mac() { "Cmd-Z" } else { "Ctrl-Shift-Z" }} brings it back" } else { "" }
+            put(mut v, "Deleted ${fit(d.input, (room / 7.0).to_u64() - std.num.min(keys.len() + 9, (room / 7.0).to_u64() - 9))}$keys", BUTTONS_W, 0.0, room, BAR, k.ink, 12.0, ui.FACE_REGULAR)
+            put(mut v, "Undo", action_x(app.win_w, 1, 0), 0.0, ACTION_W, BAR, k.blue, 12.0, ui.FACE_MEDIUM)
+        } else if app.query is .Some(q) {
+            draw_field(app, q, mut v)
+            put(mut v, "Done", action_x(app.win_w, 1, 0), 0.0, ACTION_W, BAR, k.blue, 12.0, ui.FACE_MEDIUM)
+        } else {
+            let (find, all) = app.bar_buttons()
+            let at = app.bar_at()
+            let named = true
+            for p in app.pills() {
+                draw_pill(p, app.bar_pill() == .Some(p.what), k, mut v)
+                if p.x + p.w > app.win_w / 2.0 - 34.0 { named = false }
+            }
+            if app.saving_box() is .Some((x, w)) {
+                // Not saving matters more than the name, so it takes its place if there isn't room for both.
+                if !app.bar_is_wide() { named = false }
+                draw_button(app.saving_text(), x, w, !app.eng.saving, at == 1, k, mut v)
+            }
+            draw_button("Search", find, all - find, false, at == 2, k, mut v)
+            draw_button("Commands", all, app.win_w - 5.0 - all, false, at == 3, k, mut v)
+            if named { put(mut v, "marrow", 0.0, 0.0, app.win_w, BAR, k.dim, 13.0, ui.FACE_MEDIUM, .Center) }
+        }
+        fill(mut v, 0.0, BAR - 1.0, app.win_w, 1.0, k.line, 0.0)
+    }
+}
+
+/// Where Search and Commands start in the bar.
+fn App.bar_buttons(app: App) -> (f32, f32) { (app.win_w - 141.0, app.win_w - 85.0) }
+
+/// Which of the bar's buttons the pointer is on: 1 for saving, 2 for Search, 3 for Commands, or else 0.
+fn App.bar_at(app: App) -> u64 {
+    let x = app.mouse_x
+    if app.mouse_y < 0.0 || app.mouse_y >= BAR || app.leaving || app.query is .Some(_) || app.eng.deleted is .Some(_) { return 0 }
+    let (find, all) = app.bar_buttons()
+    if app.saving_box() is .Some((from, w)) && x >= from && x < from + w { return 1 }
+    if x < find || x >= app.win_w - 5.0 { 0 } else if x < all { 2 } else { 3 }
+}
+
+/// Quiet until it is pointed at, because the bar is always there.
+priv fn draw_button(label: str, x: f32, w: f32, warns: bool, hovered: bool, k: Colors, mut v: ui.View<u8>) {
+    if hovered { fill(mut v, x, 6.0, w, BAR - 13.0, k.raised, 5.0) }
+    put(mut v, label, x, 0.0, w, BAR, if warns { k.amber } else if hovered { k.ink } else { k.dim }, 11.5, ui.FACE_REGULAR, .Center)
+}
+
+/// Where the button that says whether output is saved starts, and its width. In a narrow window it is only
+/// there when nothing is saved, in place of the name.
+fn App.saving_box(app: App) -> Option<(f32, f32)> {
+    let (find, _) = app.bar_buttons()
+    let w: f32 = if app.eng.saving { 94.0 } else { 116.0 }
+    if app.bar_is_wide() { return .Some((find - w, w)) }
+    if app.eng.saving { .None } else { .Some((find - 82.0, 82.0)) }
+}
+
+fn App.saving_text(app: App) -> str { if app.eng.saving { "Saving output" } else if app.bar_is_wide() { "Not saving output" } else { "Not saving" } }
+
+priv fn App.bar_is_wide(app: App) -> bool { app.bar_buttons().0 - app.win_w / 2.0 >= 180.0 }
+
+/// What one of the bar's counts is of.
+@derive(Copy, Eq)
+pub enum Counted { Watching, Going(Count) }
+
+/// A count in the bar, which can be clicked.
+pub struct Pill { what: Counted, label: str, x: f32, w: f32 }
+
+/// The bar's counts of commands that are watched, in the background and running, from the left. What comes
+/// and goes most is last, so the others keep still. In a narrow window they say less, or are left out.
+fn App.pills(app: App) -> Vec<Pill> {
+    let end = if app.saving_box() is .Some((x, _)) { x } else { app.bar_buttons().0 }
+    let (watched, behind, running) = (app.eng.watches.len(), app.going(.Background).len(), app.going(.Running).len())
+    for size in 0..3 {
+        let out: Vec<Pill> = []
+        let x = BUTTONS_W
+        for (what, n, long, short) in [(Counted.Watching, watched, "Watching", "watch"), (Counted.Going(.Background), behind, "Background", "bg"), (Counted.Going(.Running), running, "Running", "run")] {
+            if n == 0 || (size == 2 && what == .Watching) { continue }
+            let label = if size == 0 { "$long $n" } else { "$n $short" }
+            let w = core.length(label).to_f32() * 6.4 + 18.0
+            out.push(Pill { what, label, x, w })
+            x += w + 6.0
+        }
+        if x <= end || size == 2 { return out }
+    }
+    []
+}
+
+priv fn draw_pill(p: Pill, hovered: bool, k: Colors, mut v: ui.View<u8>) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: p.x, y: 7.0, w: p.w, h: BAR - 15.0 }, fill: if hovered { rgb(k.raised) } else { ui.Color.from_rgb(k.blue, 0.12) }, radius: (BAR - 15.0) / 2.0 })
+    put(mut v, p.label, p.x, 7.0, p.w, BAR - 15.0, k.blue, 11.5, ui.FACE_MEDIUM, .Center)
+}
+
+/// The count under the pointer.
+fn App.bar_pill(app: App) -> Option<Counted> {
+    if app.leaving || app.query is .Some(_) || app.eng.deleted is .Some(_) || app.mouse_y < 0.0 || app.mouse_y >= BAR { return .None }
+    for p in app.pills() { if app.mouse_x >= p.x && app.mouse_x < p.x + p.w { return .Some(p.what) } }
+    .None
+}
+
+/// Where the search field is.
+fn App.field(app: App) -> ui.Rect { ui.Rect { x: BUTTONS_W, y: 4.0, w: action_x(app.win_w, 1, 0) - BUTTONS_W - 8.0, h: BAR - 9.0 } }
+
+priv fn draw_field(app: App, q: str, mut v: ui.View<u8>) {
+    let k = app.colors()
+    let f = app.field()
+    let _ = v.paint_rect(ui.PaintRect { at: f, fill: rgb(k.raised), radius: 6.0, border_w: 1.0, border_color: rgb(if app.in_field() { k.blue } else { k.line }) })
+    // A magnifying glass.
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: f.x + 9.0, y: f.y + 7.0, w: 8.5, h: 8.5 }, fill: ui.Color.clear(), radius: 4.25, border_w: 1.5, border_color: rgb(k.dim) })
+    for i in 0..5 { fill(mut v, f.x + 15.5 + i.to_f32() * 0.8, f.y + 13.5 + i.to_f32() * 0.8, 1.7, 1.7, k.dim, 0.8) }
+    let x = f.x + 27.0
+    if app.only is .Some(w) {
+        let label = count_name(w)
+        let tag = core.length(label).to_f32() * 6.4 + 16.0
+        fill(mut v, x, f.y + 4.0, tag, f.h - 8.0, k.blue, (f.h - 8.0) / 2.0)
+        put(mut v, label, x, f.y + 4.0, tag, f.h - 8.0, k.ground, 11.5, ui.FACE_MEDIUM, .Center)
+        x += tag + 8.0
+    }
+    let right = f.x + f.w - 9.0
+    let undo = if engine.on_mac() { "Cmd-Z" } else { "Ctrl-Shift-Z" }
+    let count = if app.eng.deleted is .Some(_) { "Deleted · $undo" } else { app.count_text() }
+    if !q.is_empty() {
+        right = f.x + f.w - CLEAR_W
+        put(mut v, "✕", right, f.y, CLEAR_W, f.h, k.dim, 11.0, ui.FACE_MEDIUM, .Center)
+    }
+    if !count.is_empty() {
+        let w = core.length(count).to_f32() * 6.6 + 6.0
+        put(mut v, count, right - w, f.y, w, f.h, if app.words.is_empty() || !app.nothing_found() { k.dim } else { k.amber }, 11.5, ui.FACE_REGULAR, .Right)
+        right -= w + 8.0
+    }
+    let room = std.f32.max(20.0, right - x)
+    draw_typed(app, q, if app.only is .Some(_) { if room > 150.0 { "Search only these" } else { "" } } else if room > 240.0 { "Search commands, folders and output" } else { "Search" }, x, f.y, room, f.h, mut v, app.in_field())
+}
+
+/// What has been typed into a field, or what the field is for, and the cursor.
+fn draw_typed(app: App, q: str, hint: str, x: f32, y: f32, room: f32, h: f32, mut v: ui.View<u8>, cursor: bool = true) {
+    let k = app.colors()
+    let bar = y + h / 2.0 - 7.5
+    if q.is_empty() {
+        if cursor { fill(mut v, x, bar, 1.0, 15.0, k.ink, 0.0) }
+        put(mut v, hint, x + 4.0, y, room, h, k.dim, 13.0, ui.FACE_REGULAR)
+        return
+    }
+    // The end is where the typing is. Monospaced, so that it is sure to fit.
+    let said = core.short_dir(q, "", std.num.max(4, (room / app.look.metrics.cell_w).to_u64()))
+    put(mut v, said, x, y, room, h, k.ink, app.look.faces.pt, app.look.faces.plain)
+    if cursor { fill(mut v, x + v.measure_text(said, ui.Font.aligned(app.look.faces.pt, app.look.faces.plain, .Left)), bar, 1.0, 15.0, k.ink, 0.0) }
+}
+
+fn count_name(w: Count) -> str { if w == .Running { "Running" } else { "Background" } }
+
+/// Asks before ending what is still going.
+fn App.leaving_text(app: App) -> str {
+    let all = app.eng.unfinished()
+    let room = app.win_w - BUTTONS_W - ACTION_W * 2.0 - 14.0
+    let key = if engine.on_mac() { "Cmd-W" } else { "Ctrl-Shift-W" }
+    let what = if all.len() == 1 { "${fit(all[0], if room > 400.0 { 30 } else { 14 })} hasn't finished" } else { "${all.len()} commands haven't finished" }
+    if room > 400.0 { "$what. $key again quits and ends ${if all.len() == 1 { "it" } else { "them" }}." } else { what }
+}
+
+priv fn draw_leaving(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
+    put(mut v, app.leaving_text(), BUTTONS_W, 0.0, app.win_w - BUTTONS_W - ACTION_W * 2.0 - 14.0, BAR, k.amber, 12.0, ui.FACE_MEDIUM)
+    put(mut v, "Quit", action_x(app.win_w, 2, 0), 0.0, ACTION_W, BAR, k.red, 12.0, ui.FACE_MEDIUM)
+    put(mut v, "Cancel", action_x(app.win_w, 2, 1), 0.0, ACTION_W, BAR, k.blue, 12.0, ui.FACE_MEDIUM)
+}
+
+fn action_x(win_w: f32, n: u64, i: u64) -> f32 { win_w - ACTION_W * (n - i).to_f32() }

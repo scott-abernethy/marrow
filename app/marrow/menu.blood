@@ -1,0 +1,91 @@
+/// The menu that a card's More button opens.
+namespace marrow
+
+const MENU_W: f32 = 230.0
+const MENU_ROW: f32 = 26.0
+priv const MENU_PAD: f32 = 5.0
+
+/// Where the open menu is, if there is one: under its card's More button, or above it if there is no room.
+fn App.menu_box(app: App) -> Option<ui.Rect> {
+    if app.menu.is_empty() || app.layout.full { return .None }
+    for s in app.spots() {
+        if engine.root_of(app.eng.cmds[s.ix].rec) != app.menu { continue }
+        let h = app.more_acts(s.ix).len().to_f32() * MENU_ROW + MENU_PAD * 2.0
+        let y = s.y + HEAD - 2.0
+        if y + h > app.win_h - 6.0 { y = std.f32.max(BAR, s.y - h + 2.0) }
+        return .Some(ui.Rect { x: app.win_w - MENU_W - 10.0, y, w: MENU_W, h })
+    }
+    .None
+}
+
+/// The card a menu is about.
+fn App.menu_card(app: App) -> Option<u64> {
+    if app.menu.is_empty() { return .None }
+    for s in app.spots() { if engine.root_of(app.eng.cmds[s.ix].rec) == app.menu { return .Some(s.ix) } }
+    .None
+}
+
+/// Which row of the menu a point is on.
+fn App.menu_row(app: App, x: f32, y: f32) -> Option<u64> {
+    let (Some(b), Some(c)) = (app.menu_box(), app.menu_card()) else { return .None }
+    let top = b.y + MENU_PAD
+    if x < b.x || x >= b.x + b.w || y < top { return .None }
+    let i = ((y - top) / MENU_ROW).to_u64()
+    if i < app.more_acts(c).len() { .Some(i) } else { .None }
+}
+
+/// The menu as a screen reader hears it.
+fn App.menu_said(app: App, b: ui.Rect) -> Vec<Said> {
+    let out: Vec<Said> = []
+    let .Some(c) = app.menu_card() else { return out }
+    let acts = app.more_acts(c)
+    for i in 0..acts.len() {
+        let label = menu_label(acts[i], app.eng.cmds[c].card.plain)
+        out.push(Said { kind: .Button, key: label.clone(), label: "$label, ${act_key(acts[i])}", at: ui.Rect { x: b.x, y: b.y + MENU_PAD + i.to_f32() * MENU_ROW, w: b.w, h: MENU_ROW } })
+    }
+    out
+}
+
+fn draw_menu(app: App, b: ui.Rect, mut v: ui.View<u8>) {
+    let k = app.colors()
+    let .Some(c) = app.menu_card() else { return }
+    let acts = app.more_acts(c)
+    let at = app.menu_row(app.mouse_x, app.mouse_y)
+    let over = v.style(ui.Style { overlay: true })
+    v.stack("menu", ui.Box { h: .Fill, style: over }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: b, fill: rgb(k.ground), radius: 8.0, border_w: 1.0, border_color: ui.Color.from_rgb(k.dim, 0.6) })
+        for i in 0..acts.len() {
+            let y = b.y + MENU_PAD + i.to_f32() * MENU_ROW
+            if at == .Some(i) { fill(mut v, b.x + MENU_PAD, y, b.w - MENU_PAD * 2.0, MENU_ROW, k.raised, 5.0) }
+            put(mut v, menu_label(acts[i], app.eng.cmds[c].card.plain), b.x + 14.0, y, b.w - 28.0, MENU_ROW, if acts[i] == .Delete { k.red } else { k.ink }, 12.5, ui.FACE_REGULAR)
+            put(mut v, act_key(acts[i]), b.x + 14.0, y, b.w - 28.0, MENU_ROW, k.dim, 11.5, ui.FACE_REGULAR, .Right)
+        }
+        draw_spoken(app, mut v) // last: see `draw_palette`
+    }
+}
+
+priv fn menu_label(a: Act, plain: bool) -> str {
+    match a {
+        .Watch => "Watch for changes"
+        .Reuse => "Edit in prompt"
+        .Pipe => "Pipe into a command"
+        .Plain => if plain { "Show formatted" } else { "Show as plain text" }
+        .Faster => "Run more often"
+        .Slower => "Run less often"
+        other => act_label(other, false, false)
+    }
+}
+
+priv fn act_key(a: Act) -> str {
+    let key = match a {
+        .Watch => "E"
+        .Reuse => "R"
+        .Pipe => "P"
+        .Plain => "T"
+        .Faster => "Minus"
+        .Slower => "Plus"
+        .Delete => if engine.on_mac() { "Delete" } else { "Backspace" }
+        _ => return ""
+    }
+    own_key(key)
+}

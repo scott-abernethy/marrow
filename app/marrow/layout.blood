@@ -1,0 +1,364 @@
+/// Works out where everything goes, as plain numbers.
+///
+/// They are used both to draw and to decide what a click hit. Only cards in view are built, so the length of the
+/// list doesn't matter.
+namespace marrow
+
+const BAR: f32 = 34.0
+/// A card's heading, or the first line of it.
+const HEAD: f32 = 30.0
+/// A line over or under the prompt.
+const ASK_HEAD: f32 = 24.0
+priv const ASK_ROWS: u64 = 4
+const GAP: f32 = 8.0
+/// Under the last card from before this window opened, for the line that says so.
+priv const SEAM_H: f32 = 24.0
+/// What that line says, from the left: the text, Clear, and its key.
+const SEAM_TEXT_W: f32 = 162.0
+const SEAM_CLEAR_W: f32 = 44.0
+/// Below the prompt's box.
+const PROMPT_FOOT: f32 = 8.0
+/// Room kept beside a command for its status and buttons when its card is open. It is a fixed amount, so
+/// that scrolling the output, which changes the status, can't change how tall the heading is.
+priv const HEAD_ROOM: f32 = 500.0
+const CLOSED_ROWS: u64 = 12
+
+/// A card in view. `y` is measured from the top of the window.
+@derive(Copy)
+pub struct Spot { ix: u64, y: f32, h: f32 }
+
+pub struct Layout {
+    /// The order of the engine's list that `spots` is for.
+    order: u64 = 0
+    spots: Vec<Spot> = []
+    list_h: f32 = 0.0
+    /// How much of the last card falls below the list.
+    cut: f32 = 0.0
+    total: f32 = 0.0
+    /// The prompt is at the bottom of the window, however short the list is.
+    prompt_y: f32 = 0.0
+    prompt_h: f32 = 0.0
+    /// The shell itself is busy, so the prompt's box is empty for a moment.
+    away: bool = false
+    /// The part of it that says another command needs an answer.
+    notice_h: f32 = 0.0
+    /// The part under it that says where the prompt is, and what Return will do if that isn't obvious.
+    hint_h: f32 = 0.0
+    /// Rows shown of a command that has the input area.
+    ask_rows: u64 = 0
+    /// A full-screen program has the whole window.
+    full: bool = false
+}
+
+/// The terminal shown under the list.
+priv fn App.front(app: App) -> Option<u64> { app.eng.term_at(if app.eng.inline { app.eng.session.home } else { app.eng.cur }) }
+
+priv fn App.live_rows(app: App, with_cursor: bool) -> u64 {
+    let .Some(i) = app.front() else { return 0 }
+    let .Some(p) = app.eng.terms[i].pane.get_view(0) else { return 0 }
+    if p.ui.term.scrollback_len() > 0 { app.eng.rows } else { used_rows(p, with_cursor) }
+}
+
+/// An open card fits above a prompt of up to two lines, so that its heading and its last line are both in view.
+fn App.cap(app: App, c: u64) -> u64 {
+    if !app.is_open(c) { return CLOSED_ROWS }
+    let m = app.look.metrics
+    let room = app.win_h - BAR - app.head_h(c) - GAP - m.pad_y * 2.0 - m.cell_h * 2.0 - 18.0 - ASK_HEAD - PROMPT_FOOT
+    std.num.max(CLOSED_ROWS, (std.f32.max(0.0, room) / m.cell_h).to_u64())
+}
+
+/// The rows that a formatted `git status` has, if that is what a card shows: its branch, and then its files.
+fn App.git_rows(app: App, c: u64) -> Option<u64> {
+    if app.eng.cmds[c].card.formatted() && app.eng.cmds[c].card.git is .Some(g) { .Some(std.num.max(1, g.changes.len()) + 1) } else { .None }
+}
+
+/// The last rows of a command that has the input area are shown there, and not in its card, if its card is
+/// somewhere else. Just above, they can be seen where they are.
+fn App.asked_rows(app: App, i: u64) -> u64 {
+    if app.eng.terms[i].fd != app.eng.cur || !app.eng.terms[i].free || app.eng.inline || !app.apart { return 0 }
+    if app.eng.terms[i].pane.get_view(0) is .Some(p) { std.num.min(ASK_ROWS, used_rows(p, true)) } else { 0 }
+}
+
+/// The rows a run in progress needs. It starts as tall as the last result, so the list keeps still.
+fn App.run_rows(app: App, c: u64) -> Option<u64> {
+    let .Some(r) = app.eng.run_at(app.eng.cmds[c].rec.id) else { return .None }
+    let .Some(p) = app.eng.terms[r].pane.get_view(0) else { return .None }
+    let used = if p.ui.term.scrollback_len() > 0 { app.eng.rows } else { used_rows(p, true) }
+    if p.ui.term.is_alt_screen() { return .Some(used) }
+    let least: u64 = 0
+    if app.eng.find(app.eng.terms[r].root) is .Some(f) {
+        let i = c
+        // The run before this one is the last finished record of the same card.
+        while i > f {
+            i -= 1
+            if i == f || app.eng.cmds[i].rec.again == app.eng.terms[r].root { least = app.eng.cmds[i].rec.lines; break }
+        }
+    }
+    .Some(std.num.min(app.cap(c), std.num.max(used - std.num.min(used, app.asked_rows(r)), least)))
+}
+
+fn App.body_h(app: App, c: u64, live: Option<u64>) -> f32 {
+    let m = app.look.metrics
+    let rows = if live == .Some(c) {
+        app.live_rows(true)
+    } else if app.run_rows(c) is .Some(n) {
+        n
+    } else if app.folded(c) {
+        0
+    } else if app.git_rows(c) is .Some(n) {
+        std.num.min(app.cap(c), n)
+    } else {
+        std.num.min(app.cap(c), app.eng.cmds[c].rec.lines)
+    }
+    if rows == 0 { 0.0 } else { rows.to_f32() * m.cell_h + m.pad_y * 2.0 }
+}
+
+/// An agent's output is out of sight until it is opened, or a search finds something in it.
+priv fn App.folded(app: App, c: u64) -> bool {
+    app.eng.cmds[c].rec.source == .Agent && !app.is_open(c) && !(app.query is .Some(_) && !app.words.is_empty() && app.eng.cmds[c].card.inside)
+}
+
+fn App.card_h(app: App, c: u64, live: Option<u64>) -> f32 { app.head_h(c) + app.body_h(c, live) + GAP + app.seam_h(c) }
+
+fn App.seam_h(app: App, c: u64) -> f32 { if app.seam == .Some(c) && app.query is .None { SEAM_H } else { 0.0 } }
+
+/// The last card from before this window opened.
+priv fn App.find_seam(app: App) -> Option<u64> {
+    if app.cleared { return .None }
+    let i = app.eng.cmds.len()
+    while i > 0 {
+        i -= 1
+        if app.eng.cmds[i].old && !app.eng.cmds[i].hidden { return .Some(app.eng.cmds[i].face) }
+    }
+    .None
+}
+
+/// Where the text on that line starts, where Clear does, and where its key ends.
+fn App.seam_text(app: App) -> (f32, f32, f32) {
+    let w = SEAM_TEXT_W + SEAM_CLEAR_W + core.length(own_key("L")).to_f32() * 6.6
+    let x = (app.win_w - w) / 2.0
+    (x, x + SEAM_TEXT_W, x + w)
+}
+
+/// True if a point is on Clear, in the line under the last card from before this window opened.
+fn App.on_clear(app: App, s: Spot, x: f32, y: f32) -> bool {
+    let h = app.seam_h(s.ix)
+    let (_, from, end) = app.seam_text()
+    h > 0.0 && y >= s.y + s.h - h && x >= from && x < end
+}
+
+/// Columns of a command that fit on one line of the window.
+priv fn App.line_cols(app: App) -> u64 {
+    std.num.max(10, ((app.win_w - app.look.metrics.pad_x * 2.0) / app.look.metrics.cell_w).to_u64())
+}
+
+/// True if a command is too long to read in full beside its status and buttons.
+fn App.is_long(app: App, c: u64) -> bool {
+    let s = app.eng.cmds[c].rec.input
+    let room = std.f32.max(app.win_w * 0.35, app.win_w - HEAD_ROOM) / app.look.metrics.cell_w
+    s.contains("\n") || core.fitting(s, room.to_u64()) < s.len()
+}
+
+/// How tall a card's heading is. An open card shows a long command in full, on lines of its own.
+fn App.head_h(app: App, c: u64) -> f32 {
+    if !app.is_open(c) || !app.is_long(c) { return HEAD }
+    HEAD + app.whole_input(c).len().to_f32() * app.look.metrics.cell_h + 4.0
+}
+
+/// A command in full, in lines that fit. A very long one leaves two thirds of the window for the rest.
+fn App.whole_input(app: App, c: u64) -> Vec<str> {
+    let most = std.num.max(3, (app.win_h / 3.0 / app.look.metrics.cell_h).to_u64())
+    wrap(app.eng.cmds[c].rec.input, app.line_cols(), most)
+}
+
+/// Splits text into lines of up to `cols` columns, and marks where it had to stop after `most` lines.
+fn wrap(s: str, cols: u64, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.lines() {
+        let from: u64 = 0
+        loop {
+            let to = from + core.fitting(l[from..l.len()], cols)
+            if to == from && to < l.len() { to = std.text.next_grapheme(l, from) } // wider than the line itself
+            if to < l.len() {
+                // Break after a space, unless that would leave most of the line empty.
+                let sp = to
+                while l.byte(sp - 1) != 32 && sp > from + (to - from) / 2 { sp -= 1 }
+                if sp > from + (to - from) / 2 { to = sp }
+            }
+            if out.len() == most {
+                out[most - 1] = fit("${out[most - 1]}…", cols)
+                return out
+            }
+            out.push(l[from..to].clone())
+            from = to
+            if from >= l.len() { break }
+        }
+    }
+    out
+}
+
+/// The commands to list, oldest first, with the running one always last.
+fn App.order(app: App, live: Option<u64>) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(app.eng.cmds.len())
+    let only = if app.only is .Some(w) { app.going(w) } else { [] }
+    let clear = app.cleared && app.query is .None
+    let renewed = if clear { app.renewed() } else { Set.new<str>() }
+    for i in 0..app.eng.cmds.len() {
+        if live == .Some(i) || app.eng.cmds[i].hidden { continue }
+        // One that a search opened is shown for as long as it is selected.
+        if clear && app.eng.cmds[i].old && !renewed.contains(app.eng.cmds[i].rec.id) && app.eng.cmds[app.eng.cmds[i].face].rec.id != app.eng.selected { continue }
+        if app.query is .Some(_) && !app.found(app.eng.cmds[i].face) { continue }
+        if app.only is .Some(_) && !only.contains(app.eng.cmds[i].face) { continue }
+        out.push(app.eng.cmds[i].face)
+    }
+    if live is .Some(i) && (!app.in_field() || ((app.only is .None || only.contains(i)) && app.found(i))) { out.push(i) }
+    out
+}
+
+/// Works out the layout for the next frame and loads the output it needs.
+fn App.arrange(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
+    if !app.kept.is_empty() && app.kept != app.eng.selected { app.kept = "" }
+    let live = app.eng.live_cmd()
+    let l = Layout { order: app.eng.order }
+    if app.eng.live() is .Some(i) && app.eng.terms[i].pane.get_view(0) is .Some(p) {
+        l.full = !app.in_field() && !app.eng.inline && p.ui.term.is_alt_screen() && app.eng.terms[i].phase == .Running
+    }
+    let today = day_of(engine.now_ms())
+    if today != app.day {
+        // What was "14:02" is "Yesterday 14:02" now.
+        app.day = today
+        for i in 0..app.eng.cmds.len() { app.eng.cmds[i].card.when = "" }
+    }
+    let order = app.order(live)
+    if !l.full && app.eng.asker() is .Some(i) {
+        let last = order.len() > 0 && app.eng.run_at(app.eng.cmds[order[order.len() - 1]].rec.id) == .Some(i)
+        // Moving those rows shortens the list. So once scrolled away it stays apart until the end is back in
+        // view, or the box would come and go.
+        let away = app.up > (if app.apart { 0.0 } else { (ASK_ROWS + 1).to_f32() * app.look.metrics.cell_h })
+        app.apart = !last || away
+        l.ask_rows = app.asked_rows(i)
+        // As tall as the prompt it takes the place of, so that nothing moves.
+        let rows = if app.apart { l.ask_rows } else { app.prompt_rows }
+        l.prompt_h = ASK_HEAD + rows.to_f32() * app.look.metrics.cell_h + 18.0 + PROMPT_FOOT
+    } else if !l.full {
+        app.apart = false
+        l.away = !(app.eng.inline || app.eng.cur == app.eng.session.home)
+        // Keep the last height until the prompt is whole, so the list doesn't jump.
+        if app.eng.asking() is .Some(_) { l.notice_h = ASK_HEAD }
+        l.hint_h = ASK_HEAD
+        let rest = 18.0 + l.notice_h + l.hint_h + PROMPT_FOOT
+        let most = std.num.max(1, (std.f32.max(0.0, app.win_h - BAR - rest) / app.look.metrics.cell_h).to_u64())
+        if app.eng.prompt_ready && !l.away { app.prompt_rows = app.flesh_fit(most) }
+        l.prompt_h = app.prompt_rows.to_f32() * app.look.metrics.cell_h + rest
+    }
+    l.prompt_h = std.f32.min(l.prompt_h, app.win_h - BAR)
+    l.prompt_y = app.win_h - l.prompt_h
+    app.seam = app.find_seam()
+    app.last = app.find_last()
+    app.palette_keep()
+    // Loading output can change a card's height, so go round again if anything was loaded.
+    let pass: u64 = 0
+    while pass < 3 {
+        let was = l.total
+        app.place(mut l, order, live)
+        for s in l.spots { app.show_card(s.ix, live) }
+        pass += 1
+        if pass > 1 && l.total == was { break }
+    }
+    app.layout = l
+    if app.menu_box() is .None { app.menu = "" } // its card has gone
+    app.drop_old_views()
+}
+
+priv fn App.show_card(mut app: App, c: u64, live: Option<u64>) needs { std.sys.Fs, std.sys.Clock } {
+    app.eng.cmds[c].card.seen = app.frame
+    if app.eng.cmds[c].card.when.is_empty() { app.eng.cmds[c].card.when = when_text(app.eng.cmds[c].rec.started_ms, engine.now_ms()) }
+    if live == .Some(c) || app.eng.cmds[c].queued || app.eng.run_at(app.eng.cmds[c].rec.id) is .Some(_) || app.folded(c) { return }
+    app.load_view(c, app.cap(c))
+    app.mark(c)
+}
+
+/// The day that a time falls on here, counted from some fixed one.
+priv fn day_of(ms: i64) -> i64 needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: ms * 1_000_000 }
+    std.time.days_from_civil(std.time.at_offset(t, std.sys.Clock.zone_offset(t) ?? 0).date)
+}
+
+/// "14:02", "Yesterday 14:02" or "12 Dec 14:02".
+fn when_text(ms: i64, now: i64) -> str needs { std.sys.Clock } {
+    let zone = std.sys.Clock.zone_offset(std.time.Timestamp { ns: ms * 1_000_000 }) ?? 0
+    let t = std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, zone)
+    let clock = std.time.format_time(t.time)[0..5].clone()
+    let days = day_of(now) - std.time.days_from_civil(t.date)
+    if days == 0 { return clock }
+    if days == 1 { return "Yesterday ${clock}" }
+    "${t.date.day.to_u64()} ${std.time.month_short(t.date.month)} ${clock}"
+}
+
+fn App.place(mut app: App, mut l: Layout, order: [u64], live: Option<u64>) {
+    let room = l.prompt_y - BAR
+    let total: f32 = 0.0
+    for c in order { total += app.card_h(c, live) }
+    // Someone reading older output shouldn't have it slide away as more arrives.
+    if app.up > 0.0 && app.layout.total > 0.0 && l.total == 0.0 && app.query is .None { app.up += total - app.layout.total }
+    l.total = total
+    l.list_h = std.f32.max(0.0, std.f32.min(room, total))
+    app.up = std.f32.max(0.0, std.f32.min(app.up, total - l.list_h))
+    l.spots.clear()
+    let bottom = BAR + l.list_h + app.up
+    l.cut = 0.0
+    let i = order.len()
+    while i > 0 && bottom > BAR {
+        i -= 1
+        let h = app.card_h(order[i], live)
+        if bottom - h < BAR + l.list_h {
+            if l.spots.len() == 0 { l.cut = bottom - (BAR + l.list_h) }
+            l.spots.push(Spot { ix: order[i], y: bottom - h, h })
+        }
+        bottom -= h
+    }
+    l.spots.reverse()
+}
+
+/// Keeps a few dozen replays. The rest can be made again from what was saved.
+priv fn App.drop_old_views(mut app: App) {
+    app.frame += 1
+    if app.frame % 64 != 0 { return }
+    for i in 0..app.eng.cmds.len() {
+        if !app.eng.cmds[i].private && app.eng.cmds[i].card.seen + 256 < app.frame { app.eng.cmds[i].view = [] }
+    }
+}
+
+/// Moves the list so that a card is in view.
+fn App.reveal(mut app: App, c: u64) {
+    let live = app.eng.live_cmd()
+    let below: f32 = 0.0
+    let order = app.order(live)
+    let i = order.len()
+    while i > 0 {
+        i -= 1
+        if order[i] == c { break }
+        below += app.card_h(order[i], live)
+    }
+    let h = app.card_h(c, live)
+    if app.up > below { app.up = below }
+    if app.up + app.layout.list_h < below + h { app.up = below + h - app.layout.list_h }
+}
+
+/// Selects the next command in the list, or the one before.
+fn App.step(mut app: App, by: i64) {
+    let order = app.order(app.eng.live_cmd())
+    if order.len() == 0 { return }
+    let at = order.len().to_i64()
+    for i in 0..order.len() { if app.eng.cmds[order[i]].rec.id == app.eng.selected { at = i.to_i64() } }
+    at += by
+    if at >= order.len().to_i64() {
+        app.eng.selected = ""
+        app.up = 0.0
+    } else {
+        let c = order[std.num.max(0, at).to_u64()]
+        app.eng.selected = app.eng.cmds[c].rec.id.clone()
+        app.reveal(c)
+    }
+    app.eng.dirty = true
+}

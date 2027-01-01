@@ -1,0 +1,173 @@
+/// The box at the bottom: what needs an answer, the prompt, and the line under it that says what can be done.
+/// The line being typed is flesh's: see flesh.blood.
+namespace marrow
+
+const ANSWER_W: f32 = 64.0
+
+fn App.input_of(app: App, i: u64) -> str {
+    if app.eng.find(app.eng.terms[i].cmd) is .Some(c) { app.eng.cmds[c].rec.input.clone() } else { "" }
+}
+
+/// True if the heading of a terminal's card is on screen, so that nothing else needs to repeat its command.
+priv fn App.heading_shown(app: App, i: u64) -> bool {
+    let id = app.eng.terms[i].cmd
+    for s in app.spots() {
+        if app.eng.cmds[s.ix].rec.id == id || (!app.eng.terms[i].root.is_empty() && engine.root_of(app.eng.cmds[s.ix].rec) == app.eng.terms[i].root) {
+            return s.y >= BAR - 6.0 && s.y + HEAD <= BAR + app.layout.list_h + 6.0
+        }
+    }
+    false
+}
+
+/// What the line over the input area says: a command, only if its card can't be seen, and what it needs.
+fn App.notice_text(app: App, i: u64) -> (str, str) {
+    let waiting: u64 = 0
+    for t in app.eng.terms { if t.free && t.phase == .Running && (t.asking || t.stuck) { waiting += 1 } }
+    // With more than one waiting, its card doesn't say which one this is.
+    let name = if app.heading_shown(i) && waiting < 2 { "" } else { app.input_of(i) }
+    if app.eng.terms[i].fd == app.eng.cur { return (name, if app.eng.terms[i].stuck { "Type your answer" } else { "Typing goes to this command" }) }
+    (name, if name.is_empty() { "A command needs an answer" } else { "needs an answer" })
+}
+
+/// Says what a command needs. If it doesn't have the keyboard, a button gives it that.
+priv fn draw_notice(app: App, i: u64, mut v: ui.View<u8>) {
+    let k = app.colors()
+    let m = app.look.metrics
+    let here = app.eng.terms[i].fd == app.eng.cur
+    let own = if engine.on_mac() { "Cmd-Return" } else { "Ctrl-Shift-Return" }
+    // With a card selected, the key is about that card.
+    let key = if here { "$own for the prompt" } else if app.eng.find(app.eng.selected) is .None { own.clone() } else { "" }
+    let right = app.win_w - 14.0
+    if !here {
+        right -= ANSWER_W
+        fill(mut v, right, 5.0, ANSWER_W, ASK_HEAD - 5.0, k.blue, 5.0)
+        put(mut v, "Answer", right, 5.0, ANSWER_W, ASK_HEAD - 5.0, k.ground, 12.0, ui.FACE_MEDIUM, .Center)
+        right -= 10.0
+    }
+    let key_w = if key.is_empty() { 0.0 } else { key.len().to_f32() * 6.4 + 10.0 }
+    if !key.is_empty() { put(mut v, key, right - key_w, 3.0, key_w, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR, .Right) }
+    let (name, what) = app.notice_text(i)
+    let color = if here && !app.eng.terms[i].stuck { k.blue } else { k.amber }
+    let x = m.pad_x
+    let room = right - key_w - x
+    if !name.is_empty() {
+        let said = fit(name, (std.f32.max(8.0 * m.cell_w, room - 170.0) / m.cell_w).to_u64())
+        put(mut v, said, x, 3.0, room, ASK_HEAD, k.ink, 12.0, app.look.faces.bold)
+        x += (core.width(said) + 2).to_f32() * m.cell_w * 0.93
+    }
+    put(mut v, what, x, 3.0, std.f32.max(0.0, right - key_w - x), ASK_HEAD, color, 12.0, ui.FACE_MEDIUM)
+}
+
+/// What to call a command that something is typed into.
+priv fn App.target_text(app: App, i: u64, other: str) -> str { if app.heading_shown(i) { other.clone() } else { fit(app.input_of(i), 40) } }
+
+/// A command that has the input area: the end of its output, where its question is.
+priv fn draw_question(app: App, i: u64, mut v: ui.View<u8>) {
+    v.stack("asker", ui.Box { h: .Fixed { pt: ASK_HEAD } }) { mut v => draw_notice(app, i, mut v) }
+    if app.layout.ask_rows > 0 && app.eng.terms[i].pane.get_view(0) is .Some(p) { draw_run(app, p, app.layout.ask_rows, 0, mut v) }
+}
+
+fn draw_prompt(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
+    let l = app.layout
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("prompt", ui.Box { h: .Fixed { pt: l.prompt_h }, style: clip }) { mut v =>
+        // Its edge is brighter while it has the keys.
+        let edge = if app.eng.inline || l.away || app.in_field() { rgb(k.line) } else { ui.Color.from_rgb(k.dim, 0.7) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 5.0, y: 2.0, w: app.win_w - 10.0, h: l.prompt_h - PROMPT_FOOT }, fill: rgb(k.ground), radius: 8.0, border_w: 1.0, border_color: edge })
+        if app.eng.asker() is .Some(i) {
+            draw_question(app, i, mut v)
+            return
+        }
+        if l.notice_h > 0.0 && app.eng.asking() is .Some(i) { v.stack("notice", ui.Box { h: .Fixed { pt: l.notice_h } }) { mut v => draw_notice(app, i, mut v) } }
+        v.rect("space", ui.Box { h: .Fixed { pt: 6.0 } })
+        let h = l.prompt_h - l.notice_h - l.hint_h - 6.0 - PROMPT_FOOT
+        v.col("line", ui.Box { h: .Fixed { pt: h }, style: clip }) { mut v =>
+            if !l.away { draw_flesh(app, mut v) }
+        }
+        if l.hint_h > 0.0 { v.stack("hint", ui.Box { h: .Fixed { pt: l.hint_h } }) { mut v => draw_hint(app, mut v) } }
+    }
+}
+
+/// True if the key or a click would run something now, and not answer a question or act on a card.
+fn App.can_go(app: App) -> bool { (app.eng.holder() is .Some(_) || app.eng.first_queued() is .Some(_)) && app.eng.asking() is .None && app.eng.find(app.eng.selected) is .None && (app.eng.touched || app.eng.first_queued() is .Some(_)) }
+
+/// Says where the prompt is and what is going on, or what Return will do while something runs.
+priv fn draw_hint(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
+    let m = app.look.metrics
+    if app.eng.inline && app.eng.live() is .Some(i) {
+        put(mut v, "Typing goes to ${app.target_text(i, "the selected command")}", m.pad_x, 0.0, app.win_w - 280.0, ASK_HEAD, k.blue, 11.5, ui.FACE_REGULAR)
+        let whole = if app.eng.terms[i].pane.get_view(0) is .Some(p) { p.ui.term.is_alt_screen() } else { false }
+        let keys = if app.eng.terms[i].typed { "Return sends it · Esc clears it" } else { "${if engine.on_mac() { "Cmd-Return" } else { "Ctrl-Shift-Return" }} for the ${if whole { "whole window" } else { "prompt" }}" }
+        put(mut v, keys, app.win_w - 284.0, 0.0, 270.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR, .Right)
+        return
+    }
+    if app.layout.away {
+        if !app.in_field() && app.eng.live() is .Some(i) { put(mut v, "Typing goes to ${app.target_text(i, "the running command")}", m.pad_x, 0.0, app.win_w - m.pad_x * 2.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR) }
+        return
+    }
+    let own = own_key("Return")
+    let go = app.go_hint()
+    let keys = if app.in_field() && app.eng.find(app.eng.selected) is .None {
+        "Tab to type here"
+    } else if go is .Some((_, _, said)) {
+        said.clone()
+    } else if app.eng.find(app.eng.selected) is .Some(c) && app.eng.run_of(engine.root_of(app.eng.cmds[c].rec)) is .None && !app.eng.cmds[c].queued && app.eng.asking() is .None {
+        "$own ${if app.eng.paused_at(app.eng.cmds[c].rec.id) is .Some(_) { "resumes it" } else { "runs it again" }} · Esc lets go"
+    } else if !app.eng.touched && app.eng.asking() is .None && app.win_w >= 640.0 && !app.spots().is_empty() {
+        "${own_key("K")} lists commands"
+    } else {
+        ""
+    }
+    let room = app.win_w - m.pad_x * 2.0 - if keys.is_empty() { 0.0 } else { 270.0 }
+    if app.aside_hint() is .Some((x, w, said)) {
+        room = x - m.pad_x - 14.0
+        put(mut v, said, x, 0.0, w, ASK_HEAD, k.blue, 11.5, ui.FACE_REGULAR, .Right)
+        if go is .None { keys = "" }
+    }
+    let last = if app.eng.last_queued() is .Some(c) { app.eng.cmds[c].rec.input.clone() } else if app.eng.holder() is .Some(i) { app.input_of(i) } else { "" }
+    // The line above has just said which command that is.
+    let same = if app.eng.last_queued() is .None && app.eng.holder() is .Some(i) { app.eng.asking() == .Some(i) } else { false }
+    let said = if app.eng.touched && !last.is_empty() { "Return runs this after ${if same { "it ends" } else { fit(last, 40) }}" } else { app.where_text((std.f32.max(0.0, room) / 6.4).to_u64()) }
+    put(mut v, said, m.pad_x, 0.0, room, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR)
+    put(mut v, keys, app.win_w - 284.0, 0.0, 270.0, ASK_HEAD, if go is .Some(_) { k.blue } else { k.dim }, 11.5, ui.FACE_REGULAR, .Right)
+}
+
+/// The offer under the prompt to run something now: where it is, its width and what it says. Like all that can
+/// be clicked, it is blue, and the rest of that line does nothing.
+fn App.go_hint(app: App) -> Option<(f32, f32, str)> {
+    if app.layout.hint_h == 0.0 || app.layout.away || app.eng.inline || app.in_field() || !app.can_go() { return .None }
+    // In a narrow window, the offer to stop waiting takes its place.
+    if app.aside_hint() is .Some(_) && !app.aside_beside() { return .None }
+    let said = "${own_key("Return")} ${app.go_text()}"
+    let w = core.length(said).to_f32() * 6.0 + 8.0
+    .Some((app.win_w - 14.0 - w, w + 14.0, said))
+}
+
+/// The offer under the prompt to stop waiting for a command: where it is, its width and what it says.
+/// It is there once something waits, or is about to, or the command has run for a second.
+fn App.aside_hint(app: App) -> Option<(f32, f32, str)> {
+    if app.layout.hint_h == 0.0 || app.layout.away || app.eng.inline { return .None }
+    let .Some(i) = app.eng.to_put_aside() else { return .None }
+    if !app.eng.touched && app.eng.first_queued() is .None && app.seconds(i) == 0 { return .None }
+    let said = "${own_key("B")} backgrounds ${fit(app.input_of(i), 20)}"
+    let w = core.width(said).to_f32() * 6.4
+    let right = app.win_w - 14.0
+    if app.aside_beside() { right -= core.length("${own_key("Return")} ${app.go_text()}").to_f32() * 6.0 + 14.0 }
+    .Some((right - w, w, said))
+}
+
+priv fn App.go_text(app: App) -> str { if app.eng.touched { "to run it now" } else { "to run the last one now" } }
+
+/// True if there is something to run now as well, and room to say both.
+priv fn App.aside_beside(app: App) -> bool { !app.in_field() && app.can_go() && app.win_w >= 760.0 }
+
+/// The prompt's folder and git branch, and how many commands are queued. The bar counts those running.
+fn App.where_text(app: App, cols: u64) -> str {
+    let queued: u64 = 0
+    for c in app.eng.cmds { if c.queued { queued += 1 } }
+    let rest = if app.eng.branch.is_empty() { "" } else { " · ${fit(app.eng.branch, 32)}" }
+    if queued > 0 { rest = "$rest · $queued queued" }
+    "${core.short_dir(app.eng.here, app.eng.home, std.num.max(12, cols - std.num.min(cols, core.width(rest))))}$rest"
+}
