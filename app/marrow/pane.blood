@@ -28,6 +28,8 @@ pub struct Shown {
     /// Where the words are in the replay, and the search they are for.
     marks: Vec<vt.SearchMatch> = []
     marked: u64 = 0
+    /// What a screen reader was last told of it: 1 is that it needs an answer, and 2 that it has ended.
+    told: u8 = 0
     /// When it ran, in words. Worked out when first shown.
     when: str = ""
 }

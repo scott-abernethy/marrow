@@ -425,6 +425,16 @@ priv fn App.flesh_helpers(mut app: App) needs { engine.Native, std.sys.Fs } {
     }
 }
 
+/// The choices in view, for a screen reader: their place, and whether each is the one picked.
+fn App.flesh_offers(app: App) -> Vec<(u64, Choice, bool)> {
+    let out: Vec<(u64, Choice, bool)> = []
+    for n in 0..std.num.min(app.edit.offered, app.edit.choices.len()) {
+        let i = app.flesh_top() + n
+        if i < app.edit.choices.len() { out.push((n, app.edit.choices[i].clone(), app.edit.pick == .Some(i))) }
+    }
+    out
+}
+
 // Drawing
 
 /// The first of the choices in view.

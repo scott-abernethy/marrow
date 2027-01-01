@@ -178,5 +178,6 @@ This saves the text of every Bash command the agent runs, and its output, in the
 - `sudo` can keep the keyboard until it ends, even when it isn't asking anything.
 - Search ignores the case of accented letters in commands and folders, but not in output.
 - Only Bash commands are recorded from agents.
+- A screen reader can read the list and press every button, and is told when a command ends or needs an answer. But it isn't told about letters as you type them, or about where the cursor is. This is new, and hasn't been tried with VoiceOver or Orca by someone who uses them.
 - There are no tabs or clickable links, and only four [settings](#settings).
 - Lines can't be written for zsh or bash, and Windows doesn't work yet. Linux is new and has had little use.

@@ -312,6 +312,21 @@ fn App.palette_wheel(mut app: App, dy: f32) {
     app.eng.dirty = true
 }
 
+/// The list as a screen reader hears it.
+fn App.palette_said(app: App) -> Vec<Said> {
+    let .Some(p) = app.palette.clone() else { return [] }
+    let b = app.palette_box()
+    let out: Vec<Said> = [Said { kind: .Text, key: "find", label: "What do you want to do?", value: p.text.clone(), at: ui.Rect { x: b.x, y: b.y, w: b.w, h: PALETTE_HEAD } }]
+    let rows = app.palette_rows()
+    for i in p.top..std.num.min(rows.len(), p.top + app.palette_fits(rows.len())) {
+        let r = rows[i]
+        let at = ui.Rect { x: b.x, y: b.y + PALETTE_HEAD + PALETTE_PAD + (i - p.top).to_f32() * PALETTE_ROW, w: b.w, h: PALETTE_ROW }
+        let flags = if !r.on { ui.DISABLED } else if p.picked() == .Some(i) { ui.SELECTED } else { 0u8 }
+        out.push(Said { kind: if r.title { .Heading } else { .Button }, key: "row ${r.label}", label: if r.key.is_empty() { r.label.clone() } else { "${r.label}, ${r.keys()}" }, at, flags })
+    }
+    out
+}
+
 fn draw_palette(app: App, mut v: ui.View<u8>) {
     let .Some(p) = app.palette.clone() else { return }
     let k = app.colors()
@@ -342,5 +357,6 @@ fn draw_palette(app: App, mut v: ui.View<u8>) {
             let n = rows.len().to_f32()
             fill(mut v, b.x + b.w - 5.0, b.y + PALETTE_HEAD + PALETTE_PAD + track * p.top.to_f32() / n, 3.0, track * (last - p.top).to_f32() / n, k.dim, 1.5)
         }
+        draw_spoken(app, mut v) // last, because what is painted after a box inside this one isn't shown
     }
 }

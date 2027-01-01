@@ -8,7 +8,7 @@ const BAR: f32 = 34.0
 /// The bar is also the title bar, so its left end belongs to the close, minimise and zoom buttons.
 const BUTTONS_W: f32 = 84.0
 const HEAD: f32 = 30.0
-priv const ASK_HEAD: f32 = 24.0
+const ASK_HEAD: f32 = 24.0
 priv const ASK_ROWS: u64 = 4
 const GAP: f32 = 8.0
 /// Under the last card from before this window opened, for the line that says so.
@@ -22,7 +22,7 @@ priv const WAVE_W: f32 = 5.0
 priv const WAVE_H: f32 = 1.75
 /// Below the prompt's box.
 const PROMPT_FOOT: f32 = 8.0
-priv const ANSWER_W: f32 = 64.0
+const ANSWER_W: f32 = 64.0
 /// The width of the button that empties the search field, and where the one below "Nothing matches" is.
 const CLEAR_W: f32 = 26.0
 const CLEAR_Y: f32 = 62.0
@@ -140,7 +140,7 @@ priv fn App.folded(app: App, c: u64) -> bool {
 
 fn App.card_h(app: App, c: u64, live: Option<u64>) -> f32 { app.head_h(c) + app.body_h(c, live) + GAP + app.seam_h(c) }
 
-priv fn App.seam_h(app: App, c: u64) -> f32 { if app.seam == .Some(c) && app.query is .None { SEAM_H } else { 0.0 } }
+fn App.seam_h(app: App, c: u64) -> f32 { if app.seam == .Some(c) && app.query is .None { SEAM_H } else { 0.0 } }
 
 /// The last card from before this window opened.
 priv fn App.find_seam(app: App) -> Option<u64> {
@@ -154,7 +154,7 @@ priv fn App.find_seam(app: App) -> Option<u64> {
 }
 
 /// Where the text on that line starts, where Clear does, and where its key ends.
-priv fn App.seam_text(app: App) -> (f32, f32, f32) {
+fn App.seam_text(app: App) -> (f32, f32, f32) {
     let w = SEAM_TEXT_W + SEAM_CLEAR_W + core.length(own_key("L")).to_f32() * 6.6
     let x = (app.win_w - w) / 2.0
     (x, x + SEAM_TEXT_W, x + w)
@@ -412,7 +412,12 @@ fn draw(app: App, mut v: ui.View<u8>) {
     let k = app.colors()
     let root = v.style(ui.Style { bg: .Some(rgb(k.ground)), clip_children: true })
     v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.col("window", ui.Box { h: .Fill }) { mut v => draw_window(app, mut v) }
+        v.col("window", ui.Box { h: .Fill }) { mut v =>
+            // All of it is said again in `draw_spoken`, except for a program that has the whole window.
+            if !app.layout.full || app.palette is .Some(_) { v.decorative() }
+            draw_window(app, mut v)
+        }
+        if app.palette is .None && app.menu_box() is .None { draw_spoken(app, mut v) }
         if app.menu_box() is .Some(b) { draw_menu(app, b, mut v) }
         if app.palette is .Some(_) { draw_palette(app, mut v) }
     }
@@ -456,7 +461,7 @@ priv fn draw_bar(app: App, mut v: ui.View<u8>) {
             if app.saving_box() is .Some((x, w)) {
                 // Not saving matters more than the name, so it takes its place if there isn't room for both.
                 if !app.bar_is_wide() { named = false }
-                draw_button(if app.eng.saving { "Saving output" } else if app.bar_is_wide() { "Not saving output" } else { "Not saving" }, x, w, !app.eng.saving, at == 1, k, mut v)
+                draw_button(app.saving_text(), x, w, !app.eng.saving, at == 1, k, mut v)
             }
             draw_button("Search", find, all - find, false, at == 2, k, mut v)
             draw_button("Commands", all, app.win_w - 5.0 - all, false, at == 3, k, mut v)
@@ -492,6 +497,8 @@ fn App.saving_box(app: App) -> Option<(f32, f32)> {
     if app.bar_is_wide() { return .Some((find - w, w)) }
     if app.eng.saving { .None } else { .Some((find - 82.0, 82.0)) }
 }
+
+fn App.saving_text(app: App) -> str { if app.eng.saving { "Saving output" } else if app.bar_is_wide() { "Not saving output" } else { "Not saving" } }
 
 priv fn App.bar_is_wide(app: App) -> bool { app.bar_buttons().0 - app.win_w / 2.0 >= 180.0 }
 
@@ -592,20 +599,22 @@ priv fn draw_nothing(app: App, mut v: ui.View<u8>) {
     let k = app.colors()
     v.stack("none", ui.Box { h: .Fixed { pt: 110.0 } }) { mut v =>
         let w = app.win_w - 28.0
-        if app.seeking {
-            put(mut v, "Searching saved output…", 14.0, 14.0, w, 24.0, k.dim, 13.0, ui.FACE_REGULAR)
-        } else if app.only is .Some(w) && app.going(w).is_empty() {
-            put(mut v, if w == .Running { "Nothing is running now." } else { "Nothing is in the background now." }, 14.0, 14.0, app.win_w - 28.0, 24.0, k.dim, 13.0, ui.FACE_REGULAR)
-        } else if app.words.is_empty() {
-            put(mut v, "There are no earlier commands to search yet.", 14.0, 14.0, w, 24.0, k.dim, 13.0, ui.FACE_REGULAR)
-        } else {
-            let most = std.num.max(8, (w / 7.5).to_u64())
-            put(mut v, "Nothing matches “${fit(app.query ?? "", most - std.num.min(most - 4, 20))}”.", 14.0, 14.0, w, 24.0, k.ink, 13.0, ui.FACE_MEDIUM)
-            let tip = if app.words.len() > 1 { "A result has to have every word. Try fewer of them." } else { "Commands, their folders and their saved output were searched." }
+        let (what, tip) = app.nothing_text()
+        put(mut v, what, 14.0, 14.0, w, 24.0, if tip.is_empty() { k.dim } else { k.ink }, 13.0, if tip.is_empty() { ui.FACE_REGULAR } else { ui.FACE_MEDIUM })
+        if !tip.is_empty() {
             put(mut v, tip, 14.0, 38.0, w, 20.0, k.dim, 12.5, ui.FACE_REGULAR)
             put(mut v, "Clear search", 14.0, CLEAR_Y, 110.0, HEAD, k.blue, 12.0, ui.FACE_MEDIUM)
         }
     }
+}
+
+/// What a search with nothing to list says, and what to do about it if that is to search for something else.
+fn App.nothing_text(app: App) -> (str, str) {
+    if app.seeking { return ("Searching saved output…", "") }
+    if app.only is .Some(w) && app.going(w).is_empty() { return (if w == .Running { "Nothing is running now." } else { "Nothing is in the background now." }, "") }
+    if app.words.is_empty() { return ("There are no earlier commands to search yet.", "") }
+    let most = std.num.max(8, ((app.win_w - 28.0) / 7.5).to_u64())
+    ("Nothing matches “${fit(app.query ?? "", most - std.num.min(most - 4, 20))}”.", if app.words.len() > 1 { "A result has to have every word. Try fewer of them." } else { "Commands, their folders and their saved output were searched." })
 }
 
 /// Marks the words searched for, where they are in a command.
@@ -636,14 +645,17 @@ priv fn draw_mark(app: App, x: f32, y: f32, w: f32, h: f32, mut v: ui.View<u8>) 
 }
 
 /// Asks before ending what is still going.
-priv fn draw_leaving(app: App, mut v: ui.View<u8>) {
-    let k = app.colors()
+fn App.leaving_text(app: App) -> str {
     let all = app.eng.unfinished()
     let room = app.win_w - BUTTONS_W - ACTION_W * 2.0 - 14.0
     let key = if engine.on_mac() { "Cmd-W" } else { "Ctrl-Shift-W" }
     let what = if all.len() == 1 { "${fit(all[0], if room > 400.0 { 30 } else { 14 })} hasn't finished" } else { "${all.len()} commands haven't finished" }
-    let said = if room > 400.0 { "$what. $key again quits and ends ${if all.len() == 1 { "it" } else { "them" }}." } else { what }
-    put(mut v, said, BUTTONS_W, 0.0, room, BAR, k.amber, 12.0, ui.FACE_MEDIUM)
+    if room > 400.0 { "$what. $key again quits and ends ${if all.len() == 1 { "it" } else { "them" }}." } else { what }
+}
+
+priv fn draw_leaving(app: App, mut v: ui.View<u8>) {
+    let k = app.colors()
+    put(mut v, app.leaving_text(), BUTTONS_W, 0.0, app.win_w - BUTTONS_W - ACTION_W * 2.0 - 14.0, BAR, k.amber, 12.0, ui.FACE_MEDIUM)
     put(mut v, "Quit", action_x(app.win_w, 2, 0), 0.0, ACTION_W, BAR, k.red, 12.0, ui.FACE_MEDIUM)
     put(mut v, "Cancel", action_x(app.win_w, 2, 1), 0.0, ACTION_W, BAR, k.blue, 12.0, ui.FACE_MEDIUM)
 }
@@ -675,14 +687,20 @@ priv fn draw_welcome(app: App, mut v: ui.View<u8>) {
     let k = app.colors()
     v.stack("welcome", ui.Box { h: .Fixed { pt: 118.0 } }) { mut v =>
         fill(mut v, 14.0, 14.0, app.win_w - 28.0, 92.0, k.raised, 8.0)
-        let saves = if app.eng.saving { "Marrow saves your commands and their output on this computer, for up to 30 days." } else { "Saving is off, so commands and their output are forgotten when Marrow closes." }
+        let (saves, privacy, keys) = app.welcome_text()
         put(mut v, saves, 28.0, 24.0, app.win_w - 56.0, 20.0, k.ink, 13.0, ui.FACE_REGULAR)
-        let privacy = if app.eng.saving { "Only you can read them. Output can include secrets that a command prints." } else { "To change this for every new window, set save_output in Marrow's config.toml." }
         put(mut v, privacy, 28.0, 46.0, app.win_w - 56.0, 20.0, k.dim, 12.5, ui.FACE_REGULAR)
-        let (save, delete) = if engine.on_mac() { ("Cmd-Shift-S", "Cmd-Delete") } else { ("Ctrl-Shift-S", "Ctrl-Shift-Backspace") }
-        let keys = if app.eng.saving { "Start a command with a space to leave it out. $save stops saving. $delete removes a selected command." } else { "$save starts saving in this window. $delete removes a selected command." }
         put(mut v, keys, 28.0, 68.0, app.win_w - 56.0, 20.0, k.dim, 12.5, ui.FACE_REGULAR)
     }
+}
+
+/// What a new user is told first: what is saved, who can read it, and the keys for that.
+fn App.welcome_text(app: App) -> (str, str, str) {
+    let saves = if app.eng.saving { "Marrow saves your commands and their output on this computer, for up to 30 days." } else { "Saving is off, so commands and their output are forgotten when Marrow closes." }
+    let privacy = if app.eng.saving { "Only you can read them. Output can include secrets that a command prints." } else { "To change this for every new window, set save_output in Marrow's config.toml." }
+    let (save, delete) = if engine.on_mac() { ("Cmd-Shift-S", "Cmd-Delete") } else { ("Ctrl-Shift-S", "Ctrl-Shift-Backspace") }
+    let keys = if app.eng.saving { "Start a command with a space to leave it out. $save stops saving. $delete removes a selected command." } else { "$save starts saving in this window. $delete removes a selected command." }
+    (saves, privacy, keys)
 }
 
 priv fn draw_card(app: App, s: Spot, live: bool, last: bool, mut v: ui.View<u8>) {
@@ -956,6 +974,18 @@ fn App.menu_row(app: App, x: f32, y: f32) -> Option<u64> {
     if i < app.more_acts(c).len() { .Some(i) } else { .None }
 }
 
+/// The menu as a screen reader hears it.
+fn App.menu_said(app: App, b: ui.Rect) -> Vec<Said> {
+    let out: Vec<Said> = []
+    let .Some(c) = app.menu_card() else { return out }
+    let acts = app.more_acts(c)
+    for i in 0..acts.len() {
+        let label = menu_label(acts[i], app.eng.cmds[c].card.plain)
+        out.push(Said { kind: .Button, key: label.clone(), label: "$label, ${act_key(acts[i])}", at: ui.Rect { x: b.x, y: b.y + MENU_PAD + i.to_f32() * MENU_ROW, w: b.w, h: MENU_ROW } })
+    }
+    out
+}
+
 priv fn draw_menu(app: App, b: ui.Rect, mut v: ui.View<u8>) {
     let k = app.colors()
     let .Some(c) = app.menu_card() else { return }
@@ -970,6 +1000,7 @@ priv fn draw_menu(app: App, b: ui.Rect, mut v: ui.View<u8>) {
             put(mut v, menu_label(acts[i], app.eng.cmds[c].card.plain), b.x + 14.0, y, b.w - 28.0, MENU_ROW, if acts[i] == .Delete { k.red } else { k.ink }, 12.5, ui.FACE_REGULAR)
             put(mut v, act_key(acts[i]), b.x + 14.0, y, b.w - 28.0, MENU_ROW, k.dim, 11.5, ui.FACE_REGULAR, .Right)
         }
+        draw_spoken(app, mut v) // last: see `draw_palette`
     }
 }
 
@@ -1098,9 +1129,11 @@ fn App.status_text(app: App, ix: u64) -> (str, str) {
     (said, "${core.duration(r.ended_ms - r.started_ms)} · ${c.card.when}")
 }
 
+fn group_text(g: core.Group) -> str { match g { .Staged => "staged", .Changed => "changed", .Untracked => "untracked", .Conflict => "conflict" } }
+
 /// Which files of a formatted `git status` are in view, if its card has room for `rows`: the first, and the
 /// one after the last. Its branch is always there.
-priv fn seen_files(c: Shown, g: core.GitStatus, rows: u64, open: bool, cell_h: f32) -> (u64, u64) {
+fn seen_files(c: Shown, g: core.GitStatus, rows: u64, open: bool, cell_h: f32) -> (u64, u64) {
     let n = g.changes.len()
     let fits = std.num.min(n, rows.saturating_sub(1))
     let from = if open { std.num.min(n - fits, (c.down / cell_h + 0.5).to_u64()) } else { 0 }
@@ -1126,13 +1159,8 @@ priv fn draw_git(g: core.GitStatus, seen: (u64, u64), m: ui.terminal.CellMetrics
         if g.changes.len() == 0 { put(mut v, "Nothing to commit", m.pad_x, y + m.cell_h, 300.0, m.cell_h, k.dim, 12.5, ui.FACE_REGULAR) }
         for c in g.changes[seen.0..seen.1] {
             y += m.cell_h
-            let (word, color) = match c.group {
-                .Staged => ("staged", k.green)
-                .Changed => ("changed", k.amber)
-                .Untracked => ("untracked", k.dim)
-                .Conflict => ("conflict", k.red)
-            }
-            put(mut v, word, m.pad_x, y, 76.0, m.cell_h, color, 12.0, ui.FACE_REGULAR)
+            let color = match c.group { .Staged => k.green, .Changed => k.amber, .Untracked => k.dim, .Conflict => k.red }
+            put(mut v, group_text(c.group), m.pad_x, y, 76.0, m.cell_h, color, 12.0, ui.FACE_REGULAR)
             put(mut v, c.path, m.pad_x + 80.0, y, 900.0, m.cell_h, k.ink, font.pt, font.plain)
             let after = m.pad_x + 80.0 + (core.width(c.path) + 2).to_f32() * m.cell_w
             if c.what != "new" && c.what != "modified" { put(mut v, c.what, after, y, 200.0, m.cell_h, k.dim, 12.0, ui.FACE_REGULAR) }

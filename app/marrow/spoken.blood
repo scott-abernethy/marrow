@@ -1,0 +1,270 @@
+/// What a screen reader is told. Everything Marrow shows is painted, which tells one nothing, so this says the
+/// same again in words: each card's heading with how it went, its output, and every button.
+///
+/// The places come from the same functions as the drawing. Pressing a button here is a click where it is drawn,
+/// so the two can't come to differ.
+namespace marrow
+
+@derive(Copy, Eq)
+pub enum Spoken { Text, Heading, Button }
+
+pub struct Said {
+    kind: Spoken
+    /// What tells it from the others, for as long as it is there.
+    key: str
+    label: str
+    /// What it holds now, such as output or what has been typed.
+    value: str = ""
+    at: ui.Rect
+    flags: u8 = 0
+}
+
+priv fn button(key: str, label: str, x: f32, y: f32, w: f32, h: f32, flags: u8 = 0) -> Said { Said { kind: .Button, key: key.clone(), label: label.clone(), at: ui.Rect { x, y, w, h }, flags } }
+
+priv fn words(key: str, label: str, x: f32, y: f32, w: f32, h: f32, value: str = "") -> Said { Said { kind: .Text, key: key.clone(), label: label.clone(), value: value.clone(), at: ui.Rect { x, y, w, h } } }
+
+/// Everything in the window, in the order to read it. What is under an open list or menu can't be used, so then
+/// there is only that.
+fn App.spoken(app: App) -> Vec<Said> {
+    if app.palette is .Some(_) { return app.palette_said() }
+    if app.menu_box() is .Some(b) { return app.menu_said(b) }
+    let out: Vec<Said> = []
+    app.bar_said(mut out)
+    // A program with the whole window is described by its terminal.
+    if app.layout.full { return out }
+    app.list_said(mut out)
+    if app.layout.prompt_h > 0.0 { app.prompt_said(mut out) }
+    out
+}
+
+priv fn App.bar_said(app: App, mut out: Vec<Said>) {
+    let one = action_x(app.win_w, 1, 0)
+    if app.leaving {
+        out.push(words("leaving", app.leaving_text(), BUTTONS_W, 0.0, action_x(app.win_w, 2, 0) - BUTTONS_W, BAR))
+        out.push(button("quit", "Quit", action_x(app.win_w, 2, 0), 0.0, ACTION_W, BAR))
+        out.push(button("cancel", "Cancel", action_x(app.win_w, 2, 1), 0.0, ACTION_W, BAR))
+        return
+    }
+    if app.query is .Some(q) {
+        let f = app.field()
+        out.push(words("field", "Search commands, folders and output", f.x, f.y, f.w - CLEAR_W, f.h, q))
+        if !app.count_text().is_empty() { out.push(words("count", app.count_text(), f.x, f.y, f.w - CLEAR_W, f.h)) }
+        if !q.is_empty() { out.push(button("empty", "Clear search", f.x + f.w - CLEAR_W, f.y, CLEAR_W, f.h)) }
+        out.push(button("done", "Done searching", one, 0.0, ACTION_W, BAR))
+        return
+    }
+    if app.eng.deleted is .Some(d) {
+        out.push(words("deleted", "Deleted ${fit(d.input, 200)}", BUTTONS_W, 0.0, one - BUTTONS_W, BAR))
+        out.push(button("undo", "Undo", one, 0.0, ACTION_W, BAR))
+        return
+    }
+    for p in app.pills() { out.push(button(if p.what == .Watching { "watching" } else if p.what == .Going(.Running) { "running" } else { "background" }, p.label, p.x, 0.0, p.w, BAR)) }
+    if app.saving_box() is .Some((x, w)) { out.push(button("saving", app.saving_text(), x, 0.0, w, BAR)) }
+    let (find, all) = app.bar_buttons()
+    out.push(button("search", "Search", find, 0.0, all - find, BAR))
+    out.push(button("commands", "Commands", all, 0.0, app.win_w - 5.0 - all, BAR))
+}
+
+/// Cuts a place off at the edges of the list, or `.None` if it is out of view.
+priv fn App.in_list(app: App, y: f32, h: f32) -> Option<(f32, f32)> {
+    let top = std.f32.max(y, BAR)
+    let end = std.f32.min(y + h, BAR + app.layout.list_h)
+    if end - top < 2.0 { .None } else { .Some((top, end - top)) }
+}
+
+priv fn App.list_said(app: App, mut out: Vec<Said>) {
+    if app.welcome && app.eng.session.started == 0 && app.query is .None {
+        let (saves, privacy, keys) = app.welcome_text()
+        out.push(words("welcome", "$saves $privacy $keys", 14.0, BAR + 14.0, app.win_w - 28.0, 92.0))
+        return
+    }
+    if app.query is .Some(_) && app.spots().is_empty() {
+        let (what, tip) = app.nothing_text()
+        out.push(words("nothing", if tip.is_empty() { what } else { "$what $tip" }, 14.0, BAR + 14.0, app.win_w - 28.0, 44.0))
+        if !tip.is_empty() { out.push(button("again", "Clear search", 14.0, BAR + CLEAR_Y, 110.0, HEAD)) }
+        return
+    }
+    let live = app.eng.live_cmd()
+    for s in app.spots() {
+        let id = app.eng.cmds[s.ix].rec.id
+        let name = fit(app.eng.cmds[s.ix].rec.input, 60)
+        let head = app.head_h(s.ix)
+        if app.in_list(s.y, head) is .Some((y, h)) {
+            out.push(Said { kind: .Heading, key: "$id head", label: app.card_text(s.ix), at: ui.Rect { x: app.look.metrics.pad_x, y, w: app.win_w / 2.0, h }, flags: if id == app.eng.selected { ui.SELECTED } else { 0 } })
+        }
+        if live != .Some(s.ix) && app.in_list(s.y, HEAD) is .Some((y, h)) {
+            for (act, label, x, w) in app.buttons(s.ix) { out.push(button("$id $label", "${if act == .More { "More for" } else { "$label," }} $name", x, y, w, h)) }
+        }
+        let body = s.h - head - GAP - app.seam_h(s.ix)
+        if body > 0.0 && app.in_list(s.y + head, body) is .Some((y, h)) {
+            let text = app.body_text(s.ix)
+            if !text.is_empty() { out.push(words("$id output", "Output", 0.0, y, app.win_w, h, text)) }
+        }
+        if app.seam_h(s.ix) > 0.0 && app.in_list(s.y + s.h - app.seam_h(s.ix), app.seam_h(s.ix)) is .Some((y, h)) {
+            let (x, clear, end) = app.seam_text()
+            out.push(words("seam", "Before this window opened", x, y, clear - x, h))
+            out.push(button("clear", "Clear commands from before this window opened", clear, y, end - clear, h))
+        }
+    }
+}
+
+/// A command and how it went, as a sentence.
+fn App.card_text(app: App, ix: u64) -> str {
+    let r = app.eng.cmds[ix].rec
+    let (notes, time) = app.status_text(ix)
+    let how = match app.badge(ix) {
+        .Worked => "worked"
+        .Failed => "failed"
+        .Running => "running"
+        .Waiting => "needs an answer"
+        .Paused => "paused"
+        .Queued => "queued"
+        .Interrupted => "interrupted"
+        .NotRun => "couldn't be run"
+    }
+    let out = "${if r.source == .Agent { "Agent: " } else if r.source == .Marrow { "Marrow: " } else { "" }}${fit(r.input, 200)}, $how"
+    // What the icon says is often in the notes as well.
+    for part in "$notes · $time".split(" · ") { if !part.is_empty() && part != how { out.push(", $part") } }
+    if r.state == .Finished && app.badge(ix) != .NotRun { out.push(", ${lines_text(r.lines)}") }
+    out
+}
+
+priv fn lines_text(n: u64) -> str { if n == 0 { "no output" } else if n == 1 { "1 line" } else { "$n lines" } }
+
+/// The part of a card's output that is in view.
+priv fn App.body_text(app: App, ix: u64) -> str {
+    let c = app.eng.cmds[ix]
+    if app.eng.live_cmd() == .Some(ix) || app.eng.run_at(c.rec.id) is .Some(_) {
+        let i = if app.eng.live_cmd() == .Some(ix) { app.eng.live() } else { app.eng.run_at(c.rec.id) }
+        if i is .Some(t) && app.eng.terms[t].pane.get_view(0) is .Some(p) { return shown_text(p) }
+        return ""
+    }
+    if c.card.formatted() && c.card.git is .Some(g) {
+        let out = "${g.branch}. ${g.note}"
+        let (from, to) = seen_files(c.card, g, app.cap(ix), app.is_open(ix), app.look.metrics.cell_h)
+        for f in g.changes[from..to] { out.push("\n${group_text(f.group)}, ${f.path}") }
+        return out
+    }
+    if c.view.get_view(0) is .Some(p) { shown_text(p) } else { "" }
+}
+
+/// The rows an emulator shows. Text that a program hid, such as a password, stays hidden.
+priv fn shown_text(p: Pane) -> str {
+    let out = ""
+    for row in p.ui.snap.rows {
+        let line = ""
+        for run in row.runs { line.push(if run.style.has_attr(vt.ATTR_HIDDEN) { " " } else { run.text }) }
+        out.push("${line.trim_end()}\n")
+    }
+    out.trim_end().clone()
+}
+
+priv fn App.prompt_said(app: App, mut out: Vec<Said>) {
+    let l = app.layout
+    let asker = app.eng.asker()
+    if (asker is .Some(_) || l.notice_h > 0.0) && (if asker is .Some(i) { asker } else { app.eng.asking() }) is .Some(i) {
+        let (name, what) = app.notice_text(i)
+        out.push(words("notice", if name.is_empty() { what } else { "$name: $what" }, 5.0, l.prompt_y + 2.0, app.win_w - 24.0 - ANSWER_W, ASK_HEAD))
+        if app.eng.terms[i].fd != app.eng.cur { out.push(button("answer", "Answer", app.win_w - 14.0 - ANSWER_W, l.prompt_y + 5.0, ANSWER_W, ASK_HEAD - 5.0)) }
+        if asker is .Some(_) {
+            if l.ask_rows > 0 && app.eng.terms[i].pane.get_view(0) is .Some(p) { out.push(words("question", "Question", 5.0, l.prompt_y + ASK_HEAD, app.win_w - 10.0, l.prompt_h - ASK_HEAD - PROMPT_FOOT, shown_text(p))) }
+            return
+        }
+    }
+    let y = l.prompt_y + l.notice_h
+    let foot = app.win_h - PROMPT_FOOT - l.hint_h
+    if !l.away {
+        out.push(words("prompt", "Prompt", 5.0, y, app.win_w - 10.0, foot - y, app.edit.line.text))
+        let top = y + 6.0 + app.look.metrics.pad_y + app.edit.shown.to_f32() * app.look.metrics.cell_h
+        for (n, c, picked) in app.flesh_offers() {
+            out.push(button("choice $n", if c.note.is_empty() { c.text.clone() } else { "${c.text}, ${c.note}" }, app.look.metrics.pad_x, top + n.to_f32() * app.look.metrics.cell_h, app.win_w - 20.0, app.look.metrics.cell_h, if picked { ui.SELECTED } else { 0 }))
+        }
+    }
+    if l.hint_h == 0.0 { return }
+    out.push(words("where", if app.eng.inline || l.away { "Typing goes to ${if app.eng.live() is .Some(i) { fit(app.input_of(i), 60) } else { "a command" }}" } else { app.where_text(200) }, app.look.metrics.pad_x, foot, app.win_w / 3.0, ASK_HEAD))
+    if app.aside_hint() is .Some((x, w, said)) { out.push(button("aside", said, x, foot, w, ASK_HEAD)) }
+    if app.go_hint() is .Some((x, w, said)) { out.push(button("go", said, x, foot, w, ASK_HEAD)) }
+}
+
+// Drawing
+
+/// Each thing is in a box with no size, which puts it in its place and isn't described itself.
+fn draw_spoken(app: App, mut v: ui.View<u8>) {
+    v.stack("spoken", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 } }) { mut v =>
+        for s in app.spoken() {
+            v.stack(s.key, ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 }, pad: ui.Insets { left: s.at.x, top: s.at.y } }) { mut v =>
+                if s.kind == .Button {
+                    v.stack("said", ui.Box { w: .Fixed { pt: s.at.w }, h: .Fixed { pt: s.at.h } }) { mut v => v.on_click(0) }
+                } else {
+                    // Only text is read as text. It is already drawn, so this is a space.
+                    v.text_box("said", " ", .Fixed { pt: s.at.w }, .Fixed { pt: s.at.h }, ui.StyleId.none())
+                    if s.kind == .Heading { v.describe_heading() }
+                }
+                v.describe_label(s.label)
+                v.describe(s.flags, s.value)
+            }
+        }
+    }
+}
+
+// Pressing, and what is said without being asked for
+
+/// The nodes as the system gets them, and the bytes that their labels are in.
+fn said_nodes(scene: ui.Scene<u8>) -> (Vec<ui.engine.A11yNode>, Vec<u8>) {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    (nodes, bytes)
+}
+
+/// The middle of a node, in the window.
+fn middle_of(nodes: [ui.engine.A11yNode], id: u64) -> Option<(f32, f32)> {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let at = id
+    let found = false
+    for _deep in 0..nodes.len() {
+        let next: Option<ui.engine.A11yNode> = .None
+        for n in nodes { if n.id == at { next = .Some(n) } }
+        let .Some(n) = next else { break }
+        if !found { x = n.w / 2.0; y = n.h / 2.0 }
+        found = true
+        x += n.x
+        y += n.y
+        at = n.parent
+    }
+    if found { .Some((x, y)) } else { .None }
+}
+
+/// A screen reader pressed something. True if the event was one.
+fn App.pressed(mut app: App, mut input: Input, scene: ui.Scene<u8>, ev: ui.engine.HostEvent, now: u64) -> bool needs { engine.Native, std.sys.Fs, std.sys.Clock } {
+    if ev.kind != ui.engine.EV_A11Y_ACTION { return false }
+    if ev.mods != ui.engine.A11Y_ACT_PRESS { return true }
+    let (nodes, _) = said_nodes(scene)
+    let .Some((x, y)) = middle_of(nodes, ui.engine.a11y_event_id(ev).bits) else { return true }
+    let (was_x, was_y) = (app.mouse_x, app.mouse_y)
+    let at = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: now }
+    app.event(mut input, at, "", now)
+    app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_UP, ..at }, "", now)
+    // The pointer itself hasn't moved.
+    app.event(mut input, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, a: (was_x * 16.0).to_i32(), b: (was_y * 16.0).to_i32(), ..at }, "", now)
+    true
+}
+
+/// Notes what to announce: commands that have ended or need an answer. A watch ends too often to hear about.
+fn App.tell(mut app: App) {
+    for i in 0..app.eng.cmds.len() {
+        let c = app.eng.cmds[i]
+        if c.old || c.other || c.queued || c.rec.source != .You { continue }
+        let root = engine.root_of(c.rec)
+        let asks = if app.eng.run_of(root) is .Some(t) { app.eng.terms[t].asking || app.eng.terms[t].stuck } else { false }
+        let now: u8 = if asks { 1 } else if c.rec.state == .Running { 0 } else { 2 }
+        if now == c.card.told || app.eng.watch_of(root) is .Some(_) { continue }
+        app.eng.cmds[i].card.told = now
+        if now == 0 { continue }
+        let name = fit(app.eng.cmds[i].rec.input, 60)
+        let r = app.eng.cmds[i].rec
+        app.news.push(if now == 1 { "$name needs an answer" } else if app.eng.cmds[i].trouble == engine.NOT_RUN { "$name couldn't be run" } else { "$name ${if r.failed() { "failed, ${core.exit_text(r.exit)}" } else { "finished" }}, ${lines_text(r.lines)}" })
+    }
+}

@@ -60,6 +60,8 @@ pub struct App {
     frames: u64 = 0
     /// Nothing had been saved when the window opened.
     welcome: bool = false
+    /// What to have a screen reader say. See spoken.blood.
+    news: Vec<str> = []
     copy: Option<str> = .None
     want_paste: bool = false
     resize_at: u64 = 0

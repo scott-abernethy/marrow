@@ -1016,6 +1016,22 @@ def statuses(r):
     s = r.drive('size 980 300\nidle\nwheel 400 120 -50\nwait 50\nwheel 400 120 60\nwait 50\nopen\n')
     yield 'a closed one leaves the wheel to the list', s, 'open: closed open\n'
 
+def spoken(r):
+    # `heard` prints what a screen reader is given: role (5 heading, 6 text, 7 button) and flags, label, value, place.
+    heard = lambda s: [x[7:].split('|') for x in s.splitlines() if x.startswith('heard: ')]
+    said = lambda s, role: [x[1] for x in heard(s) if x[0].split()[0] == role]
+    s = r.drive(typed('echo one', "sh -c 'echo oops; exit 3'") + 'wait 50\nheard\nnews\n')
+    h = said(s, '5'); yield 'a screen reader hears how each command went', [h[0].startswith('echo one, worked, ') and h[0].endswith(', 1 line'), h[1].startswith("sh -c 'echo oops; exit 3', failed, exit 3, ")], [True, True]
+    yield 'and its output, and what is typed', [x[1:3] for x in heard(s) if x[0] == '6 0'][:3], [['Output', 'one'], ['Output', 'oops'], ['Prompt', '']]
+    yield 'its buttons have names', [x for x in said(s, '7') if 'echo one' in x], ['Copy, echo one', 'Re-run, echo one', 'More for echo one']
+    yield 'nothing is left without one', sum(not x[1] for x in heard(s)), 1
+    yield 'it is told when a command ends', [x for x in s.splitlines() if x.startswith('news')], ['news: echo one finished, 1 line', "news: sh -c 'echo oops; exit 3' failed, exit 3, 1 line"]
+    s = r.drive('idle\npress Copy, echo one\nwait 50\ncopied\npress More for echo one\nwait 50\nheard\npress Delete\nwait 50\npress Undo\nwait 50\npress Re-run, echo one\nwait 300\nidle\npress Commands\nwait 50\nheard\npress Stop saving\nwait 50\nheard\n')
+    yield 'pressing a button does what a click does', (s.splitlines()[0], [x['input'] for x in r.cmds()].count('echo one'), 'Not saving output' in said(s, '7')), ('copied: one', 2, True)
+    first = [x.split(',')[0] for x in said(s, '7')]; yield 'an open menu or list is all there is', (first[:4], [x for x in first[4:first.index('Quit Marrow')] if x in ('Saving output', 'Search', 'Commands')]), (['Watch for changes', 'Edit in prompt', 'Pipe into a command', 'Delete'], [])
+    s = r.drive('idle\n' + lines("printf 'a\\033[8mhidden\\033[0mb\\n'") + 'idle\nwait 50\nheard\n')
+    yield 'text that a program hides stays hidden', [x[2] for x in heard(s) if x[1] == 'Output'][-1], 'a b'
+
 def go(t):
     r = Run(); at = time.time()
     try: return t.__name__, list(t(r)), time.time() - at
@@ -1024,7 +1040,7 @@ def go(t):
 
 FISH4 = FISH and subprocess.run([FISH, '--version'], capture_output=True, text=True).stdout.split()[-1].startswith('4')
 if not FISH4: print('skipped: comparing with fish, which needs fish 4')
-tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, holds, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values, survives, offers, clicks, scrolls, statuses]
+tests = [flesh_lines, flesh_unfinished, flesh_deep, flesh_slow, flesh_jobs, flesh_typing, flesh_editing, flesh_completing, flesh_drawing, flesh_again, own_state, own_together, own_terminals, own_long_input, own_typing, own_streams, knows, talks, fronts, names, piped, tables, alone, folders, startup, slow_start, updated] + ([own_like_fish] if FISH4 else []) + [no_window, unsaved_agent, where, saves, errors, pipes, private, deletes, undoes, letting_go, leaving, opening, jobs, typing, burst, stops, drawing, selecting, hovering, buttons, badges, naming, commands, holds, finding, clearing, questions, pulsing, counting, steady, again, turning, answering, watching, queued, beside, run_now, aside, counts, beneath, newest, together, inline, leaves, asks_later, asks_key, asks_whole, asks_slowly, pretends, asks_unseen, resumes, session_again, big, restart, agent, ends, resize, styles, grows, settings, places, early, paused, damaged, watched_folders, watched_errors, resumes_well, background_first, keeps_keys, own_settings, left_behind, paused_deleted, odd_values, survives, offers, clicks, scrolls, statuses, spoken]
 if len(sys.argv) > 1: tests = [t for t in tests if t.__name__ in sys.argv[1:]]
 bad = n = 0
 # Nearly all of a test is waiting, so many can run at once: the whole suite uses less than one core. The slowest go first.

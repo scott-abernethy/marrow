@@ -21,6 +21,9 @@
 ///     notice              print what the line over the input area says about a question
 ///     line                print which rows of the line being typed are in view, how many it has, and the cursor's
 ///     notes               print what the heading of each card in view says about it
+///     heard               print what a screen reader finds: what each thing is, its label, its value and where it is
+///     press Copy, ls      press the first button whose label starts like this, as a screen reader does
+///     news                print what a screen reader has been told since the last time
 ///     box                 print how many rows of a question the input area shows, and how tall it is
 ///     animate             let the icons of running commands move, which they otherwise don't here
 ///     badges              print the state that each card in view shows
@@ -42,7 +45,7 @@ priv const STUCK_NS: u64 = 15_000_000_000
 priv const MOVE_NS: u64 = 3_000_000_000
 
 /// Does the next step once the last one has settled. False at the end of the script.
-fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, engine.Native, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, scene: ui.Scene<u8>, now: u64) -> bool needs { ui.WindowHost, engine.Native, std.sys.Fs, std.sys.Clock, std.os.Libc } {
     if app.eng.dirty || app.eng.more { return true }
     if now < d.until { return true }
     if d.at >= d.lines.len() { return false }
@@ -138,6 +141,21 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
         for i in 0..rows.len() { std.os.print("${if rows[i].title { "#" } else if at == .Some(i) { ">" } else if rows[i].on { "+" } else { "-" }} ${rows[i].label}|${if rows[i].key.is_empty() { "" } else { own_key(rows[i].key, rows[i].shift) }}\n") ?? () }
     } else if verb == "notes" {
         for s in app.spots() { std.os.print("notes: ${app.status_text(s.ix).0}\n") ?? () }
+    } else if verb == "heard" {
+        let (nodes, bytes) = said_nodes(scene)
+        for n in nodes {
+            let (x, y) = middle_of(nodes, n.id) ?? (0.0, 0.0)
+            std.os.print("heard: ${n.role} ${n.flags}|${said_part(bytes, n.label_at, n.label_len)}|${said_part(bytes, n.value_at, n.value_len).replace("\n", "/")}|${x.to_i64()} ${y.to_i64()}\n") ?? ()
+        }
+    } else if verb == "press" {
+        let (nodes, bytes) = said_nodes(scene)
+        for n in nodes {
+            if n.role != ui.engine.Role.Button.raw() || !said_part(bytes, n.label_at, n.label_len).starts_with(rest) { continue }
+            let _ = app.pressed(mut input, scene, ui.engine.HostEvent { kind: ui.engine.EV_A11Y_ACTION, mods: ui.engine.A11Y_ACT_PRESS, a: n.id.to_u32().to_i32(), b: (n.id >> 32).to_u32().to_i32(), ..ev }, now)
+            break
+        }
+    } else if verb == "news" {
+        for n in std.mem.replace(mut app.news, []) { std.os.print("news: $n\n") ?? () }
     } else if verb == "badges" {
         let said = "badges:"
         for s in app.spots() { said = "$said ${"${app.badge(s.ix)}".replace("Badge.", "")}" }
@@ -160,3 +178,5 @@ fn Drive.step(mut d: Drive, mut app: App, mut input: Input, mut sh: ui.Window, n
     }
     true
 }
+
+priv fn said_part(b: [u8], at: u32, len: u32) -> str { std.text.from_utf8_lossy(b[at.to_u64()..at.to_u64() + len.to_u64()]) }
