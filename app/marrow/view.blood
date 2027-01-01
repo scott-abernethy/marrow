@@ -1243,11 +1243,12 @@ priv fn draw_hint(app: App, mut v: ui.View<u8>) {
         if !app.in_field() && app.eng.live() is .Some(i) { put(mut v, "Typing goes to ${app.target_text(i, "the running command")}", m.pad_x, 0.0, app.win_w - m.pad_x * 2.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR) }
         return
     }
-    let own = if engine.on_mac() { "Cmd-Return" } else { "Ctrl-Shift-Return" }
+    let own = own_key("Return")
+    let go = app.go_hint()
     let keys = if app.in_field() && app.eng.find(app.eng.selected) is .None {
         "Tab to type here"
-    } else if app.can_go() {
-        "$own ${app.go_text()}"
+    } else if go is .Some((_, _, said)) {
+        said.clone()
     } else if app.eng.find(app.eng.selected) is .Some(c) && app.eng.run_of(engine.root_of(app.eng.cmds[c].rec)) is .None && !app.eng.cmds[c].queued && app.eng.asking() is .None {
         "$own ${if app.eng.paused_at(app.eng.cmds[c].rec.id) is .Some(_) { "resumes it" } else { "runs it again" }} · Esc lets go"
     } else if !app.eng.touched && app.eng.asking() is .None && app.win_w >= 640.0 && !app.spots().is_empty() {
@@ -1259,14 +1260,25 @@ priv fn draw_hint(app: App, mut v: ui.View<u8>) {
     if app.aside_hint() is .Some((x, w, said)) {
         room = x - m.pad_x - 14.0
         put(mut v, said, x, 0.0, w, ASK_HEAD, k.blue, 11.5, ui.FACE_REGULAR, .Right)
-        if !app.aside_beside() { keys = "" }
+        if go is .None { keys = "" }
     }
     let last = if app.eng.last_queued() is .Some(c) { app.eng.cmds[c].rec.input.clone() } else if app.eng.holder() is .Some(i) { app.input_of(i) } else { "" }
     // The line above has just said which command that is.
     let same = if app.eng.last_queued() is .None && app.eng.holder() is .Some(i) { app.eng.asking() == .Some(i) } else { false }
     let said = if app.eng.touched && !last.is_empty() { "Return runs this after ${if same { "it ends" } else { fit(last, 40) }}" } else { app.where_text((std.f32.max(0.0, room) / 6.4).to_u64()) }
     put(mut v, said, m.pad_x, 0.0, room, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR)
-    put(mut v, keys, app.win_w - 284.0, 0.0, 270.0, ASK_HEAD, k.dim, 11.5, ui.FACE_REGULAR, .Right)
+    put(mut v, keys, app.win_w - 284.0, 0.0, 270.0, ASK_HEAD, if go is .Some(_) { k.blue } else { k.dim }, 11.5, ui.FACE_REGULAR, .Right)
+}
+
+/// The offer under the prompt to run something now: where it is, its width and what it says. Like all that can
+/// be clicked, it is blue, and the rest of that line does nothing.
+fn App.go_hint(app: App) -> Option<(f32, f32, str)> {
+    if app.layout.hint_h == 0.0 || app.layout.away || app.eng.inline || app.in_field() || !app.can_go() { return .None }
+    // In a narrow window, the offer to stop waiting takes its place.
+    if app.aside_hint() is .Some(_) && !app.aside_beside() { return .None }
+    let said = "${own_key("Return")} ${app.go_text()}"
+    let w = core.length(said).to_f32() * 6.0 + 8.0
+    .Some((app.win_w - 14.0 - w, w + 14.0, said))
 }
 
 /// The offer under the prompt to stop waiting for a command: where it is, its width and what it says.

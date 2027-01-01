@@ -344,6 +344,9 @@ def beside(r):
     for what, at in ('its button', '769 114'), ('the hint', '769 440'):
         shutil.rmtree(r.store); r.drive('size 860 460\nwait 200\nidle\n' + lines('sleep 1') + 'prompt\n' + lines('echo hi') + f'prompt\nwait 100\nclick {at}\nidle\n')
         a, b = r.cmds(); yield f'clicking {what} runs a queued line', b['ended_ms'] < a['ended_ms'], True
+    for where, at, went in ('the folder', '60 440', False), ('the space beside the hint', '300 440', False), ('the start of the hint', '690 440', True):
+        shutil.rmtree(r.store); r.drive('size 860 460\nwait 200\nidle\n' + lines('sleep 1') + 'prompt\n' + lines('echo hi') + f'prompt\nwait 100\nclick {at}\nidle\n')
+        a, b = r.cmds(); yield f'{where} {"runs" if went else "does not run"} it', b['ended_ms'] < a['ended_ms'], went
     n = len(r.cmds()); r.drive('idle\n' + lines('sleep 0.8') + 'prompt\n' + 'type echo a |\nkey 13 2\n' + now('cat') + 'wait 200\nidle\n')
     a, b = r.cmds()[n:]; yield 'a line of two parts can run now', (r.out(b), b['ended_ms'] < a['ended_ms']), ('a\r\n', True)
 def run_now(r):

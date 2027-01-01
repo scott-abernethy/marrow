@@ -574,7 +574,7 @@ priv fn App.pointer(mut app: App, mut input: Input, ev: ui.engine.HostEvent, now
                 if app.eng.to_put_aside() is .Some(i) { let _ = app.eng.put_aside(i) }
                 return
             }
-            if app.can_go() { let _ = app.eng.go_now() }
+            if app.go_hint() is .Some((x, w, _)) && input.x >= x && input.x < x + w { let _ = app.eng.go_now() }
             return
         }
         if !input.live_drag && app.hit(input.y) is .Some(s) {
