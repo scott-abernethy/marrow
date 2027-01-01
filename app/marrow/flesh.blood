@@ -469,6 +469,11 @@ fn App.flesh_row(app: App) -> (u64, u64) {
 /// Where a position on a row is drawn.
 priv fn column_x(m: ui.terminal.CellMetrics, text: str, r: core.Row, to: u64) -> f32 { m.pad_x + (r.col + core.width(text[r.from..to])).to_f32() * m.cell_w }
 
+/// Draws text with each character in its own columns, which is where the cursor, a selection and a click expect it.
+priv fn put_cells(mut v: ui.View<u8>, text: str, x: f32, y: f32, w: f32, m: ui.terminal.CellMetrics, color: u32, font: Faces) {
+    for (col, part) in core.on_grid(text) { put(mut v, part, x + col.to_f32() * m.cell_w, y, w, m.cell_h, color, font.pt, font.plain) }
+}
+
 fn draw_flesh(app: App, mut v: ui.View<u8>) {
     let k = app.colors()
     let m = app.look.metrics
@@ -494,7 +499,7 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
                 let to = std.num.min(r.to, f.line.end())
                 if from < to { fill(mut v, column_x(m, text, r, from), y, column_x(m, text, r, to) - column_x(m, text, r, from), m.cell_h, k.line, 2.0) }
             }
-            if r.from < r.to { put(mut v, text[r.from..r.to].clone(), column_x(m, text, r, r.from), y, app.win_w, m.cell_h, k.ink, font.pt, font.plain) }
+            put_cells(mut v, text[r.from..r.to], column_x(m, text, r, r.from), y, app.win_w, m, k.ink, font)
         }
         let row = core.row_at(rows, at)
         let x = column_x(m, text, rows[row], at)
@@ -502,7 +507,7 @@ fn draw_flesh(app: App, mut v: ui.View<u8>) {
         if !f.composing.is_empty() { fill(mut v, column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), y + m.cell_h - 2.0, x - column_x(m, text, rows[row], std.num.max(rows[row].from, f.line.start())), 1.0, k.ink, 0.0) }
         if !f.ghost.is_empty() && f.composing.is_empty() {
             let room = app.eng.cols - std.num.min(app.eng.cols, rows[row].col + core.width(text[rows[row].from..at]))
-            if room > 1 { put(mut v, fit(f.ghost, room), x, y, app.win_w, m.cell_h, k.dim, font.pt, font.plain) }
+            if room > 1 { put_cells(mut v, fit(f.ghost, room), x, y, app.win_w, m, k.dim, font) }
         }
         if app.eng.cur == app.eng.session.home && !app.in_field() { fill(mut v, x - 0.5, y + 1.0, 2.0, m.cell_h - 2.0, k.ink, 0.0) }
         let top = app.flesh_top()

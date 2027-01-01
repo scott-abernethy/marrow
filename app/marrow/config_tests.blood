@@ -114,6 +114,8 @@ test "wide characters count as the two columns they take" {
     assert fit("日本語", 6) == "日本語" && fit("日本語", 5) == "日本…" && fit("日本語", 4) == "日…"
     assert core.short_dir("/u/日本語", "", 6) == "…本語"
     assert core.fitting("e\u{301}a", 1) == 3
+    assert core.on_grid("echo 日本 é") == [(0u64, "echo "), (5u64, "日"), (7u64, "本"), (9u64, " é")]
+    assert core.on_grid("ls") == [(0u64, "ls")] && core.on_grid("").is_empty()
 }
 
 test "a file from when the prompt could be chosen still works" {
