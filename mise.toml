@@ -1,5 +1,5 @@
 [tools]
-"github:anomalyco/blood" = "0.0.29"
+"github:anomalyco/blood" = "0.0.30"
 tmux = "3.8a"
 
 [tasks.build]
