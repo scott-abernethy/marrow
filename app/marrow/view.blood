@@ -167,8 +167,8 @@ fn App.on_clear(app: App, s: Spot, x: f32, y: f32) -> bool {
     h > 0.0 && y >= s.y + s.h - h && x >= from && x < end
 }
 
-/// Characters of a command that fit on one line of the window.
-priv fn App.line_chars(app: App) -> u64 {
+/// Columns of a command that fit on one line of the window.
+priv fn App.line_cols(app: App) -> u64 {
     std.num.max(10, ((app.win_w - app.look.metrics.pad_x * 2.0) / app.look.metrics.cell_w).to_u64())
 }
 
@@ -176,7 +176,7 @@ priv fn App.line_chars(app: App) -> u64 {
 fn App.is_long(app: App, c: u64) -> bool {
     let s = app.eng.cmds[c].rec.input
     let room = std.f32.max(app.win_w * 0.35, app.win_w - HEAD_ROOM) / app.look.metrics.cell_w
-    s.contains("\n") || core.length(s) > room.to_u64()
+    s.contains("\n") || core.fitting(s, room.to_u64()) < s.len()
 }
 
 /// How tall a card's heading is. An open card shows a long command in full, on lines of its own.
@@ -188,22 +188,17 @@ fn App.head_h(app: App, c: u64) -> f32 {
 /// A command in full, in lines that fit. A very long one leaves two thirds of the window for the rest.
 priv fn App.whole_input(app: App, c: u64) -> Vec<str> {
     let most = std.num.max(3, (app.win_h / 3.0 / app.look.metrics.cell_h).to_u64())
-    wrap(app.eng.cmds[c].rec.input, app.line_chars(), most)
+    wrap(app.eng.cmds[c].rec.input, app.line_cols(), most)
 }
 
-/// Splits text into lines of up to `chars` characters, and marks where it had to stop after `most` lines.
-fn wrap(s: str, chars: u64, most: u64) -> Vec<str> {
+/// Splits text into lines of up to `cols` columns, and marks where it had to stop after `most` lines.
+fn wrap(s: str, cols: u64, most: u64) -> Vec<str> {
     let out: Vec<str> = []
     for l in s.lines() {
         let from: u64 = 0
         loop {
-            let to = from
-            let n: u64 = 0
-            while to < l.len() && n < chars {
-                to += 1
-                while to < l.len() && !l.is_char_boundary(to) { to += 1 }
-                n += 1
-            }
+            let to = from + core.fitting(l[from..l.len()], cols)
+            if to == from && to < l.len() { to = std.text.next_grapheme(l, from) } // wider than the line itself
             if to < l.len() {
                 // Break after a space, unless that would leave most of the line empty.
                 let sp = to
@@ -211,8 +206,7 @@ fn wrap(s: str, chars: u64, most: u64) -> Vec<str> {
                 if sp > from + (to - from) / 2 { to = sp }
             }
             if out.len() == most {
-                let end = out[most - 1].clone()
-                out[most - 1] = if core.length(end) < chars { "$end…" } else { fit(end, chars) }
+                out[most - 1] = fit("${out[most - 1]}…", cols)
                 return out
             }
             out.push(l[from..to].clone())
@@ -405,18 +399,12 @@ fn fill<M>(mut v: ui.View<M>, x: f32, y: f32, w: f32, h: f32, color: u32, radius
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: rgb(color), radius })
 }
 
-fn fit(s: str, chars: u64) -> str {
+/// The first line of some text, cut short if it needs more than `cols` columns.
+fn fit(s: str, cols: u64) -> str {
     let line = s.find("\n") ?? s.len()
     let first = if line < s.len() { "${s[0..line]} …" } else { s.clone() }
-    let n: u64 = 0
-    let at: u64 = 0
-    while at < first.len() {
-        if n + 1 >= chars { return "${first[0..at]}…" }
-        at += 1
-        while at < first.len() && !first.is_char_boundary(at) { at += 1 }
-        n += 1
-    }
-    first
+    if core.fitting(first, cols) == first.len() { return first }
+    "${first[0..core.fitting(first, cols.saturating_sub(1))]}…"
 }
 
 fn draw(app: App, mut v: ui.View<u8>) {
@@ -906,7 +894,7 @@ priv fn draw_head(app: App, ix: u64, live: bool, picked: bool, hovered: bool, mu
         let said = fit(r.input, (room / cell).to_u64())
         if app.marking(ix) { draw_words(app, said, x, 6.0, HEAD - 11.0, mut v) }
         put(mut v, said, x, 0.0, room, HEAD, color, app.look.faces.pt, app.look.faces.bold)
-        let used = (core.length(said) + 2).to_f32() * cell
+        let used = (core.width(said) + 2).to_f32() * cell
         x += used
         room -= used
     }
@@ -1200,7 +1188,7 @@ priv fn draw_notice(app: App, i: u64, mut v: ui.View<u8>) {
     if !name.is_empty() {
         let said = fit(name, (std.f32.max(8.0 * m.cell_w, room - 170.0) / m.cell_w).to_u64())
         put(mut v, said, x, 3.0, room, ASK_HEAD, k.ink, 12.0, app.look.faces.bold)
-        x += (core.length(said) + 2).to_f32() * m.cell_w * 0.93
+        x += (core.width(said) + 2).to_f32() * m.cell_w * 0.93
     }
     put(mut v, what, x, 3.0, std.f32.max(0.0, right - key_w - x), ASK_HEAD, color, 12.0, ui.FACE_MEDIUM)
 }
@@ -1287,7 +1275,7 @@ fn App.aside_hint(app: App) -> Option<(f32, f32, str)> {
     let .Some(i) = app.eng.to_put_aside() else { return .None }
     if !app.eng.touched && app.eng.first_queued() is .None && app.seconds(i) == 0 { return .None }
     let said = "${own_key("B")} backgrounds ${fit(app.input_of(i), 20)}"
-    let w = core.length(said).to_f32() * 6.4
+    let w = core.width(said).to_f32() * 6.4
     let right = app.win_w - 14.0
     if app.aside_beside() { right -= core.length("${own_key("Return")} ${app.go_text()}").to_f32() * 6.0 + 14.0 }
     .Some((right - w, w, said))
@@ -1299,10 +1287,10 @@ priv fn App.go_text(app: App) -> str { if app.eng.touched { "to run it now" } el
 priv fn App.aside_beside(app: App) -> bool { !app.in_field() && app.can_go() && app.win_w >= 760.0 }
 
 /// The prompt's folder and git branch, and how many commands are queued. The bar counts those running.
-fn App.where_text(app: App, chars: u64) -> str {
+fn App.where_text(app: App, cols: u64) -> str {
     let queued: u64 = 0
     for c in app.eng.cmds { if c.queued { queued += 1 } }
     let rest = if app.eng.branch.is_empty() { "" } else { " · ${fit(app.eng.branch, 32)}" }
     if queued > 0 { rest = "$rest · $queued queued" }
-    "${core.short_dir(app.eng.here, app.eng.home, std.num.max(12, chars - std.num.min(chars, core.length(rest))))}$rest"
+    "${core.short_dir(app.eng.here, app.eng.home, std.num.max(12, cols - std.num.min(cols, core.width(rest))))}$rest"
 }

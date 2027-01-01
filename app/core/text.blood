@@ -89,14 +89,15 @@ pub fn length(s: str) -> u64 {
 }
 
 /// A folder as people write it, keeping the end if there isn't room for all of it.
-pub fn short_dir(dir: str, home: str, chars: u64) -> str {
+pub fn short_dir(dir: str, home: str, cols: u64) -> str {
     let s = if home.len() > 1 && (dir == home || dir.starts_with("$home/")) { "~${dir[home.len()..dir.len()]}" } else { dir.clone() }
-    let n = length(s)
-    if n <= chars { return s }
+    let n = width(s)
+    if n <= cols { return s }
     let at: u64 = 0
-    for _i in 0..n + 1 - std.num.max(1, chars) {
-        at += 1
-        while at < s.len() && !s.is_char_boundary(at) { at += 1 }
+    while at < s.len() && n + 1 > std.num.max(1, cols) {
+        let next = std.text.next_grapheme(s, at)
+        n -= width(s[at..next])
+        at = next
     }
     "…${s[at..s.len()]}"
 }
